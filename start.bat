@@ -12,27 +12,31 @@ if %errorlevel%==0 (
 )
 
 set "PYCMD="
-where python >nul 2>nul && set "PYCMD=python"
+py -3 --version >nul 2>nul
+if %errorlevel%==0 set "PYCMD=py -3"
 if not defined PYCMD (
-    where py >nul 2>nul && set "PYCMD=py -3"
+    python --version >nul 2>nul
+    if not errorlevel 1 set "PYCMD=python"
 )
 if not defined PYCMD (
     echo [ERROR] Neither uv nor Python 3.11+ was found in PATH.
-    echo Install Python 3.11+ or uv, or use steam-deal-hunter-win64.exe instead.
-    pause >nul
+    echo Please install Python 3.11+ from https://www.python.org/downloads/
+    echo or install uv from https://docs.astral.sh/uv/
+    pause
     exit /b 1
 )
 
-if not exist ".venv\Scripts\python.exe" (
-    echo Creating virtual environment (.venv)...
-    %PYCMD% -m venv .venv
-    if errorlevel 1 goto fail
-    echo Installing dependencies...
-    ".venv\Scripts\python.exe" -m pip install --upgrade pip
-    ".venv\Scripts\python.exe" -m pip install .
-    if errorlevel 1 goto fail
-)
+if exist ".venv\Scripts\python.exe" goto run_app
 
+echo Creating virtual environment in .venv...
+%PYCMD% -m venv .venv
+if errorlevel 1 goto fail
+echo Installing dependencies...
+".venv\Scripts\python.exe" -m pip install --upgrade pip
+".venv\Scripts\python.exe" -m pip install .
+if errorlevel 1 goto fail
+
+:run_app
 ".venv\Scripts\python.exe" run.py --host 127.0.0.1 --port 8765 --open %*
 
 :end
@@ -41,6 +45,6 @@ exit /b 0
 
 :fail
 echo.
-echo Failed to start Steam Deal Hunter. Press any key to exit.
-pause >nul
+echo Failed to start Steam Deal Hunter.
+pause
 exit /b 1
