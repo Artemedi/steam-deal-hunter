@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+AccountRegion = Literal["RU", "KZ", "UA", "CIS", "TR", "AR", "US", "EU", "GLOBAL"]
+RegionTag = Literal["GLOBAL", "RU_CIS", "RU_ONLY", "CIS_NO_RU", "KZ_ONLY", "UA_ONLY", "TR_ONLY", "OTHER"]
+CurrencyCode = Literal["RUB", "KZT", "UAH", "TRY", "USD", "EUR"]
+DeliveryType = Literal["key", "gift", "account_offline", "service", "other"]
+EditionTier = Literal["standard", "expanded", "dlc", "other"]
+CollectorStatus = Literal["ok", "empty", "blocked_antibot", "error", "skipped"]
+StoreKind = Literal[
+    "builtin_steam",
+    "builtin_plati",
+    "builtin_igrovoy_rt",
+    "builtin_iwillplay",
+    "builtin_ggsel",
+    "builtin_keysforgamers",
+    "custom_html",
+    "custom_json",
+]
+SearchMode = Literal["compare_all", "account_only", "custom_regions"]
+MatcherMode = Literal["hybrid_all", "openrouter_full", "deterministic"]
+
+
+class Offer(BaseModel):
+    offer_id: str
+    query: str
+    source: str
+    source_name: str = ""
+    title: str
+    description: str = ""
+    price_rub: float | None = None
+    native_price: float | None = None
+    native_currency: str = "RUB"
+    original_price_rub: float | None = None
+    discount_percent: int | None = None
+    url: str
+    seller: str | None = None
+    seller_rating: float | None = None
+    num_sold: int | None = None
+    raw_meta: dict[str, Any] = Field(default_factory=dict)
+
+
+class StoreRunMeta(BaseModel):
+    store_id: str
+    store_name: str
+    kind: StoreKind
+    status: CollectorStatus
+    http_status: int | None = None
+    latency_ms: float = 0.0
+    offers_count: int = 0
+    error_detail: str | None = None
+
+
+class OfferVerdict(BaseModel):
+    offer_id: str
+    is_valid_steam_game: bool = False
+    is_compatible_with_account: bool = False
+    edition_tier: EditionTier = "other"
+    delivery_type: DeliveryType = "other"
+    region_tag: RegionTag = "OTHER"
+    filter_stage: Literal["prefilter", "llm", "deterministic", "steam_official"] = "deterministic"
+    reason: str = ""
+    matched_accounts: list[str] = Field(default_factory=list)
+
+
+class EvaluatedOffer(BaseModel):
+    offer: Offer
+    verdict: OfferVerdict
+    vs_steam_rub: float | None = None
+    vs_steam_pct: float | None = None
+
+
+class OwnedOnAccount(BaseModel):
+    account_id: int
+    account_name: str
+    account_region: str
+    matched_by: Literal["app_id", "title"] = "app_id"
+
+
+class SteamAccount(BaseModel):
+    id: int | None = None
+    name: str
+    region: AccountRegion = "RU"
+    currency: CurrencyCode = "RUB"
+    allow_gifts: bool = True
+    allow_keys: bool = True
+    steam_profile_url: str = ""
+    steam_id64: str = ""
+    owned_games_count: int = 0
+    library_synced_at: str | None = None
+    notes: str = ""
+    is_default: bool = False
+
+
+class StoreConfig(BaseModel):
+    id: str
+    name: str
+    kind: StoreKind
+    enabled: bool = True
+    is_builtin: bool = False
+    url_template: str = ""
+    default_currency: CurrencyCode = "RUB"
+    limit: int = 12
+    # Optional custom_html CSS selectors
+    card_selector: str = ""
+    title_selector: str = ""
+    price_selector: str = ""
+    link_selector: str = ""
+    desc_selector: str = ""
+    # Optional custom_json paths
+    items_path: str = ""
+    title_field: str = ""
+    price_field: str = ""
+    url_field: str = ""
+    desc_field: str = ""
+    notes: str = ""
+
+
+class AppSettingsPublic(BaseModel):
+    has_api_key: bool
+    api_key_masked: str = ""
+    api_provider: str = "openrouter"
+    api_base_url: str = "https://openrouter.ai/api/v1"
+    has_steam_api_key: bool = False
+    steam_api_key_masked: str = ""
+    model: str = "nvidia/nemotron-3.5-super-vl:free"
+    fallback_models: list[str] = Field(default_factory=list)
+    free_only: bool = True
+    edition_delta_pct: int = 15
+    default_matcher_mode: MatcherMode = "hybrid_all"
+    default_search_mode: SearchMode = "compare_all"
+
+
+class AppSettingsUpdate(BaseModel):
+    api_key: str | None = None
+    clear_api_key: bool = False
+    api_provider: str | None = None
+    api_base_url: str | None = None
+    steam_api_key: str | None = None
+    clear_steam_api_key: bool = False
+    model: str | None = None
+    fallback_models: list[str] | None = None
+    free_only: bool | None = None
+    edition_delta_pct: int | None = None
+    default_matcher_mode: MatcherMode | None = None
+    default_search_mode: SearchMode | None = None
+
+
+class WishlistItem(BaseModel):
+    id: int | None = None
+    query: str
+    account_id: int | None = None
+    steam_app_id: int | None = None
+    source: Literal["manual", "steam_wishlist"] = "manual"
+    target_price_rub: float | None = None
+    last_best_price_rub: float | None = None
+    prev_best_price_rub: float | None = None
+    last_best_store: str = ""
+    last_best_url: str = ""
+    last_best_region: str = ""
+    last_steam_price_rub: float | None = None
+    last_steam_discount_pct: int | None = None
+    last_checked_at: str | None = None
+    owned_on_accounts: list[OwnedOnAccount] = Field(default_factory=list)
+
+
+class SearchHistoryItem(BaseModel):
+    id: int
+    query: str
+    account_name: str
+    account_region: str
+    search_mode: str
+    matcher_mode: str
+    best_account_price_rub: float | None = None
+    best_account_store: str = ""
+    best_other_price_rub: float | None = None
+    best_other_region: str = ""
+    total_offers: int = 0
+    created_at: str
+
+
+class SteamRegionalPrice(BaseModel):
+    region: str
+    currency: str
+    app_id: int | None = None
+    native_price: float | None = None
+    original_native_price: float | None = None
+    price_rub: float | None = None
+    discount_percent: int | None = None
+    title: str = ""
+    url: str = ""
+    available: bool = False
+    note: str = ""
+
+
+class SteamBaseline(BaseModel):
+    region: str
+    available_in_account_region: bool = False
+    account_region_price: SteamRegionalPrice | None = None
+    cheapest_steam_price: SteamRegionalPrice | None = None
+    best_third_party_price_rub: float | None = None
+    best_third_party_store: str = ""
+    best_third_party_url: str = ""
+    savings_vs_steam_rub: float | None = None
+    savings_vs_steam_pct: float | None = None
+    verdict: Literal["cheaper_on_stores", "cheaper_in_steam", "steam_unavailable", "no_store_offers"] = "no_store_offers"
+
+
+class SearchRequest(BaseModel):
+    query: str
+    account_id: int | None = None
+    search_mode: SearchMode = "compare_all"
+    custom_regions: list[str] = Field(default_factory=list)
+    matcher_mode: MatcherMode = "hybrid_all"
+    store_ids: list[str] | None = None
+    save_history: bool = True
+
+
+class SearchResponse(BaseModel):
+    search_id: int | None = None
+    query: str
+    steam_app_id: int | None = None
+    owned_on_accounts: list[OwnedOnAccount] = Field(default_factory=list)
+    steam_baseline: SteamBaseline | None = None
+    account: SteamAccount
+    search_mode: SearchMode
+    matcher_mode: str
+    effective_matcher: str
+    notice: str | None = None
+    models_used: list[str] = Field(default_factory=list)
+    llm_calls: int = 0
+    llm_retries_429: int = 0
+    llm_errors: int = 0
+    latency_total_ms: float = 0.0
+    latency_llm_ms: float = 0.0
+    prefiltered_count: int = 0
+    llm_candidates_count: int = 0
+    fx_rates_source: str = "fallback"
+    fx_rates: dict[str, float] = Field(default_factory=dict)
+    store_runs: list[StoreRunMeta] = Field(default_factory=list)
+    best_standard: EvaluatedOffer | None = None
+    best_expanded: EvaluatedOffer | None = None
+    recommended_edition: EvaluatedOffer | None = None
+    edition_delta_pct: int = 15
+    best_other_region: EvaluatedOffer | None = None
+    other_region_savings_rub: float | None = None
+    other_region_savings_pct: float | None = None
+    account_offers: list[EvaluatedOffer] = Field(default_factory=list)
+    other_region_offers: list[EvaluatedOffer] = Field(default_factory=list)
+    steam_regional: list[SteamRegionalPrice] = Field(default_factory=list)
+    rejected_offers: list[EvaluatedOffer] = Field(default_factory=list)
+    created_at: str

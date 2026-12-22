@@ -1,0 +1,23 @@
+# Local database, personal API keys & accounts
+data/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Build & release artifacts
+build/
+dist/
+release/
+*.spec
+*.egg-info/

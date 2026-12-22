@@ -1,0 +1,1018 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from deal_hunter.collectors.steam_profile import normalize_game_title
+from deal_hunter.models import (
+    AppSettingsPublic,
+    AppSettingsUpdate,
+    OwnedOnAccount,
+    SearchHistoryItem,
+    SearchResponse,
+    SteamAccount,
+    StoreConfig,
+    WishlistItem,
+)
+
+DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl:free"
+DEFAULT_FALLBACK_MODELS = [
+    "nvidia/nemotron-3.5-lightning:free",
+    "openrouter/free",
+    "prime-intellect/intellect-4:free",
+    "scaledown/toolcall-fast:free",
+]
+
+SEED_ACCOUNTS: list[dict[str, Any]] = [
+    {
+        "name": "Основной (РФ)",
+        "region": "RU",
+        "currency": "RUB",
+        "allow_gifts": 1,
+        "allow_keys": 1,
+        "steam_profile_url": "",
+        "notes": "Российский регион Steam. Принимает РФ, РФ+СНГ и Global без исключения РФ.",
+        "is_default": 1,
+    },
+    {
+        "name": "Твинк (Казахстан)",
+        "region": "KZ",
+        "currency": "KZT",
+        "allow_gifts": 1,
+        "allow_keys": 1,
+        "steam_profile_url": "",
+        "notes": "Часто дешевле на играх издателей, ушедших из РФ (Helldivers 2, Cyberpunk и т.д.).",
+        "is_default": 0,
+    },
+    {
+        "name": "Аккаунт (Украина)",
+        "region": "UA",
+        "currency": "UAH",
+        "allow_gifts": 1,
+        "allow_keys": 1,
+        "steam_profile_url": "",
+        "notes": "Украинский регион Steam для сравнения цен в гривнах.",
+        "is_default": 0,
+    },
+]
+
+SEED_STORES: list[dict[str, Any]] = [
+    {
+        "id": "steam_official",
+        "name": "Steam Store (Официальный)",
+        "kind": "builtin_steam",
+        "enabled": 1,
+        "is_builtin": 1,
+        "url_template": "https://store.steampowered.com/api/storesearch/?term={query}&l=russian&cc={cc}",
+        "default_currency": "RUB",
+        "limit_count": 4,
+        "notes": "Проверяет официальные цены Steam по регионам RU, KZ, UA и US с пересчётом в ₽.",
+    },
+    {
+        "id": "plati",
+        "name": "Plati.Market",
+        "kind": "builtin_plati",
+        "enabled": 1,
+        "is_builtin": 1,
+        "url_template": "https://plati.io/api/search.ashx?query={query}",
+        "default_currency": "RUB",
+        "limit_count": 14,
+        "notes": "Официальный JSON API без браузера. Много шума (оффлайн-аккаунты, GOG/Xbox, СНГ без РФ), отлично фильтруется LLM.",
+    },
+    {
+        "id": "steampay",
+        "name": "Steampay",
+        "kind": "custom_html",
+        "enabled": 1,
+        "is_builtin": 0,
+        "url_template": "https://steampay.com/search?q={query}",
+        "default_currency": "RUB",
+        "limit_count": 8,
+        "card_selector": "a.catalog-item",
+        "title_selector": ".catalog-item__name",
+        "price_selector": ".catalog-item__price",
+        "link_selector": "",
+        "desc_selector": ".catalog-item__info",
+        "notes": "Предустановленная кастомная HTML-площадка (пример готового CSS-парсера).",
+    },
+    {
+        "id": "igrovoy_rt",
+        "name": "Ростелеком Игры",
+        "kind": "builtin_igrovoy_rt",
+        "enabled": 1,
+        "is_builtin": 1,
+        "url_template": "https://igrovoy.rt.ru/search?search={query}",
+        "default_currency": "RUB",
+        "limit_count": 6,
+        "notes": "SSR HTML. Поиск шумный (до 88% мусора и krome-rf в slug), поэтому проходит через LLM.",
+    },
+    {
+        "id": "iwillplay",
+        "name": "iWillPlay (Агрегатор)",
+        "kind": "builtin_iwillplay",
+        "enabled": 1,
+        "is_builtin": 1,
+        "url_template": "https://iwillplay.ru/games?search={query}",
+        "default_currency": "RUB",
+        "limit_count": 6,
+        "notes": "Агрегатор Steam-цен и скидок. Помогает быстро увидеть ориентир рынка и издания.",
+    },
+    {
+        "id": "ggsel",
+        "name": "GGSel",
+        "kind": "builtin_ggsel",
+        "enabled": 0,
+        "is_builtin": 1,
+        "url_template": "https://ggsel.net/search/{query}",
+        "default_currency": "RUB",
+        "limit_count": 8,
+        "notes": "По умолчанию выключен: защищён Qrator anti-bot challenge (HTTP 401).",
+    },
+    {
+        "id": "keysforgamers",
+        "name": "KeysForGamers",
+        "kind": "builtin_keysforgamers",
+        "enabled": 0,
+        "is_builtin": 1,
+        "url_template": "https://keysforgamers.com/ru/buy-game-keys?name={query}",
+        "default_currency": "RUB",
+        "limit_count": 8,
+        "notes": "По умолчанию выключен: защищён Cloudflare Turnstile после загрузки Vue SPA.",
+    },
+]
+
+
+def mask_api_key(key: str) -> str:
+    k = (key or "").strip()
+    if not k:
+        return ""
+    if len(k) <= 12:
+        return "*" * len(k)
+    return f"{k[:7]}...{k[-4:]}"
+
+
+class Database:
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS steam_accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    region TEXT NOT NULL,
+                    currency TEXT NOT NULL,
+                    allow_gifts INTEGER NOT NULL DEFAULT 1,
+                    allow_keys INTEGER NOT NULL DEFAULT 1,
+                    steam_profile_url TEXT NOT NULL DEFAULT '',
+                    steam_id64 TEXT NOT NULL DEFAULT '',
+                    library_synced_at TEXT,
+                    notes TEXT NOT NULL DEFAULT '',
+                    is_default INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS account_owned_games (
+                    account_id INTEGER NOT NULL,
+                    app_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    name_norm TEXT NOT NULL,
+                    synced_at TEXT NOT NULL,
+                    PRIMARY KEY (account_id, app_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_owned_appid ON account_owned_games(app_id);
+                CREATE INDEX IF NOT EXISTS idx_owned_name ON account_owned_games(name_norm);
+                CREATE TABLE IF NOT EXISTS stores (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    is_builtin INTEGER NOT NULL DEFAULT 0,
+                    url_template TEXT NOT NULL DEFAULT '',
+                    default_currency TEXT NOT NULL DEFAULT 'RUB',
+                    limit_count INTEGER NOT NULL DEFAULT 10,
+                    card_selector TEXT NOT NULL DEFAULT '',
+                    title_selector TEXT NOT NULL DEFAULT '',
+                    price_selector TEXT NOT NULL DEFAULT '',
+                    link_selector TEXT NOT NULL DEFAULT '',
+                    desc_selector TEXT NOT NULL DEFAULT '',
+                    items_path TEXT NOT NULL DEFAULT '',
+                    title_field TEXT NOT NULL DEFAULT '',
+                    price_field TEXT NOT NULL DEFAULT '',
+                    url_field TEXT NOT NULL DEFAULT '',
+                    desc_field TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS wishlist (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query TEXT NOT NULL,
+                    account_id INTEGER,
+                    steam_app_id INTEGER,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    target_price_rub REAL,
+                    last_best_price_rub REAL,
+                    prev_best_price_rub REAL,
+                    last_best_store TEXT NOT NULL DEFAULT '',
+                    last_best_url TEXT NOT NULL DEFAULT '',
+                    last_best_region TEXT NOT NULL DEFAULT '',
+                    last_steam_price_rub REAL,
+                    last_steam_discount_pct INTEGER,
+                    last_checked_at TEXT
+                );
+                CREATE INDEX IF NOT EXISTS idx_wishlist_acc_app ON wishlist(account_id, steam_app_id);
+                CREATE INDEX IF NOT EXISTS idx_wishlist_acc_query ON wishlist(account_id, LOWER(query));
+                CREATE TABLE IF NOT EXISTS search_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query TEXT NOT NULL,
+                    account_name TEXT NOT NULL,
+                    account_region TEXT NOT NULL,
+                    search_mode TEXT NOT NULL,
+                    matcher_mode TEXT NOT NULL,
+                    best_account_price_rub REAL,
+                    best_account_store TEXT NOT NULL DEFAULT '',
+                    best_other_price_rub REAL,
+                    best_other_region TEXT NOT NULL DEFAULT '',
+                    total_offers INTEGER NOT NULL DEFAULT 0,
+                    response_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                """
+            )
+            # Soft-migrate existing databases
+            def _ensure_col(table: str, col: str, ddl: str) -> None:
+                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                if col not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+
+            _ensure_col("steam_accounts", "steam_id64", "TEXT NOT NULL DEFAULT ''")
+            _ensure_col("steam_accounts", "library_synced_at", "TEXT")
+            _ensure_col("wishlist", "steam_app_id", "INTEGER")
+            _ensure_col("wishlist", "source", "TEXT NOT NULL DEFAULT 'manual'")
+            _ensure_col("wishlist", "last_steam_price_rub", "REAL")
+            _ensure_col("wishlist", "last_steam_discount_pct", "INTEGER")
+
+            # Seed accounts if empty
+            if conn.execute("SELECT COUNT(*) FROM steam_accounts").fetchone()[0] == 0:
+                for acc in SEED_ACCOUNTS:
+                    conn.execute(
+                        """
+                        INSERT INTO steam_accounts
+                        (name, region, currency, allow_gifts, allow_keys, steam_profile_url, notes, is_default)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            acc["name"],
+                            acc["region"],
+                            acc["currency"],
+                            acc["allow_gifts"],
+                            acc["allow_keys"],
+                            acc["steam_profile_url"],
+                            acc["notes"],
+                            acc["is_default"],
+                        ),
+                    )
+            # Seed stores if empty
+            if conn.execute("SELECT COUNT(*) FROM stores").fetchone()[0] == 0:
+                for st in SEED_STORES:
+                    conn.execute(
+                        """
+                        INSERT INTO stores
+                        (id, name, kind, enabled, is_builtin, url_template, default_currency, limit_count,
+                         card_selector, title_selector, price_selector, link_selector, desc_selector,
+                         items_path, title_field, price_field, url_field, desc_field, notes)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            st["id"],
+                            st["name"],
+                            st["kind"],
+                            st["enabled"],
+                            st["is_builtin"],
+                            st["url_template"],
+                            st["default_currency"],
+                            st["limit_count"],
+                            st.get("card_selector", ""),
+                            st.get("title_selector", ""),
+                            st.get("price_selector", ""),
+                            st.get("link_selector", ""),
+                            st.get("desc_selector", ""),
+                            st.get("items_path", ""),
+                            st.get("title_field", ""),
+                            st.get("price_field", ""),
+                            st.get("url_field", ""),
+                            st.get("desc_field", ""),
+                            st.get("notes", ""),
+                        ),
+                    )
+            # Seed default settings if absent
+            defaults = {
+                "api_key": "",
+                "api_provider": "openrouter",
+                "api_base_url": "https://openrouter.ai/api/v1",
+                "steam_api_key": "",
+                "model": DEFAULT_MODEL,
+                "fallback_models": json.dumps(DEFAULT_FALLBACK_MODELS),
+                "free_only": "1",
+                "edition_delta_pct": "15",
+                "default_matcher_mode": "hybrid_all",
+                "default_search_mode": "compare_all",
+            }
+            for k, v in defaults.items():
+                conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
+            conn.commit()
+
+    # ---------- Settings ----------
+    def get_raw_settings(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT key, value FROM settings").fetchall()
+            data = {r["key"]: r["value"] for r in rows}
+        try:
+            fallbacks = json.loads(data.get("fallback_models", "[]"))
+            if not isinstance(fallbacks, list):
+                fallbacks = DEFAULT_FALLBACK_MODELS
+        except Exception:
+            fallbacks = DEFAULT_FALLBACK_MODELS
+        return {
+            "api_key": str(data.get("api_key", "")).strip(),
+            "api_provider": str(data.get("api_provider", "openrouter")).strip() or "openrouter",
+            "api_base_url": (str(data.get("api_base_url", "https://openrouter.ai/api/v1")).strip() or "https://openrouter.ai/api/v1").rstrip("/"),
+            "steam_api_key": str(data.get("steam_api_key", "")).strip(),
+            "model": str(data.get("model", DEFAULT_MODEL)).strip() or DEFAULT_MODEL,
+            "fallback_models": [str(m).strip() for m in fallbacks if str(m).strip()],
+            "free_only": data.get("free_only", "1") == "1",
+            "edition_delta_pct": max(0, min(100, int(data.get("edition_delta_pct", "15")))),
+            "default_matcher_mode": data.get("default_matcher_mode", "hybrid_all"),
+            "default_search_mode": data.get("default_search_mode", "compare_all"),
+        }
+
+    def get_public_settings(self) -> AppSettingsPublic:
+        raw = self.get_raw_settings()
+        return AppSettingsPublic(
+            has_api_key=bool(raw["api_key"]),
+            api_key_masked=mask_api_key(raw["api_key"]),
+            api_provider=raw["api_provider"],
+            api_base_url=raw["api_base_url"],
+            has_steam_api_key=bool(raw["steam_api_key"]),
+            steam_api_key_masked=mask_api_key(raw["steam_api_key"]),
+            model=raw["model"],
+            fallback_models=raw["fallback_models"],
+            free_only=raw["free_only"],
+            edition_delta_pct=raw["edition_delta_pct"],
+            default_matcher_mode=raw["default_matcher_mode"],
+            default_search_mode=raw["default_search_mode"],
+        )
+
+    def update_settings(self, upd: AppSettingsUpdate) -> AppSettingsPublic:
+        with self._lock, self._connect() as conn:
+            if upd.clear_api_key:
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_key', '')")
+            elif upd.api_key is not None and upd.api_key.strip():
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_key', ?)",
+                    (upd.api_key.strip(),),
+                )
+            if upd.api_provider is not None and upd.api_provider.strip():
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_provider', ?)",
+                    (upd.api_provider.strip(),),
+                )
+            if upd.api_base_url is not None and upd.api_base_url.strip():
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_base_url', ?)",
+                    (upd.api_base_url.strip().rstrip("/"),),
+                )
+            if upd.clear_steam_api_key:
+                conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('steam_api_key', '')")
+            elif upd.steam_api_key is not None and upd.steam_api_key.strip():
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('steam_api_key', ?)",
+                    (upd.steam_api_key.strip(),),
+                )
+            if upd.model is not None and upd.model.strip():
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('model', ?)",
+                    (upd.model.strip(),),
+                )
+            if upd.fallback_models is not None:
+                clean = [m.strip() for m in upd.fallback_models if m.strip()]
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('fallback_models', ?)",
+                    (json.dumps(clean),),
+                )
+            if upd.free_only is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('free_only', ?)",
+                    ("1" if upd.free_only else "0",),
+                )
+            if upd.edition_delta_pct is not None:
+                val = max(0, min(100, int(upd.edition_delta_pct)))
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('edition_delta_pct', ?)",
+                    (str(val),),
+                )
+            if upd.default_matcher_mode is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('default_matcher_mode', ?)",
+                    (upd.default_matcher_mode,),
+                )
+            if upd.default_search_mode is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('default_search_mode', ?)",
+                    (upd.default_search_mode,),
+                )
+            conn.commit()
+        return self.get_public_settings()
+
+    # ---------- Steam Accounts ----------
+    @staticmethod
+    def _row_to_account(row: sqlite3.Row) -> SteamAccount:
+        keys = row.keys()
+        return SteamAccount(
+            id=row["id"],
+            name=row["name"],
+            region=row["region"],
+            currency=row["currency"],
+            allow_gifts=bool(row["allow_gifts"]),
+            allow_keys=bool(row["allow_keys"]),
+            steam_profile_url=row["steam_profile_url"],
+            steam_id64=row["steam_id64"] if "steam_id64" in keys else "",
+            owned_games_count=int(row["owned_games_count"]) if "owned_games_count" in keys else 0,
+            library_synced_at=row["library_synced_at"] if "library_synced_at" in keys else None,
+            notes=row["notes"],
+            is_default=bool(row["is_default"]),
+        )
+
+    def _select_account_sql(self, where: str = "") -> str:
+        return (
+            "SELECT a.*, "
+            "(SELECT COUNT(*) FROM account_owned_games g WHERE g.account_id = a.id) AS owned_games_count "
+            f"FROM steam_accounts a {where}"
+        )
+
+    def list_accounts(self) -> list[SteamAccount]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                self._select_account_sql("ORDER BY a.is_default DESC, a.id ASC")
+            ).fetchall()
+            return [self._row_to_account(r) for r in rows]
+
+    def get_account_by_id(self, account_id: int) -> SteamAccount | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(self._select_account_sql("WHERE a.id = ?"), (account_id,)).fetchone()
+            return self._row_to_account(row) if row else None
+
+    def get_account(self, account_id: int | None) -> SteamAccount:
+        accounts = self.list_accounts()
+        if account_id is not None:
+            for a in accounts:
+                if a.id == account_id:
+                    return a
+        for a in accounts:
+            if a.is_default:
+                return a
+        if accounts:
+            return accounts[0]
+        return SteamAccount(id=None, name="Основной (РФ)", region="RU", currency="RUB", is_default=True)
+
+    def create_account(self, acc: SteamAccount) -> SteamAccount:
+        with self._lock, self._connect() as conn:
+            if acc.is_default:
+                conn.execute("UPDATE steam_accounts SET is_default = 0")
+            cur = conn.execute(
+                """
+                INSERT INTO steam_accounts
+                (name, region, currency, allow_gifts, allow_keys, steam_profile_url, notes, is_default)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    acc.name.strip(),
+                    acc.region,
+                    acc.currency,
+                    1 if acc.allow_gifts else 0,
+                    1 if acc.allow_keys else 0,
+                    acc.steam_profile_url.strip(),
+                    acc.notes.strip(),
+                    1 if acc.is_default else 0,
+                ),
+            )
+            new_id = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute(self._select_account_sql("WHERE a.id = ?"), (new_id,)).fetchone()
+            return self._row_to_account(row)
+
+    def update_account(self, account_id: int, acc: SteamAccount) -> SteamAccount | None:
+        with self._lock, self._connect() as conn:
+            exists = conn.execute(
+                "SELECT id, steam_profile_url FROM steam_accounts WHERE id = ?", (account_id,)
+            ).fetchone()
+            if not exists:
+                return None
+            if acc.is_default:
+                conn.execute("UPDATE steam_accounts SET is_default = 0")
+            new_url = acc.steam_profile_url.strip()
+            url_changed = new_url != (exists["steam_profile_url"] or "").strip()
+            if url_changed:
+                conn.execute(
+                    """
+                    UPDATE steam_accounts
+                    SET name=?, region=?, currency=?, allow_gifts=?, allow_keys=?,
+                        steam_profile_url=?, steam_id64='', library_synced_at=NULL, notes=?, is_default=?
+                    WHERE id=?
+                    """,
+                    (
+                        acc.name.strip(),
+                        acc.region,
+                        acc.currency,
+                        1 if acc.allow_gifts else 0,
+                        1 if acc.allow_keys else 0,
+                        new_url,
+                        acc.notes.strip(),
+                        1 if acc.is_default else 0,
+                        account_id,
+                    ),
+                )
+                conn.execute("DELETE FROM account_owned_games WHERE account_id = ?", (account_id,))
+            else:
+                conn.execute(
+                    """
+                    UPDATE steam_accounts
+                    SET name=?, region=?, currency=?, allow_gifts=?, allow_keys=?,
+                        steam_profile_url=?, notes=?, is_default=?
+                    WHERE id=?
+                    """,
+                    (
+                        acc.name.strip(),
+                        acc.region,
+                        acc.currency,
+                        1 if acc.allow_gifts else 0,
+                        1 if acc.allow_keys else 0,
+                        new_url,
+                        acc.notes.strip(),
+                        1 if acc.is_default else 0,
+                        account_id,
+                    ),
+                )
+            conn.commit()
+            row = conn.execute(self._select_account_sql("WHERE a.id = ?"), (account_id,)).fetchone()
+            return self._row_to_account(row)
+
+    def delete_account(self, account_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM account_owned_games WHERE account_id = ?", (account_id,))
+            cur = conn.execute("DELETE FROM steam_accounts WHERE id = ?", (account_id,))
+            conn.commit()
+            if cur.rowcount and conn.execute("SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1").fetchone()[0] == 0:
+                first = conn.execute("SELECT id FROM steam_accounts ORDER BY id ASC LIMIT 1").fetchone()
+                if first:
+                    conn.execute("UPDATE steam_accounts SET is_default = 1 WHERE id = ?", (first["id"],))
+                    conn.commit()
+            return bool(cur.rowcount)
+
+    # ---------- Owned Games Cache ----------
+    def replace_owned_games(self, account_id: int, steam_id64: str, games: list[dict[str, Any]]) -> SteamAccount | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            exists = conn.execute("SELECT id FROM steam_accounts WHERE id = ?", (account_id,)).fetchone()
+            if not exists:
+                return None
+            conn.execute("DELETE FROM account_owned_games WHERE account_id = ?", (account_id,))
+            if games:
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO account_owned_games
+                    (account_id, app_id, name, name_norm, synced_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            account_id,
+                            int(g["app_id"]),
+                            str(g.get("name", "")).strip(),
+                            str(g.get("name_norm") or normalize_game_title(str(g.get("name", "")))),
+                            now,
+                        )
+                        for g in games
+                        if g.get("app_id")
+                    ],
+                )
+            conn.execute(
+                "UPDATE steam_accounts SET steam_id64 = ?, library_synced_at = ? WHERE id = ?",
+                (steam_id64, now, account_id),
+            )
+            conn.commit()
+            row = conn.execute(self._select_account_sql("WHERE a.id = ?"), (account_id,)).fetchone()
+            return self._row_to_account(row)
+
+    def save_account_steam_id64(self, account_id: int, steam_id64: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("UPDATE steam_accounts SET steam_id64 = ? WHERE id = ?", (steam_id64, account_id))
+            conn.commit()
+
+    def find_owned_accounts(self, app_id: int | None, query: str) -> list[OwnedOnAccount]:
+        found: dict[int, OwnedOnAccount] = {}
+        with self._lock, self._connect() as conn:
+            if app_id:
+                rows = conn.execute(
+                    """
+                    SELECT a.id, a.name, a.region
+                    FROM account_owned_games g
+                    JOIN steam_accounts a ON a.id = g.account_id
+                    WHERE g.app_id = ?
+                    ORDER BY a.is_default DESC, a.id ASC
+                    """,
+                    (int(app_id),),
+                ).fetchall()
+                for r in rows:
+                    found[int(r["id"])] = OwnedOnAccount(
+                        account_id=int(r["id"]),
+                        account_name=r["name"],
+                        account_region=r["region"],
+                        matched_by="app_id",
+                    )
+
+            qnorm = normalize_game_title(query)
+            if qnorm:
+                rows = conn.execute(
+                    """
+                    SELECT a.id, a.name, a.region
+                    FROM account_owned_games g
+                    JOIN steam_accounts a ON a.id = g.account_id
+                    WHERE g.name_norm = ?
+                    ORDER BY a.is_default DESC, a.id ASC
+                    """,
+                    (qnorm,),
+                ).fetchall()
+                for r in rows:
+                    aid = int(r["id"])
+                    if aid not in found:
+                        found[aid] = OwnedOnAccount(
+                            account_id=aid,
+                            account_name=r["name"],
+                            account_region=r["region"],
+                            matched_by="title",
+                        )
+        return list(found.values())
+
+    # ---------- Stores ----------
+    @staticmethod
+    def _row_to_store(row: sqlite3.Row) -> StoreConfig:
+        return StoreConfig(
+            id=row["id"],
+            name=row["name"],
+            kind=row["kind"],
+            enabled=bool(row["enabled"]),
+            is_builtin=bool(row["is_builtin"]),
+            url_template=row["url_template"],
+            default_currency=row["default_currency"],
+            limit=row["limit_count"],
+            card_selector=row["card_selector"],
+            title_selector=row["title_selector"],
+            price_selector=row["price_selector"],
+            link_selector=row["link_selector"],
+            desc_selector=row["desc_selector"],
+            items_path=row["items_path"],
+            title_field=row["title_field"],
+            price_field=row["price_field"],
+            url_field=row["url_field"],
+            desc_field=row["desc_field"],
+            notes=row["notes"],
+        )
+
+    def list_stores(self) -> list[StoreConfig]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM stores ORDER BY is_builtin DESC, rowid ASC").fetchall()
+            return [self._row_to_store(r) for r in rows]
+
+    def get_store(self, store_id: str) -> StoreConfig | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM stores WHERE id = ?", (store_id,)).fetchone()
+            return self._row_to_store(row) if row else None
+
+    def upsert_store(self, st: StoreConfig) -> StoreConfig:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO stores
+                (id, name, kind, enabled, is_builtin, url_template, default_currency, limit_count,
+                 card_selector, title_selector, price_selector, link_selector, desc_selector,
+                 items_path, title_field, price_field, url_field, desc_field, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    st.id.strip(),
+                    st.name.strip(),
+                    st.kind,
+                    1 if st.enabled else 0,
+                    1 if st.is_builtin else 0,
+                    st.url_template.strip(),
+                    st.default_currency,
+                    max(1, min(30, int(st.limit))),
+                    st.card_selector.strip(),
+                    st.title_selector.strip(),
+                    st.price_selector.strip(),
+                    st.link_selector.strip(),
+                    st.desc_selector.strip(),
+                    st.items_path.strip(),
+                    st.title_field.strip(),
+                    st.price_field.strip(),
+                    st.url_field.strip(),
+                    st.desc_field.strip(),
+                    st.notes.strip(),
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM stores WHERE id = ?", (st.id.strip(),)).fetchone()
+            return self._row_to_store(row)
+
+    def delete_store(self, store_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT is_builtin FROM stores WHERE id = ?", (store_id,)).fetchone()
+            if not row or row["is_builtin"]:
+                return False
+            cur = conn.execute("DELETE FROM stores WHERE id = ?", (store_id,))
+            conn.commit()
+            return bool(cur.rowcount)
+
+    # ---------- Wishlist ----------
+    @staticmethod
+    def _row_to_wishlist(row: sqlite3.Row) -> WishlistItem:
+        keys = row.keys()
+        return WishlistItem(
+            id=row["id"],
+            query=row["query"],
+            account_id=row["account_id"],
+            steam_app_id=row["steam_app_id"] if "steam_app_id" in keys else None,
+            source=(row["source"] if "source" in keys and row["source"] else "manual"),
+            target_price_rub=row["target_price_rub"],
+            last_best_price_rub=row["last_best_price_rub"],
+            prev_best_price_rub=row["prev_best_price_rub"],
+            last_best_store=row["last_best_store"],
+            last_best_url=row["last_best_url"],
+            last_best_region=row["last_best_region"],
+            last_steam_price_rub=row["last_steam_price_rub"] if "last_steam_price_rub" in keys else None,
+            last_steam_discount_pct=row["last_steam_discount_pct"] if "last_steam_discount_pct" in keys else None,
+            last_checked_at=row["last_checked_at"],
+        )
+
+    def list_wishlist(self) -> list[WishlistItem]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM wishlist ORDER BY id DESC").fetchall()
+            items = [self._row_to_wishlist(r) for r in rows]
+        for it in items:
+            it.owned_on_accounts = self.find_owned_accounts(it.steam_app_id, it.query)
+        return items
+
+    def add_wishlist(self, item: WishlistItem) -> WishlistItem:
+        with self._lock, self._connect() as conn:
+            existing = None
+            if item.steam_app_id:
+                existing = conn.execute(
+                    "SELECT * FROM wishlist WHERE COALESCE(account_id, -1) = COALESCE(?, -1) AND steam_app_id = ?",
+                    (item.account_id, int(item.steam_app_id)),
+                ).fetchone()
+            if not existing:
+                existing = conn.execute(
+                    "SELECT * FROM wishlist WHERE COALESCE(account_id, -1) = COALESCE(?, -1) AND LOWER(query) = LOWER(?)",
+                    (item.account_id, item.query.strip()),
+                ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE wishlist SET account_id=?, target_price_rub=COALESCE(?, target_price_rub),
+                    steam_app_id=COALESCE(?, steam_app_id),
+                    last_best_price_rub=COALESCE(?, last_best_price_rub),
+                    last_best_store=CASE WHEN ?!='' THEN ? ELSE last_best_store END,
+                    last_best_url=CASE WHEN ?!='' THEN ? ELSE last_best_url END,
+                    last_best_region=CASE WHEN ?!='' THEN ? ELSE last_best_region END,
+                    last_steam_price_rub=COALESCE(?, last_steam_price_rub),
+                    last_steam_discount_pct=COALESCE(?, last_steam_discount_pct),
+                    last_checked_at=COALESCE(?, last_checked_at)
+                    WHERE id=?
+                    """,
+                    (
+                        item.account_id,
+                        item.target_price_rub,
+                        item.steam_app_id,
+                        item.last_best_price_rub,
+                        item.last_best_store,
+                        item.last_best_store,
+                        item.last_best_url,
+                        item.last_best_url,
+                        item.last_best_region,
+                        item.last_best_region,
+                        item.last_steam_price_rub,
+                        item.last_steam_discount_pct,
+                        item.last_checked_at,
+                        existing["id"],
+                    ),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM wishlist WHERE id = ?", (existing["id"],)).fetchone()
+                out = self._row_to_wishlist(row)
+            else:
+                cur = conn.execute(
+                    """
+                    INSERT INTO wishlist
+                    (query, account_id, steam_app_id, source, target_price_rub, last_best_price_rub, prev_best_price_rub,
+                     last_best_store, last_best_url, last_best_region, last_steam_price_rub, last_steam_discount_pct, last_checked_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item.query.strip(),
+                        item.account_id,
+                        item.steam_app_id,
+                        item.source,
+                        item.target_price_rub,
+                        item.last_best_price_rub,
+                        item.prev_best_price_rub,
+                        item.last_best_store,
+                        item.last_best_url,
+                        item.last_best_region,
+                        item.last_steam_price_rub,
+                        item.last_steam_discount_pct,
+                        item.last_checked_at,
+                    ),
+                )
+                new_id = int(cur.lastrowid)
+                conn.commit()
+                row = conn.execute("SELECT * FROM wishlist WHERE id = ?", (new_id,)).fetchone()
+                out = self._row_to_wishlist(row)
+        out.owned_on_accounts = self.find_owned_accounts(out.steam_app_id, out.query)
+        return out
+
+    def upsert_wishlist_from_steam(self, account_id: int, entries: list[dict[str, Any]]) -> dict[str, int]:
+        added = 0
+        updated = 0
+        duplicates_skipped = 0
+        seen_app_ids: set[int] = set()
+        with self._lock, self._connect() as conn:
+            for e in entries:
+                aid = int(e["app_id"])
+                name = str(e["name"]).strip()
+                if not name:
+                    continue
+                if aid in seen_app_ids:
+                    duplicates_skipped += 1
+                    continue
+                seen_app_ids.add(aid)
+                steam_price = e.get("steam_price_rub")
+                steam_disc = e.get("steam_discount_pct")
+                existing = conn.execute(
+                    """
+                    SELECT id FROM wishlist
+                    WHERE account_id = ? AND (steam_app_id = ? OR LOWER(query) = LOWER(?))
+                    """,
+                    (account_id, aid, name),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        """
+                        UPDATE wishlist
+                        SET steam_app_id = COALESCE(steam_app_id, ?),
+                            last_steam_price_rub = COALESCE(?, last_steam_price_rub),
+                            last_steam_discount_pct = ?
+                        WHERE id = ?
+                        """,
+                        (aid, steam_price, steam_disc, existing["id"]),
+                    )
+                    updated += 1
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO wishlist
+                        (query, account_id, steam_app_id, source, last_steam_price_rub, last_steam_discount_pct)
+                        VALUES (?, ?, ?, 'steam_wishlist', ?, ?)
+                        """,
+                        (name, account_id, aid, steam_price, steam_disc),
+                    )
+                    added += 1
+            conn.commit()
+        return {
+            "added": added,
+            "updated": updated,
+            "duplicates_skipped": duplicates_skipped,
+            "total": len(seen_app_ids),
+        }
+
+    def clear_wishlist(self, account_id: int | None = None) -> int:
+        with self._lock, self._connect() as conn:
+            if account_id is not None:
+                cur = conn.execute("DELETE FROM wishlist WHERE account_id = ?", (int(account_id),))
+            else:
+                cur = conn.execute("DELETE FROM wishlist")
+            conn.commit()
+            return int(cur.rowcount)
+
+    def update_wishlist_price(
+        self,
+        item_id: int,
+        best_price: float | None,
+        store: str,
+        url: str,
+        region: str,
+        steam_price_rub: float | None = None,
+        steam_discount_pct: int | None = None,
+        steam_app_id: int | None = None,
+    ) -> None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT last_best_price_rub FROM wishlist WHERE id = ?", (item_id,)).fetchone()
+            if not row:
+                return
+            prev = row["last_best_price_rub"]
+            conn.execute(
+                """
+                UPDATE wishlist
+                SET prev_best_price_rub=?, last_best_price_rub=?, last_best_store=?,
+                    last_best_url=?, last_best_region=?,
+                    last_steam_price_rub=COALESCE(?, last_steam_price_rub),
+                    last_steam_discount_pct=COALESCE(?, last_steam_discount_pct),
+                    steam_app_id=COALESCE(?, steam_app_id),
+                    last_checked_at=?
+                WHERE id=?
+                """,
+                (prev, best_price, store, url, region, steam_price_rub, steam_discount_pct, steam_app_id, now, item_id),
+            )
+            conn.commit()
+
+    def delete_wishlist(self, item_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM wishlist WHERE id = ?", (item_id,))
+            conn.commit()
+            return bool(cur.rowcount)
+
+    # ---------- Search History ----------
+    def save_search_history(self, resp: SearchResponse) -> int:
+        best_acc_price = resp.best_standard.offer.price_rub if resp.best_standard else (
+            resp.best_expanded.offer.price_rub if resp.best_expanded else None
+        )
+        best_acc_store = resp.best_standard.offer.source_name if resp.best_standard else (
+            resp.best_expanded.offer.source_name if resp.best_expanded else ""
+        )
+        best_other_price = resp.best_other_region.offer.price_rub if resp.best_other_region else None
+        best_other_region = resp.best_other_region.verdict.region_tag if resp.best_other_region else ""
+        total = len(resp.account_offers) + len(resp.other_region_offers) + len(resp.rejected_offers)
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO search_history
+                (query, account_name, account_region, search_mode, matcher_mode,
+                 best_account_price_rub, best_account_store, best_other_price_rub,
+                 best_other_region, total_offers, response_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    resp.query,
+                    resp.account.name,
+                    resp.account.region,
+                    resp.search_mode,
+                    resp.effective_matcher,
+                    best_acc_price,
+                    best_acc_store,
+                    best_other_price,
+                    best_other_region,
+                    total,
+                    json.dumps(resp.model_dump(), ensure_ascii=False),
+                    resp.created_at,
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def list_history(self, limit: int = 25) -> list[SearchHistoryItem]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, query, account_name, account_region, search_mode, matcher_mode,
+                       best_account_price_rub, best_account_store, best_other_price_rub,
+                       best_other_region, total_offers, created_at
+                FROM search_history ORDER BY id DESC LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return [SearchHistoryItem(**dict(r)) for r in rows]
+
+    def get_history_detail(self, search_id: int) -> SearchResponse | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT response_json FROM search_history WHERE id = ?", (search_id,)
+            ).fetchone()
+            if not row:
+                return None
+            return SearchResponse.model_validate(json.loads(row["response_json"]))

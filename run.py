@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import sys
+import threading
+import webbrowser
+from pathlib import Path
+
+import certifi
+import httpx
+import uvicorn
+
+# Ensure src/ is importable when running from source without editable install
+_SRC_DIR = Path(__file__).resolve().parent / "src"
+if not getattr(sys, "frozen", False) and _SRC_DIR.exists() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
+from deal_hunter.app import DEFAULT_DB_PATH, STATIC_DIR, create_app
+
+
+async def _run_self_test(host: str, port: int) -> int:
+    ca_path = Path(certifi.where())
+    if not ca_path.exists():
+        raise RuntimeError(f"certifi CA bundle missing: {ca_path}")
+    index_path = STATIC_DIR / "index.html"
+    if not index_path.exists():
+        raise RuntimeError(f"Static UI missing: {index_path}")
+
+    app = create_app()
+    # Validate all dynamic Uvicorn loop/protocol/lifespan imports without binding a TCP socket
+    cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
+    cfg.load()
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r_index = await client.get("/")
+        if r_index.status_code != 200 or "Steam Deal Hunter" not in r_index.text:
+            raise RuntimeError(f"GET / failed: status={r_index.status_code}")
+
+        r_boot = await client.get("/api/bootstrap")
+        if r_boot.status_code != 200:
+            raise RuntimeError(f"GET /api/bootstrap failed: status={r_boot.status_code}")
+        boot = r_boot.json()
+        accounts = boot.get("accounts") or []
+        stores = boot.get("stores") or []
+        if len(accounts) < 3:
+            raise RuntimeError(f"Expected >= 3 seeded accounts, got {len(accounts)}")
+        if len(stores) < 6:
+            raise RuntimeError(f"Expected >= 6 seeded stores, got {len(stores)}")
+
+    if not DEFAULT_DB_PATH.exists():
+        raise RuntimeError(f"SQLite DB was not created at {DEFAULT_DB_PATH}")
+
+    print(
+        f"SELF_TEST_OK | db={DEFAULT_DB_PATH} | accounts={len(accounts)} | stores={len(stores)} | ca={ca_path.name}",
+        flush=True,
+    )
+    return 0
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Steam Deal Hunter local web service.")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--open", dest="open_browser", action="store_true", help="Open browser automatically")
+    parser.add_argument("--no-open", dest="no_open", action="store_true", help="Do not open browser automatically")
+    parser.add_argument("--reload", action="store_true", help="Enable auto-reload for development")
+    parser.add_argument("--self-test", action="store_true", help="Run in-process smoke test and exit")
+    args = parser.parse_args()
+
+    if args.self_test:
+        raise SystemExit(asyncio.run(_run_self_test(args.host, args.port)))
+
+    is_frozen = getattr(sys, "frozen", False)
+    should_open = (args.open_browser or is_frozen) and not args.no_open
+
+    url = f"http://{args.host}:{args.port}"
+    print(f"Steam Deal Hunter running at {url}", flush=True)
+    print(f"Database path: {DEFAULT_DB_PATH}", flush=True)
+
+    if should_open:
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+
+    if args.reload and not is_frozen:
+        uvicorn.run(
+            "deal_hunter.app:app",
+            host=args.host,
+            port=args.port,
+            reload=True,
+            log_level="info",
+        )
+    else:
+        app = create_app()
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            log_level="info",
+        )
+
+
+if __name__ == "__main__":
+    main()
