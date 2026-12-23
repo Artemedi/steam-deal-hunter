@@ -3,7 +3,9 @@
   import {
     api,
     fmtRub,
+    fmtNative,
     fmtDate,
+    formatFxUnitRate,
     isLocalProvider,
     safeExternalUrl,
     PROVIDER_PRESETS,
@@ -11,15 +13,26 @@
     CUSTOM_REGION_TAGS,
     QUICK_GAMES,
   } from './lib/api.js';
+  import {
+    DEFAULT_PALETTES,
+    loadSavedPalette,
+    applyPaletteToDocument,
+  } from './lib/palette.js';
   import PriceRadar from './lib/PriceRadar.svelte';
   import OffersTable from './lib/OffersTable.svelte';
   import CommandPalette from './lib/CommandPalette.svelte';
   import StoreModal from './lib/StoreModal.svelte';
+  import PaletteCustomizer from './lib/PaletteCustomizer.svelte';
+  import FxWidget from './lib/FxWidget.svelte';
 
   // ---------- Global Reactive State (Svelte 5 Runes) ----------
   let loadingBoot = $state(true);
   let activeView = $state('search'); // 'search' | 'wishlist' | 'accounts' | 'stores' | 'settings'
   let theme = $state(localStorage.getItem('sdh_theme') || 'dark');
+  let customPalettes = $state({
+    dark: loadSavedPalette('dark'),
+    light: loadSavedPalette('light'),
+  });
   let cmdOpen = $state(false);
   let toast = $state(null);
   let toastTimer = null;
@@ -127,6 +140,24 @@
   );
 
   let enabledStoresCount = $derived(stores.filter((s) => s.enabled).length);
+  let activePalette = $derived(customPalettes[theme] || DEFAULT_PALETTES[theme]);
+  let effectiveSearchFx = $derived(
+    searchResult?.fx_rates && Object.keys(searchResult.fx_rates).length
+      ? searchResult.fx_rates
+      : fxRates
+  );
+
+  // Dynamic count of non-empty hero verdict cards so there are NEVER empty dead boxes in the center
+  let verdictGridColsClass = $derived.by(() => {
+    if (!searchResult) return 'md:grid-cols-2';
+    let count = 1; // Card 1: Best offer for active account
+    if (searchResult.steam_baseline) count += 1; // Card 2: Official Steam Baseline
+    if (searchResult.best_expanded) count += 1; // Card 3: Deluxe/GOTY (only if present!)
+    if (searchResult.best_other_region) count += 1; // Card 4: Best other region (only if present!)
+    if (count >= 4) return 'sm:grid-cols-2 xl:grid-cols-4';
+    if (count === 3) return 'md:grid-cols-3';
+    return 'md:grid-cols-2';
+  });
 
   let filteredWishlist = $derived.by(() => {
     let list = [...wishlist];
@@ -159,11 +190,26 @@
     theme = next;
     document.documentElement.setAttribute('data-theme', next);
     localStorage.setItem('sdh_theme', next);
+    applyPaletteToDocument(customPalettes[next] || DEFAULT_PALETTES[next], next);
+  }
+
+  function updateThemePalette(newColors) {
+    customPalettes = { ...customPalettes, [theme]: newColors };
+    localStorage.setItem(`sdh_palette_${theme}`, JSON.stringify(newColors));
+    applyPaletteToDocument(newColors, theme);
+  }
+
+  function resetThemePalette() {
+    const def = { ...DEFAULT_PALETTES[theme] };
+    customPalettes = { ...customPalettes, [theme]: def };
+    localStorage.removeItem(`sdh_palette_${theme}`);
+    applyPaletteToDocument(def, theme);
   }
 
   $effect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('sdh_theme', theme);
+    applyPaletteToDocument(customPalettes[theme] || DEFAULT_PALETTES[theme], theme);
   });
 
   function navigateTo(view) {
@@ -765,8 +811,16 @@
       </nav>
     </div>
 
-    <!-- Sidebar Bottom Telemetry & Quick Controls Dock -->
+    <!-- Sidebar Bottom Telemetry, Palette Customizer & Multi-Currency FX Dock -->
     <div class="hidden lg:flex flex-col gap-2.5 pt-3.5" style="border-top: 1px solid var(--border)">
+      <!-- Live 4-Square Color Palette Customizer -->
+      <PaletteCustomizer
+        {theme}
+        palette={activePalette}
+        onChange={updateThemePalette}
+        onReset={resetThemePalette}
+      />
+
       <button
         type="button"
         class="ed-btn w-full !justify-between text-xs"
@@ -792,13 +846,6 @@
           </button>
         </div>
 
-        {#if fxRates?.USD}
-          <div class="flex items-center justify-between gap-2 font-mono tabular text-[11px]">
-            <span style="color: var(--muted)">Курс USD ({fxSource}):</span>
-            <span>{Math.round(fxRates.USD)} ₽</span>
-          </div>
-        {/if}
-
         {#if activeAccount}
           <div class="flex items-center justify-between gap-2 text-[11px]">
             <span style="color: var(--muted)">Профиль:</span>
@@ -807,6 +854,14 @@
             </span>
           </div>
         {/if}
+
+        <!-- Context-Aware Switchable Multi-Currency FX Rates + Mini Converter -->
+        <FxWidget
+          fxRates={effectiveSearchFx}
+          fxSource={searchResult?.fx_rates_source || fxSource}
+          {activeAccount}
+          {searchResult}
+        />
       </div>
 
       <div class="flex items-center justify-between gap-2">
@@ -1029,184 +1084,228 @@
             </div>
           {/if}
 
-          <!-- EDITORIAL VERDICT STRIP + SOFT SVG PRICE RADAR -->
-          <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
-            <div class="xl:col-span-7 flex flex-col gap-3">
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <!-- Card 1: Best Standard -->
-                <div class="ed-card ed-card-cyan p-3.5 flex flex-col justify-between gap-2.5">
-                  <div class="flex items-center justify-between gap-1">
-                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--accent-text)">
-                      ЛУЧШАЯ ЦЕНА ({searchResult.account?.region})
-                    </span>
-                  </div>
-                  {#if searchResult.best_standard}
-                    <div>
-                      <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_standard.offer.price_rub)}</div>
-                      <div class="text-xs font-semibold truncate mt-0.5">{searchResult.best_standard.offer.source_name}</div>
-                      <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_standard.offer.title}>
-                        {searchResult.best_standard.offer.title}
-                      </div>
-                    </div>
-                    {#if safeExternalUrl(searchResult.best_standard.offer.url)}
-                      <a
-                        href={safeExternalUrl(searchResult.best_standard.offer.url)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="ed-btn ed-btn-primary !py-1.5 text-xs w-full"
-                      >
-                        Перейти к лоту ↗
-                      </a>
-                    {/if}
-                  {:else}
-                    <div class="text-xs py-4" style="color: var(--muted)">Нет подходящих лотов для региона</div>
-                  {/if}
-                </div>
-
-                <!-- Card 2: Best Deluxe / Expanded -->
-                <div class="ed-card p-3.5 flex flex-col justify-between gap-2.5">
-                  <div class="flex items-center justify-between gap-1">
-                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--amber)">
-                      DELUXE / GOTY
-                    </span>
-                    {#if searchResult.recommended_edition?.verdict?.edition_tier === 'expanded'}
-                      <span
-                        class="text-[10px] font-bold px-1.5 py-0.5 rounded"
-                        style="background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-bd)"
-                      >
-                        РЕКОМЕНДУЕМ
-                      </span>
-                    {/if}
-                  </div>
-                  {#if searchResult.best_expanded}
-                    <div>
-                      <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_expanded.offer.price_rub)}</div>
-                      <div class="text-xs font-semibold truncate mt-0.5">{searchResult.best_expanded.offer.source_name}</div>
-                      <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_expanded.offer.title}>
-                        {searchResult.best_expanded.offer.title}
-                      </div>
-                    </div>
-                    {#if safeExternalUrl(searchResult.best_expanded.offer.url)}
-                      <a
-                        href={safeExternalUrl(searchResult.best_expanded.offer.url)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="ed-btn !py-1.5 text-xs w-full"
-                      >
-                        Открыть Deluxe ↗
-                      </a>
-                    {/if}
-                  {:else}
-                    <div class="text-xs py-4" style="color: var(--muted)">Расширенных изданий не найдено</div>
-                  {/if}
-                </div>
-
-                <!-- Card 3: Other Region Arbitrage -->
-                <div class="ed-card ed-card-ok p-3.5 flex flex-col justify-between gap-2.5">
-                  <div class="flex items-center justify-between gap-1">
-                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--ok)">
-                      ДРУГОЙ РЕГИОН
-                    </span>
-                    {#if searchResult.other_region_savings_pct && searchResult.other_region_savings_pct > 0}
-                      <span class="text-[10px] font-mono font-bold" style="color: var(--ok)">
-                        −{Math.round(searchResult.other_region_savings_pct)}%
-                      </span>
-                    {/if}
-                  </div>
-                  {#if searchResult.best_other_region}
-                    <div>
-                      <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_other_region.offer.price_rub)}</div>
-                      <div class="text-xs font-semibold truncate mt-0.5">
-                        {searchResult.best_other_region.offer.source_name} · {REGION_LABELS[searchResult.best_other_region.verdict.region_tag] || searchResult.best_other_region.verdict.region_tag}
-                      </div>
-                      <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_other_region.offer.title}>
-                        {searchResult.best_other_region.offer.title}
-                      </div>
-                    </div>
-                    {#if safeExternalUrl(searchResult.best_other_region.offer.url)}
-                      <a
-                        href={safeExternalUrl(searchResult.best_other_region.offer.url)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="ed-btn ed-btn-ok !py-1.5 text-xs w-full"
-                      >
-                        Смотреть лот ↗
-                      </a>
-                    {/if}
-                  {:else}
-                    <div class="text-xs py-4" style="color: var(--muted)">В других регионах не дешевле</div>
-                  {/if}
-                </div>
+          <!-- ADAPTIVE FULL-WIDTH HERO VERDICT GRID (zero empty placeholder boxes, zero center void) -->
+          <div class="grid grid-cols-1 {verdictGridColsClass} gap-3.5">
+            <!-- Card 1: Best Offer for Active Account -->
+            <div class="ed-card ed-card-cyan p-4 flex flex-col justify-between gap-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--accent-text)">
+                  ЛУЧШАЯ ЦЕНА ({searchResult.account?.region})
+                </span>
+                {#if searchResult.steam_baseline?.verdict === 'cheaper_on_stores' && searchResult.steam_baseline?.savings_vs_steam_pct}
+                  <span class="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded" style="background: var(--ok-soft); color: var(--ok)">
+                    −{Math.round(searchResult.steam_baseline.savings_vs_steam_pct)}% к Steam
+                  </span>
+                {/if}
               </div>
 
-              <!-- Official Steam Baseline Strip -->
-              {#if searchResult.steam_baseline}
-                <div class="ed-card p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div class="flex flex-col gap-0.5">
-                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--muted)">
-                      ЭТАЛОН STEAM ({searchResult.steam_baseline.region})
+              {#if searchResult.best_standard}
+                <div class="flex flex-col gap-0.5">
+                  <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_standard.offer.price_rub)}</div>
+                  <div class="text-xs font-semibold truncate">{searchResult.best_standard.offer.source_name}</div>
+                  <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_standard.offer.title}>
+                    {searchResult.best_standard.offer.title}
+                  </div>
+                </div>
+                {#if safeExternalUrl(searchResult.best_standard.offer.url)}
+                  <a
+                    href={safeExternalUrl(searchResult.best_standard.offer.url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="ed-btn ed-btn-primary !py-1.5 text-xs w-full"
+                  >
+                    Перейти к лоту ↗
+                  </a>
+                {/if}
+              {:else}
+                <div class="text-xs py-2" style="color: var(--muted)">
+                  Подходящих ключей/гифтов для региона {searchResult.account?.region} не найдено
+                </div>
+              {/if}
+            </div>
+
+            <!-- Card 2: Official Steam Baseline Card (Equal-height hero card + Wishlist action) -->
+            {#if searchResult.steam_baseline}
+              <div class="ed-card p-4 flex flex-col justify-between gap-3">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--amber)">
+                    ОФИЦИАЛЬНЫЙ STEAM ({searchResult.steam_baseline.region})
+                  </span>
+                  {#if searchResult.steam_baseline.account_region_price?.discount_percent}
+                    <span class="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded" style="background: var(--ok-soft); color: var(--ok)">
+                      −{Math.abs(searchResult.steam_baseline.account_region_price.discount_percent)}%
                     </span>
-                    {#if searchResult.steam_baseline.verdict === 'cheaper_on_stores'}
-                      <span class="font-semibold">
-                        На ключах дешевле официального Steam на
-                        <strong class="font-mono" style="color: var(--ok)">
-                          {fmtRub(searchResult.steam_baseline.savings_vs_steam_rub)} (−{Math.round(searchResult.steam_baseline.savings_vs_steam_pct || 0)}%)
-                        </strong>
+                  {/if}
+                </div>
+
+                {#if searchResult.steam_baseline.account_region_price?.available && searchResult.steam_baseline.account_region_price?.price_rub !== null}
+                  <div class="flex flex-col gap-0.5">
+                    <div class="text-2xl font-extrabold font-mono tabular">
+                      {fmtRub(searchResult.steam_baseline.account_region_price.price_rub)}
+                    </div>
+                    {#if searchResult.steam_baseline.account_region_price.currency !== 'RUB'}
+                      <div class="text-[11px] font-mono tabular" style="color: var(--muted)">
+                        {fmtNative(searchResult.steam_baseline.account_region_price.native_price, searchResult.steam_baseline.account_region_price.currency)}
+                        · {formatFxUnitRate(
+                          searchResult.steam_baseline.account_region_price.currency,
+                          effectiveSearchFx,
+                          true,
+                          searchResult.steam_baseline.account_region_price.native_price,
+                          searchResult.steam_baseline.account_region_price.price_rub
+                        )}
+                      </div>
+                    {/if}
+                    <div class="text-xs leading-snug mt-0.5">
+                      {#if searchResult.steam_baseline.verdict === 'cheaper_on_stores'}
+                        На ключах экономия <strong class="font-mono" style="color: var(--ok)">{fmtRub(searchResult.steam_baseline.savings_vs_steam_rub)}</strong>
+                      {:else if searchResult.steam_baseline.verdict === 'cheaper_in_steam'}
+                        <span style="color: var(--amber)">В Steam сейчас выгоднее напрямую</span>
+                      {:else}
+                        <span style="color: var(--muted)">Официальная витрина региона</span>
+                      {/if}
+                    </div>
+                  </div>
+                {:else}
+                  <div class="flex flex-col gap-1 text-xs">
+                    <span class="font-semibold" style="color: var(--rose)">Не продаётся напрямую в Steam {searchResult.steam_baseline.region}</span>
+                    {#if searchResult.steam_baseline.cheapest_steam_price}
+                      <span class="text-[11px] font-mono" style="color: var(--muted)">
+                        Мин. в Steam {searchResult.steam_baseline.cheapest_steam_price.region}: {fmtRub(searchResult.steam_baseline.cheapest_steam_price.price_rub)}
                       </span>
-                    {:else if searchResult.steam_baseline.verdict === 'cheaper_in_steam'}
-                      <span class="font-semibold" style="color: var(--amber)">
-                        В официальном магазине Steam сейчас выгоднее напрямую ({fmtRub(searchResult.steam_baseline.account_region_price?.price_rub)})
-                      </span>
-                    {:else if searchResult.steam_baseline.verdict === 'steam_unavailable'}
-                      <span class="font-semibold">
-                        В Steam {searchResult.steam_baseline.region} игра недоступна напрямую
-                        {#if searchResult.steam_baseline.cheapest_steam_price}
-                          · минимум в Steam {searchResult.steam_baseline.cheapest_steam_price.region}: {fmtRub(searchResult.steam_baseline.cheapest_steam_price.price_rub)}
-                        {/if}
-                      </span>
-                    {:else}
-                      <span style="color: var(--muted)">Сравнение с витриной Steam выполнено</span>
                     {/if}
                   </div>
+                {/if}
 
-                  <button type="button" class="ed-btn text-xs" onclick={addCurrentSearchToWishlist}>
+                <div class="flex items-center gap-2">
+                  {#if safeExternalUrl(searchResult.steam_baseline.account_region_price?.url)}
+                    <a
+                      href={safeExternalUrl(searchResult.steam_baseline.account_region_price.url)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="ed-btn !py-1.5 text-xs flex-1"
+                    >
+                      Steam ↗
+                    </a>
+                  {/if}
+                  <button type="button" class="ed-btn !py-1.5 text-xs flex-1" onclick={addCurrentSearchToWishlist}>
                     ★ В вишлист
                   </button>
                 </div>
-              {/if}
-
-              <!-- Store Run Telemetry -->
-              <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
-                {#each searchResult.store_runs || [] as sr (sr.store_id)}
-                  <span
-                    class="px-2 py-1 rounded-md flex items-center gap-1.5"
-                    style="background: var(--surface); border: 1px solid var(--border)"
-                    title={sr.error_detail || sr.status}
-                  >
-                    <span
-                      class="w-1.5 h-1.5 rounded-full"
-                      style="background: {sr.status === 'ok' ? 'var(--ok)' : sr.status === 'empty' ? 'var(--muted)' : 'var(--amber)'}"
-                    ></span>
-                    <span>{sr.store_name}: {sr.offers_count}</span>
-                    <span style="color: var(--muted)">({Math.round(sr.latency_ms)}мс)</span>
-                  </span>
-                {/each}
-                <span class="px-2 py-1" style="color: var(--muted)">
-                  Σ {Math.round(searchResult.latency_total_ms)} мс · {searchResult.effective_matcher}
-                </span>
               </div>
-            </div>
+            {/if}
 
-            <!-- Right 5 cols: SVG Regional & Store Price Comparison -->
-            <div class="xl:col-span-5">
-              <PriceRadar
-                {searchResult}
-                onSelectTab={(t) => {
-                  resultTab = t;
-                }}
-              />
-            </div>
+            <!-- Card 3: Deluxe / GOTY (Rendered ONLY when expanded editions exist — no empty center box!) -->
+            {#if searchResult.best_expanded}
+              <div class="ed-card ed-card-amber p-4 flex flex-col justify-between gap-3">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--amber)">
+                    DELUXE / GOTY
+                  </span>
+                  {#if searchResult.recommended_edition?.verdict?.edition_tier === 'expanded'}
+                    <span
+                      class="text-[10px] font-bold px-1.5 py-0.5 rounded"
+                      style="background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-bd)"
+                    >
+                      РЕКОМЕНДУЕМ
+                    </span>
+                  {/if}
+                </div>
+                <div class="flex flex-col gap-0.5">
+                  <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_expanded.offer.price_rub)}</div>
+                  <div class="text-xs font-semibold truncate">{searchResult.best_expanded.offer.source_name}</div>
+                  <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_expanded.offer.title}>
+                    {searchResult.best_expanded.offer.title}
+                  </div>
+                </div>
+                {#if safeExternalUrl(searchResult.best_expanded.offer.url)}
+                  <a
+                    href={safeExternalUrl(searchResult.best_expanded.offer.url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="ed-btn !py-1.5 text-xs w-full"
+                  >
+                    Открыть Deluxe ↗
+                  </a>
+                {/if}
+              </div>
+            {/if}
+
+            <!-- Card 4: Best Other Region Arbitrage (Rendered ONLY when other-region offers exist) -->
+            {#if searchResult.best_other_region}
+              <div class="ed-card ed-card-ok p-4 flex flex-col justify-between gap-3">
+                <div class="flex items-center justify-between gap-1">
+                  <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--ok)">
+                    МИНИМУМ В ДРУГОМ РЕГИОНЕ
+                  </span>
+                  {#if searchResult.other_region_savings_pct && searchResult.other_region_savings_pct > 0}
+                    <span class="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded" style="background: var(--ok-soft); color: var(--ok)">
+                      −{Math.round(searchResult.other_region_savings_pct)}%
+                    </span>
+                  {/if}
+                </div>
+                <div class="flex flex-col gap-0.5">
+                  <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_other_region.offer.price_rub)}</div>
+                  {#if searchResult.best_other_region.offer.native_currency && searchResult.best_other_region.offer.native_currency !== 'RUB'}
+                    <div class="text-[11px] font-mono tabular" style="color: var(--muted)">
+                      {fmtNative(searchResult.best_other_region.offer.native_price, searchResult.best_other_region.offer.native_currency)}
+                      · {formatFxUnitRate(
+                        searchResult.best_other_region.offer.native_currency,
+                        effectiveSearchFx,
+                        true,
+                        searchResult.best_other_region.offer.native_price,
+                        searchResult.best_other_region.offer.price_rub
+                      )}
+                    </div>
+                  {/if}
+                  <div class="text-xs font-semibold truncate">
+                    {searchResult.best_other_region.offer.source_name} · {REGION_LABELS[searchResult.best_other_region.verdict.region_tag] || searchResult.best_other_region.verdict.region_tag}
+                  </div>
+                </div>
+                {#if safeExternalUrl(searchResult.best_other_region.offer.url)}
+                  <a
+                    href={safeExternalUrl(searchResult.best_other_region.offer.url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="ed-btn ed-btn-ok !py-1.5 text-xs w-full"
+                  >
+                    Смотреть лот ↗
+                  </a>
+                {/if}
+              </div>
+            {/if}
           </div>
+
+          <!-- Store Run Telemetry Strip -->
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <div class="flex flex-wrap items-center gap-1.5">
+              {#each searchResult.store_runs || [] as sr (sr.store_id)}
+                <span
+                  class="px-2 py-1 rounded-md flex items-center gap-1.5"
+                  style="background: var(--surface); border: 1px solid var(--border)"
+                  title={sr.error_detail || sr.status}
+                >
+                  <span
+                    class="w-1.5 h-1.5 rounded-full"
+                    style="background: {sr.status === 'ok' ? 'var(--ok)' : sr.status === 'empty' ? 'var(--muted)' : 'var(--amber)'}"
+                  ></span>
+                  <span>{sr.store_name}: {sr.offers_count}</span>
+                  <span style="color: var(--muted)">({Math.round(sr.latency_ms)}мс)</span>
+                </span>
+              {/each}
+            </div>
+            <span class="px-2 py-1" style="color: var(--muted)">
+              Σ {Math.round(searchResult.latency_total_ms)} мс · {searchResult.effective_matcher}
+            </span>
+          </div>
+
+          <!-- FULL-WIDTH SELF-EXPLANATORY 2-COLUMN PRICE SCALE -->
+          <PriceRadar
+            {searchResult}
+            fxRates={effectiveSearchFx}
+            onSelectTab={(t) => {
+              resultTab = t;
+            }}
+          />
 
           <!-- EDITORIAL OFFERS TABLE SECTION -->
           <section class="ed-card p-4 sm:p-5 flex flex-col gap-3.5">
@@ -1238,6 +1337,8 @@
                   : searchResult.rejected_offers}
               steamRegional={searchResult.steam_regional}
               accountRegion={searchResult.account?.region || 'RU'}
+              fxRates={effectiveSearchFx}
+              fxSource={searchResult.fx_rates_source || fxSource}
             />
           </section>
         {:else}

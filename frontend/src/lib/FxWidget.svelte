@@ -1,0 +1,120 @@
+<script>
+  import { CURR_SYM, REGION_TO_CURRENCY, formatFxUnitRate } from './api.js';
+
+  let {
+    fxRates = {},
+    fxSource = 'cbr',
+    activeAccount = null,
+    searchResult = null,
+  } = $props();
+
+  let selectedCode = $state('USD');
+  let showCalc = $state(false);
+  let calcAmount = $state('100');
+  let lastSyncedAccId = null;
+
+  // Collect currencies relevant to active account + current search regional prices + common currencies
+  let currencyCodes = $derived.by(() => {
+    const ordered = [];
+    const pushCode = (c) => {
+      const up = (c || '').toUpperCase().trim();
+      if (up && up !== 'RUB' && up !== 'RUR' && fxRates?.[up] && !ordered.includes(up)) {
+        ordered.push(up);
+      }
+    };
+
+    if (activeAccount?.currency) pushCode(activeAccount.currency);
+    if (activeAccount?.region && REGION_TO_CURRENCY[activeAccount.region]) {
+      pushCode(REGION_TO_CURRENCY[activeAccount.region]);
+    }
+    for (const sr of searchResult?.steam_regional || []) {
+      if (sr.available && sr.currency) pushCode(sr.currency);
+    }
+    for (const c of ['USD', 'EUR', 'KZT', 'UAH', 'TRY']) {
+      pushCode(c);
+    }
+    return ordered.slice(0, 6);
+  });
+
+  // Automatically switch displayed currency when user switches Steam account to a non-RUB region (e.g. KZ -> KZT, UA -> UAH)
+  $effect(() => {
+    const accId = activeAccount?.id ?? null;
+    if (accId !== lastSyncedAccId) {
+      lastSyncedAccId = accId;
+      const accCurr = (
+        activeAccount?.currency && activeAccount.currency !== 'RUB'
+          ? activeAccount.currency
+          : REGION_TO_CURRENCY[activeAccount?.region] || ''
+      ).toUpperCase();
+      if (accCurr && accCurr !== 'RUB' && fxRates?.[accCurr]) {
+        selectedCode = accCurr;
+      } else if (!fxRates?.[selectedCode]) {
+        selectedCode = 'USD';
+      }
+    }
+  });
+
+  let activeRate = $derived(fxRates?.[selectedCode] || null);
+  let convertedRub = $derived.by(() => {
+    if (!activeRate) return null;
+    const n = Number(String(calcAmount).replace(',', '.'));
+    if (Number.isNaN(n) || n < 0) return null;
+    return Math.round(n * activeRate * 10) / 10;
+  });
+</script>
+
+{#if currencyCodes.length > 0}
+  <div class="flex flex-col gap-1.5 pt-1.5" style="border-top: 1px solid var(--border)">
+    <div class="flex items-center justify-between gap-1">
+      <span class="text-[11px]" style="color: var(--muted)">
+        Курс валют ({fxSource === 'cbr' ? 'ЦБ РФ' : 'резерв'}):
+      </span>
+      <button
+        type="button"
+        class="text-[10.5px] font-mono cursor-pointer hover:underline"
+        style="color: var(--accent-text)"
+        onclick={() => (showCalc = !showCalc)}
+        title="Быстрый пересчёт суммы в рубли"
+      >
+        {showCalc ? 'Скрыть ×' : 'Калькулятор'}
+      </button>
+    </div>
+
+    <!-- Switchable Currency Pills -->
+    <div class="flex flex-wrap items-center gap-1">
+      {#each currencyCodes as code (code)}
+        <button
+          type="button"
+          class="px-1.5 py-0.5 rounded font-mono text-[10.5px] cursor-pointer transition-colors"
+          style="background: {selectedCode === code ? 'var(--accent-soft)' : 'var(--surface-2)'}; color: {selectedCode === code ? 'var(--accent-text)' : 'var(--muted)'}; border: 1px solid {selectedCode === code ? 'var(--accent-bd)' : 'var(--border)'}"
+          onclick={() => (selectedCode = code)}
+        >
+          {code}
+        </button>
+      {/each}
+    </div>
+
+    <!-- Exact 1-unit (and 100-unit for KZT/small currencies) RUB equivalent -->
+    {#if activeRate}
+      <div class="font-mono tabular text-[11.5px] font-semibold px-2 py-1 rounded" style="background: var(--surface-2); color: var(--fg)">
+        {formatFxUnitRate(selectedCode, fxRates, false)}
+      </div>
+    {/if}
+
+    {#if showCalc && activeRate}
+      <div class="flex items-center gap-1.5 pt-0.5 font-mono tabular text-xs">
+        <input
+          type="text"
+          inputmode="decimal"
+          class="ed-input !py-1 !px-2 w-20 text-xs font-mono tabular"
+          bind:value={calcAmount}
+          aria-label="Сумма в валюте"
+        />
+        <span class="text-[11px]" style="color: var(--muted)">{CURR_SYM[selectedCode] || selectedCode} =</span>
+        <span class="font-bold text-xs" style="color: var(--ok)">
+          {convertedRub !== null ? `${convertedRub.toLocaleString('ru-RU')} ₽` : '—'}
+        </span>
+      </div>
+    {/if}
+  </div>
+{/if}

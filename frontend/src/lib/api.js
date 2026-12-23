@@ -21,6 +21,20 @@ export const CURR_SYM = {
   EUR: '€',
   GBP: '£',
   PLN: 'zł',
+  ARS: 'ARS$',
+  BRL: 'R$',
+};
+
+export const REGION_TO_CURRENCY = {
+  RU: 'RUB',
+  KZ: 'KZT',
+  UA: 'UAH',
+  CIS: 'USD',
+  TR: 'TRY',
+  AR: 'USD',
+  US: 'USD',
+  EU: 'EUR',
+  GLOBAL: 'USD',
 };
 
 export const REGION_LABELS = {
@@ -118,6 +132,42 @@ export function fmtNative(val, curr = 'RUB') {
     ? num.toLocaleString('ru-RU')
     : num.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 2 });
   return `${formatted} ${sym}`;
+}
+
+export function formatFxUnitRate(code, fxRates = {}, compact = false, fallbackNative = null, fallbackRub = null) {
+  const up = (code || '').toUpperCase().trim();
+  if (!up || up === 'RUB' || up === 'RUR') return '';
+  let rate = fxRates?.[up];
+  if ((!rate || rate <= 0) && fallbackNative && fallbackRub && Number(fallbackNative) > 0) {
+    rate = Number(fallbackRub) / Number(fallbackNative);
+  }
+  if (!rate || rate <= 0) return '';
+  const sym = CURR_SYM[up] || up;
+
+  if (rate < 1.0) {
+    const r1 = rate.toLocaleString('ru-RU', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: compact ? 2 : 3,
+    });
+    const r100 = (rate * 100).toLocaleString('ru-RU', {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: compact ? 1 : 2,
+    });
+    return `1 ${sym} = ${r1} ₽ · 100 ${sym} = ${r100} ₽`;
+  }
+
+  const rFmt = rate.toLocaleString('ru-RU', {
+    minimumFractionDigits: rate >= 20 ? 1 : 2,
+    maximumFractionDigits: 2,
+  });
+  return `1 ${sym} = ${rFmt} ₽`;
+}
+
+export function fmtRating(val) {
+  if (val === null || val === undefined || Number.isNaN(Number(val))) return '';
+  const n = Number(val);
+  if (n >= 10) return Math.round(n).toLocaleString('ru-RU');
+  return n.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 1 });
 }
 
 export function fmtDate(iso) {
