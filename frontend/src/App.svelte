@@ -83,6 +83,7 @@
   let wlAccountFilter = $state('all');
   let wlTextFilter = $state('');
   let wlSort = $state('added_desc');
+  let wlShowHistory = $state(false);
   let wlHideOwned = $state(false);
   let wlNewQuery = $state('');
   let wlNewTarget = $state('');
@@ -1482,6 +1483,20 @@
           </div>
 
           <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="ed-btn text-xs"
+              onclick={() => (wlShowHistory = !wlShowHistory)}
+              title={wlShowHistory ? 'Вернуться к таблице вишлиста' : 'Открыть журнал последних проверок'}
+            >
+              {#if wlShowHistory}
+                <span class="font-mono" style="color: var(--accent-text)">←</span>
+                <span>Вишлист ({filteredWishlist.length})</span>
+              {:else}
+                <span>Журнал ({history.length})</span>
+                <span class="font-mono" style="color: var(--accent-text)">→</span>
+              {/if}
+            </button>
             {#if wlBatchRunning}
               <span class="font-mono text-xs px-2.5 py-1.5 rounded-lg" style="background: var(--surface-2); color: var(--accent-text)">
                 Проверка: {wlBatchDone} / {wlBatchTotal}
@@ -1510,8 +1525,26 @@
           </div>
         </header>
 
-        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          <section class="xl:col-span-9 min-w-0 ed-card p-4 sm:p-5 flex flex-col gap-4">
+        <div class="ed-card overflow-hidden flex items-stretch">
+          {#if wlShowHistory}
+            <button
+              type="button"
+              class="wl-edge-handle"
+              style="border-right: 1px solid var(--border)"
+              title="Вернуться к таблице вишлиста"
+              onclick={() => (wlShowHistory = false)}
+            >
+              <span class="font-mono text-sm" style="color: var(--accent-text)">‹</span>
+              <span class="text-[10.5px] font-mono tracking-wider uppercase" style="writing-mode: vertical-rl; transform: rotate(180deg);">
+                Вишлист ({filteredWishlist.length})
+              </span>
+            </button>
+          {/if}
+
+          <div class="wl-slide-stage">
+            <div class="wl-slide-track {wlShowHistory ? 'show-history' : ''}">
+              <!-- PANE 1: FULL-WIDTH WISHLIST TABLE -->
+              <section class="wl-slide-pane wl-pane-wishlist p-4 sm:p-5 flex flex-col gap-4">
             <div class="p-3 rounded-lg flex flex-wrap items-center gap-2" style="background: var(--surface-2)">
               <input
                 class="ed-input flex-1 min-w-[180px]"
@@ -1753,39 +1786,65 @@
             {/if}
           </section>
 
-          <!-- Search History Log -->
-          <section class="xl:col-span-3 min-w-0 ed-card p-4 sm:p-5 flex flex-col gap-3">
-            <div>
-              <div class="ed-kicker">ЖУРНАЛ ЗАПРОСОВ</div>
-              <h2 class="text-base font-bold mt-0.5">Последние проверки</h2>
-            </div>
-
-            {#if !history.length}
-              <div class="text-xs py-6 text-center" style="color: var(--muted)">История поисков пока пуста.</div>
-            {:else}
-              <div class="flex flex-col gap-2 max-h-[540px] overflow-y-auto">
-                {#each history as h (h.id)}
+              <!-- PANE 2: FULL-WIDTH SEARCH HISTORY LOG -->
+              <section class="wl-slide-pane wl-pane-history p-4 sm:p-5 flex flex-col gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div class="ed-kicker">ЖУРНАЛ ЗАПРОСОВ</div>
+                    <h2 class="text-base font-bold mt-0.5">Последние проверки ({history.length})</h2>
+                  </div>
                   <button
                     type="button"
-                    class="text-left p-2.5 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-2"
-                    style="background: var(--surface-2); border: 1px solid var(--border)"
-                    onclick={() => openHistoryEntry(h.id)}
+                    class="ed-btn ed-btn-soft text-xs"
+                    onclick={() => (wlShowHistory = false)}
                   >
-                    <div class="min-w-0">
-                      <div class="font-semibold text-xs truncate">{h.query}</div>
-                      <div class="text-[11px] font-mono" style="color: var(--muted)">
-                        {h.account_region} · {h.total_offers} лотов · {fmtDate(h.created_at)}
-                      </div>
-                    </div>
-                    <div class="text-right font-mono tabular shrink-0">
-                      <div class="text-xs font-bold" style="color: var(--accent-text)">{fmtRub(h.best_account_price_rub)}</div>
-                      <div class="text-[10px]" style="color: var(--muted)">{h.best_account_store || '—'}</div>
-                    </div>
+                    ← Вернуться к вишлисту
                   </button>
-                {/each}
-              </div>
-            {/if}
-          </section>
+                </div>
+
+                {#if !history.length}
+                  <div class="text-xs py-8 text-center" style="color: var(--muted)">История поисков пока пуста.</div>
+                {:else}
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-[680px] overflow-y-auto pr-1">
+                    {#each history as h (h.id)}
+                      <button
+                        type="button"
+                        class="text-left p-3 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-3"
+                        style="background: var(--surface-2); border: 1px solid var(--border)"
+                        onclick={() => openHistoryEntry(h.id)}
+                      >
+                        <div class="min-w-0">
+                          <div class="font-semibold text-xs truncate">{h.query}</div>
+                          <div class="text-[11px] font-mono mt-0.5" style="color: var(--muted)">
+                            {h.account_region} · {h.total_offers} лотов · {fmtDate(h.created_at)}
+                          </div>
+                        </div>
+                        <div class="text-right font-mono tabular shrink-0">
+                          <div class="text-xs font-bold" style="color: var(--accent-text)">{fmtRub(h.best_account_price_rub)}</div>
+                          <div class="text-[10.5px]" style="color: var(--muted)">{h.best_account_store || '—'}</div>
+                        </div>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </section>
+            </div>
+          </div>
+
+          {#if !wlShowHistory}
+            <button
+              type="button"
+              class="wl-edge-handle"
+              style="border-left: 1px solid var(--border)"
+              title="Открыть журнал запросов"
+              onclick={() => (wlShowHistory = true)}
+            >
+              <span class="font-mono text-sm" style="color: var(--accent-text)">›</span>
+              <span class="text-[10.5px] font-mono tracking-wider uppercase" style="writing-mode: vertical-rl;">
+                Журнал ({history.length})
+              </span>
+            </button>
+          {/if}
         </div>
       {/if}
 

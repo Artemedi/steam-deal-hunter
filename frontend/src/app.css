@@ -364,4 +364,71 @@ body {
     transform: translateX(16px);
     background: var(--accent-ink);
   }
+
+  /* Smooth GPU-composited slide track between Wishlist and History */
+  .wl-slide-stage {
+    position: relative;
+    overflow: hidden;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .wl-slide-track {
+    display: flex;
+    align-items: flex-start;
+    width: 200%;
+    transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
+  }
+
+  .wl-slide-track.show-history {
+    transform: translateX(-50%);
+  }
+
+  .wl-slide-pane {
+    width: 50%;
+    flex-shrink: 0;
+    min-width: 0;
+    transition: opacity 260ms ease;
+  }
+
+  .wl-slide-track:not(.show-history) .wl-pane-history {
+    opacity: 0.2;
+    pointer-events: none;
+    max-height: 760px;
+    overflow: hidden;
+  }
+
+  .wl-slide-track.show-history .wl-pane-wishlist {
+    opacity: 0.2;
+    pointer-events: none;
+    max-height: 760px;
+    overflow: hidden;
+  }
+
+  .wl-edge-handle {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 34px;
+    flex-shrink: 0;
+    background: var(--surface-2);
+    color: var(--muted);
+    cursor: pointer;
+    transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
+  }
+
+  .wl-edge-handle:hover {
+    background: var(--surface-3);
+    color: var(--fg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wl-slide-track,
+    .wl-slide-pane {
+      transition: none;
+    }
+  }
 }
