@@ -3,840 +3,1294 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Steam Deal Hunter — Локальный поиск скидок</title>
+  <title>Steam Deal Hunter — Editorial Price Terminal</title>
   <style>
-    :root {
-      color-scheme: dark light;
-      /* Spacing & Radii */
-      --space-1: 4px;
-      --space-2: 8px;
-      --space-3: 12px;
-      --space-4: 16px;
-      --space-5: 20px;
-      --space-6: 24px;
-      --radius: 10px;
-      --radius-sm: 7px;
+    @layer reset, tokens, layout, components, utilities;
 
-      /* Dark theme default */
-      --bg: #0b0e14;
-      --surface: #12161f;
-      --surface-2: #181e2a;
-      --surface-3: #1f2736;
-      --border: rgba(148, 163, 184, 0.14);
-      --border-hi: rgba(148, 163, 184, 0.28);
-      --text: #eef2f7;
-      --muted: #8b98ad;
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
-      --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
-      --primary: var(--accent);
-      --primary-hover: var(--accent-hover);
+    @layer tokens {
+      :root {
+        color-scheme: dark light;
+        --space-1: 4px;
+        --space-2: 8px;
+        --space-3: 12px;
+        --space-4: 16px;
+        --space-5: 20px;
+        --space-6: 24px;
+        --space-7: 32px;
+        --radius: 12px;
+        --radius-sm: 8px;
+        --sidebar-w: 248px;
 
-      --ok-fg: #34d399;
-      --ok-bg: color-mix(in srgb, var(--ok-fg) 13%, transparent);
-      --ok-bd: color-mix(in srgb, var(--ok-fg) 30%, transparent);
+        /* Warm Obsidian & Amber/Copper Editorial Dark Palette */
+        --bg: #0c0b0a;
+        --bg-rail: #100e0c;
+        --surface: #161412;
+        --surface-2: #1f1c19;
+        --surface-3: #2a2520;
+        --border: rgba(244, 232, 214, 0.09);
+        --border-hi: rgba(244, 232, 214, 0.22);
+        --text: #f5f0e8;
+        --muted: #9c9082;
 
-      --warn-fg: #fbbf24;
-      --warn-bg: color-mix(in srgb, var(--warn-fg) 13%, transparent);
-      --warn-bd: color-mix(in srgb, var(--warn-fg) 30%, transparent);
+        --accent: #f59e0b;
+        --accent-hover: #d97706;
+        --accent-ink: #140e04;
+        --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+        --primary: var(--accent);
+        --primary-hover: var(--accent-hover);
 
-      --err-fg: #fb7185;
-      --err-bg: color-mix(in srgb, var(--err-fg) 13%, transparent);
-      --err-bd: color-mix(in srgb, var(--err-fg) 30%, transparent);
+        --ok-fg: #34d399;
+        --ok-bg: color-mix(in srgb, var(--ok-fg) 12%, transparent);
+        --ok-bd: color-mix(in srgb, var(--ok-fg) 30%, transparent);
 
-      --vio-fg: #93c5fd;
-      --vio-bg: color-mix(in srgb, var(--accent) 14%, transparent);
-      --vio-bd: color-mix(in srgb, var(--accent) 32%, transparent);
-    }
+        --warn-fg: #fbbf24;
+        --warn-bg: color-mix(in srgb, var(--warn-fg) 13%, transparent);
+        --warn-bd: color-mix(in srgb, var(--warn-fg) 32%, transparent);
 
-    @media (prefers-color-scheme: light) {
-      :root:not([data-theme="dark"]) {
-        --bg: #f6f8fb;
+        --err-fg: #fb7185;
+        --err-bg: color-mix(in srgb, var(--err-fg) 12%, transparent);
+        --err-bd: color-mix(in srgb, var(--err-fg) 30%, transparent);
+
+        --vio-fg: #fcd34d;
+        --vio-bg: color-mix(in srgb, var(--accent) 15%, transparent);
+        --vio-bd: color-mix(in srgb, var(--accent) 34%, transparent);
+
+        --font-sans: "Segoe UI Variable", "Segoe UI", Inter, -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+        --font-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      }
+
+      @media (prefers-color-scheme: light) {
+        :root:not([data-theme="dark"]) {
+          --bg: #f6f3ee;
+          --bg-rail: #efeae2;
+          --surface: #ffffff;
+          --surface-2: #f4efe8;
+          --surface-3: #e8e1d6;
+          --border: rgba(34, 26, 18, 0.10);
+          --border-hi: rgba(34, 26, 18, 0.22);
+          --text: #1a1613;
+          --muted: #6e6255;
+          --accent: #c2610c;
+          --accent-hover: #9a4a08;
+          --accent-ink: #ffffff;
+          --ok-fg: #047857;
+          --warn-fg: #b45309;
+          --err-fg: #be123c;
+          --vio-fg: #b45309;
+        }
+      }
+
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --bg: #f6f3ee;
+        --bg-rail: #efeae2;
         --surface: #ffffff;
-        --surface-2: #f1f5f9;
-        --surface-3: #e8eef5;
-        --border: rgba(15, 23, 42, 0.10);
-        --border-hi: rgba(15, 23, 42, 0.22);
-        --text: #0f172a;
-        --muted: #64748b;
-        --accent: #2563eb;
-        --accent-hover: #1d4ed8;
-        --ok-fg: #059669;
+        --surface-2: #f4efe8;
+        --surface-3: #e8e1d6;
+        --border: rgba(34, 26, 18, 0.10);
+        --border-hi: rgba(34, 26, 18, 0.22);
+        --text: #1a1613;
+        --muted: #6e6255;
+        --accent: #c2610c;
+        --accent-hover: #9a4a08;
+        --accent-ink: #ffffff;
+        --ok-fg: #047857;
         --warn-fg: #b45309;
-        --err-fg: #e11d48;
-        --vio-fg: #2563eb;
+        --err-fg: #be123c;
+        --vio-fg: #b45309;
+      }
+
+      :root[data-theme="dark"] {
+        color-scheme: dark;
       }
     }
 
-    :root[data-theme="light"] {
-      color-scheme: light;
-      --bg: #f6f8fb;
-      --surface: #ffffff;
-      --surface-2: #f1f5f9;
-      --surface-3: #e8eef5;
-      --border: rgba(15, 23, 42, 0.10);
-      --border-hi: rgba(15, 23, 42, 0.22);
-      --text: #0f172a;
-      --muted: #64748b;
-      --accent: #2563eb;
-      --accent-hover: #1d4ed8;
-      --ok-fg: #059669;
-      --warn-fg: #b45309;
-      --err-fg: #e11d48;
-      --vio-fg: #2563eb;
+    @layer reset {
+      * { box-sizing: border-box; }
+      html, body { height: 100%; }
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font-sans);
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      code, kbd {
+        font-family: var(--font-mono);
+        background: var(--surface-2);
+        color: var(--text);
+        padding: 1px 5px;
+        border-radius: 5px;
+        font-size: 12px;
+        border: 1px solid var(--border);
+      }
+      :focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
     }
 
-    :root[data-theme="dark"] {
-      color-scheme: dark;
+    @layer layout {
+      .app-shell {
+        display: grid;
+        grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+        min-height: 100vh;
+      }
+
+      /* Left Editorial Sidebar */
+      .sidebar {
+        position: sticky;
+        top: 0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background: var(--bg-rail);
+        border-right: 1px solid var(--border);
+        padding: var(--space-5) var(--space-3);
+        gap: var(--space-4);
+        overflow-y: auto;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: var(--space-3);
+        padding: var(--space-1) var(--space-2) var(--space-4);
+        border-bottom: 1px solid var(--border);
+      }
+      .brand-logo {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        background: linear-gradient(145deg, var(--accent), var(--accent-hover));
+        color: var(--accent-ink);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--font-mono);
+        font-weight: 800;
+        font-size: 13px;
+        letter-spacing: -0.04em;
+        flex-shrink: 0;
+      }
+      .brand h1 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        line-height: 1.2;
+      }
+      .brand .sub {
+        font-family: var(--font-mono);
+        font-size: 10px;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+
+      /* Vertical Nav Rail */
+      .nav-tabs {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .nav-tab {
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        width: 100%;
+        background: transparent;
+        border: 1px solid transparent;
+        color: var(--muted);
+        padding: 9px 11px;
+        border-radius: var(--radius-sm);
+        font-size: 13px;
+        font-weight: 600;
+        text-align: left;
+        cursor: pointer;
+        transition: background 0.14s, color 0.14s, border-color 0.14s;
+      }
+      .nav-tab .nav-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+      }
+      .nav-tab svg {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+        opacity: 0.75;
+      }
+      .nav-tab .kbd-hint {
+        font-family: var(--font-mono);
+        font-size: 10px;
+        color: var(--muted);
+        opacity: 0.55;
+        padding: 1px 5px;
+        border-radius: 4px;
+        border: 1px solid var(--border);
+      }
+      .nav-tab:hover {
+        color: var(--text);
+        background: var(--surface);
+      }
+      .nav-tab.active {
+        background: var(--accent-soft);
+        color: var(--text);
+        border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+      }
+      .nav-tab.active svg {
+        color: var(--accent);
+        opacity: 1;
+      }
+      .nav-tab.active::before {
+        content: "";
+        position: absolute;
+        left: -1px;
+        top: 7px;
+        bottom: 7px;
+        width: 3px;
+        border-radius: 0 3px 3px 0;
+        background: var(--accent);
+      }
+
+      /* Sidebar Bottom Dock */
+      .sidebar-dock {
+        display: flex;
+        flex-direction: column;
+        gap: var(--space-2);
+        padding-top: var(--space-3);
+        border-top: 1px solid var(--border);
+      }
+      .dock-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+      }
+      .dock-hint {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--muted);
+        padding: 2px 4px;
+      }
+
+      /* Main Editorial Stage */
+      .main-stage {
+        min-width: 0;
+        padding: var(--space-6) var(--space-7) 64px;
+      }
+      .stage-inner {
+        max-width: 1080px;
+        margin: 0 auto;
+        container-type: inline-size;
+      }
+
+      /* Editorial Page Header */
+      .page-head {
+        margin-bottom: var(--space-5);
+      }
+      .kicker {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--accent);
+        margin-bottom: 4px;
+      }
+      .page-title {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        line-height: 1.2;
+      }
+      .page-desc {
+        margin: 4px 0 0;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      @media (max-width: 960px) {
+        .app-shell {
+          grid-template-columns: 1fr;
+        }
+        .sidebar {
+          position: static;
+          height: auto;
+          border-right: none;
+          border-bottom: 1px solid var(--border);
+          padding: var(--space-3) var(--space-4);
+          gap: var(--space-3);
+        }
+        .brand {
+          padding: 0 0 var(--space-2);
+        }
+        .nav-tabs {
+          flex-direction: row;
+          overflow-x: auto;
+          white-space: nowrap;
+        }
+        .nav-tab {
+          width: auto;
+          padding: 7px 11px;
+        }
+        .nav-tab .kbd-hint,
+        .nav-tab.active::before,
+        .dock-hint {
+          display: none;
+        }
+        .sidebar-dock {
+          flex-direction: row;
+          flex-wrap: wrap;
+          align-items: center;
+          padding-top: var(--space-2);
+        }
+        .main-stage {
+          padding: var(--space-4) var(--space-3) 48px;
+        }
+      }
     }
 
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 0;
-      background: var(--bg);
-      color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
-      -webkit-font-smoothing: antialiased;
-    }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      background: var(--surface-2);
-      color: var(--text);
-      padding: 1px 5px;
-      border-radius: 4px;
-      font-size: 12px;
-    }
-    :focus-visible {
-      outline: 2px solid var(--accent);
-      outline-offset: 2px;
+    @layer components {
+      /* Pills */
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        font-size: 11.5px;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        cursor: pointer;
+        transition: border-color 0.15s, color 0.15s, background 0.15s;
+        font-variant-numeric: tabular-nums;
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .pill:hover { border-color: var(--border-hi); color: var(--text); }
+      .pill.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+      .pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+      .pill.err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+      .pill.vio { background: var(--vio-bg); color: var(--vio-fg); border-color: var(--vio-bd); }
+      .sidebar-dock .pill { justify-content: flex-start; width: 100%; border-radius: var(--radius-sm); }
+      .sidebar-dock .dock-row .pill { width: auto; }
+
+      /* Command Search Bar (Raycast / Linear inspired) */
+      .command-card {
+        background: var(--surface);
+        border: 1px solid var(--border-hi);
+        border-radius: 14px;
+        padding: var(--space-3);
+        margin-bottom: var(--space-4);
+        transition: border-color 0.18s, box-shadow 0.18s;
+      }
+      .command-card:has(#search-query:focus) {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+      }
+      .search-main-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--space-2);
+        align-items: stretch;
+      }
+      .search-input-wrap {
+        position: relative;
+        flex: 1 1 280px;
+        display: flex;
+        align-items: center;
+      }
+      .search-input-wrap .search-ico {
+        position: absolute;
+        left: 13px;
+        width: 16px;
+        height: 16px;
+        color: var(--muted);
+        pointer-events: none;
+      }
+      .search-input-wrap input {
+        font-size: 15px;
+        padding: 12px 42px 12px 38px;
+        background: var(--surface-2);
+        border-color: transparent;
+      }
+      .search-input-wrap input:focus {
+        border-color: transparent;
+        background: var(--surface-2);
+      }
+      .search-slash {
+        position: absolute;
+        right: 12px;
+        pointer-events: none;
+        opacity: 0.7;
+      }
+      .search-account-wrap {
+        flex: 0 1 240px;
+        min-width: 185px;
+      }
+      .search-account-wrap select {
+        height: 100%;
+        padding: 10px 12px;
+        background: var(--surface-2);
+        border-color: var(--border);
+      }
+
+      /* Editorial Empty State */
+      .empty-hero {
+        background: var(--surface);
+        border: 1px dashed var(--border-hi);
+        border-radius: var(--radius);
+        padding: var(--space-6) var(--space-5);
+      }
+      .empty-steps {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+        gap: var(--space-4);
+        margin-top: var(--space-4);
+      }
+      .empty-step {
+        padding-top: var(--space-3);
+        border-top: 1px solid var(--border);
+      }
+      .empty-step-num {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--accent);
+        font-weight: 700;
+        margin-bottom: 4px;
+      }
+      .empty-step-title {
+        font-weight: 600;
+        font-size: 13px;
+        margin-bottom: 3px;
+      }
+
+      /* Setup Banner */
+      .setup-banner {
+        background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--surface)), var(--surface));
+        border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border));
+        border-radius: var(--radius);
+        padding: var(--space-3) var(--space-4);
+        margin-bottom: var(--space-5);
+      }
+      .setup-banner h3 { margin: 0 0 var(--space-2); font-size: 13px; font-weight: 700; color: var(--accent); }
+      .setup-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+
+      /* Cards & Surfaces */
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: var(--space-4) var(--space-5);
+        margin-bottom: var(--space-4);
+      }
+      .card h2 {
+        margin: 0 0 var(--space-3);
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: -0.01em;
+      }
+      .card h3 { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 600; }
+      .sub-card {
+        background: var(--surface-2);
+        border-radius: var(--radius-sm);
+        padding: var(--space-3);
+      }
+      .grid { display: grid; gap: var(--space-3); }
+      .grid-2 { grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); }
+      .grid-3 { grid-template-columns: repeat(auto-fit, minmax(255px, 1fr)); }
+      .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: var(--space-3); }
+
+      /* Hero Deal Cards with editorial top hairline accent */
+      #hero-cards .card {
+        position: relative;
+        overflow: hidden;
+        padding: var(--space-4) var(--space-5);
+        background: linear-gradient(180deg, var(--surface-2) 0%, var(--surface) 45%);
+      }
+      #hero-cards .card::after {
+        content: "";
+        position: absolute;
+        left: 0; right: 0; top: 0;
+        height: 2px;
+        background: var(--border-hi);
+      }
+      #hero-cards .card:first-child::after { background: var(--ok-fg); }
+      #hero-cards .card:nth-child(2)::after { background: var(--accent); }
+      #hero-cards .card:nth-child(3)::after { background: var(--warn-fg); }
+
+      .hero-price {
+        font-family: var(--font-mono);
+        font-size: 30px;
+        font-weight: 800;
+        margin: 8px 0 6px;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: -0.03em;
+        line-height: 1.1;
+      }
+      .hero-price.ok { color: var(--ok-fg); }
+      .hero-price.vio { color: var(--accent); }
+      .hero-price.warn { color: var(--warn-fg); }
+      .hero-meta { font-size: 12px; color: var(--muted); }
+
+      /* Disclosures */
+      details.disclosure {
+        margin-top: var(--space-3);
+        border-top: 1px solid var(--border);
+        padding-top: var(--space-3);
+      }
+      details.disclosure > summary {
+        cursor: pointer;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--muted);
+        list-style: none;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        user-select: none;
+      }
+      details.disclosure > summary::-webkit-details-marker { display: none; }
+      details.disclosure > summary::before {
+        content: "▸";
+        font-size: 11px;
+        color: var(--accent);
+        transition: transform 0.15s;
+      }
+      details.disclosure[open] > summary::before { transform: rotate(90deg); }
+      details.disclosure > summary:hover { color: var(--text); }
+
+      details.disclosure-card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: var(--space-3) var(--space-4);
+        margin-bottom: var(--space-4);
+      }
+      details.disclosure-card > summary {
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text);
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        user-select: none;
+      }
+      details.disclosure-card > summary::-webkit-details-marker { display: none; }
+      details.disclosure-card[open] > summary {
+        margin-bottom: var(--space-3);
+        padding-bottom: var(--space-3);
+        border-bottom: 1px solid var(--border);
+      }
+
+      /* Toolbar */
+      .toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--space-2);
+        padding: var(--space-2) var(--space-3);
+        background: var(--surface-2);
+        border-radius: var(--radius-sm);
+        margin-bottom: var(--space-3);
+      }
+      .toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+
+      /* Form Controls */
+      label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+      input[type="text"], input[type="password"], input[type="number"], input[type="url"], select, textarea {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        color: var(--text);
+        border-radius: var(--radius-sm);
+        padding: 8px 10px;
+        font-size: 13px;
+        outline: none;
+        width: 100%;
+        transition: border-color 0.15s, background 0.15s;
+      }
+      input:hover, select:hover, textarea:hover { border-color: var(--border-hi); }
+      input:focus, select:focus, textarea:focus { border-color: var(--accent); background: var(--surface); }
+      textarea { min-height: 64px; resize: vertical; font-family: var(--font-mono); font-size: 12px; }
+      .check-inline {
+        display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer;
+      }
+
+      /* Buttons */
+      .btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+        padding: 8px 14px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 600;
+        border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+        cursor: pointer; transition: background 0.14s, border-color 0.14s, transform 0.1s; white-space: nowrap;
+      }
+      .btn:hover { background: var(--surface-3); border-color: var(--border-hi); }
+      .btn:active:not(:disabled) { transform: translateY(1px); }
+      .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+      .btn-primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-ink);
+        font-weight: 700;
+      }
+      .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+      .btn-ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-fg); }
+      .btn-ok:hover { background: color-mix(in srgb, var(--ok-fg) 20%, transparent); }
+      .btn-danger { background: var(--err-bg); border-color: var(--err-bd); color: var(--err-fg); }
+      .btn-danger:hover { background: color-mix(in srgb, var(--err-fg) 20%, transparent); }
+      .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+      .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-2); align-items: center; }
+      .chip {
+        padding: 3px 10px; border-radius: 999px; font-size: 12px;
+        background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); cursor: pointer;
+        transition: color 0.14s, border-color 0.14s, background 0.14s;
+      }
+      .chip:hover { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+
+      .region-box {
+        display: flex; flex-wrap: wrap; gap: 10px; margin-top: var(--space-2);
+        padding: var(--space-2) var(--space-3); background: var(--surface-2); border-radius: var(--radius-sm);
+      }
+
+      /* Result Sub-tabs */
+      .sub-tabs {
+        display: flex; flex-wrap: wrap; gap: var(--space-1);
+        margin-bottom: var(--space-3);
+        border-bottom: 1px solid var(--border);
+        padding-bottom: var(--space-2);
+      }
+      .sub-tab {
+        padding: 6px 12px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 600;
+        border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
+      }
+      .sub-tab:hover { color: var(--text); background: var(--surface-2); }
+      .sub-tab.active {
+        background: var(--accent-soft);
+        border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+        color: var(--accent);
+      }
+
+      /* Editorial Tables */
+      .table-wrap { overflow-x: auto; }
+      table { width: 100%; border-collapse: collapse; font-size: 13px; }
+      th, td {
+        padding: 10px 10px;
+        border-bottom: 1px solid var(--border);
+        text-align: left;
+        vertical-align: middle;
+      }
+      th {
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        background: transparent;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      td.num, th.num { text-align: right; white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+      tbody tr:hover td { background: var(--surface-2); }
+
+      .badge {
+        display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
+        border: 1px solid transparent; white-space: nowrap; font-variant-numeric: tabular-nums;
+      }
+      .b-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
+      .b-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
+      .b-err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
+      .b-vio { background: var(--vio-bg); color: var(--vio-fg); border-color: var(--vio-bd); }
+      .b-sky { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
+      .b-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
+
+      .notice {
+        padding: 10px 14px; border-radius: var(--radius-sm); font-size: 13px; margin-bottom: var(--space-3);
+        border: 1px solid var(--warn-bd); background: var(--warn-bg); color: var(--warn-fg);
+      }
+      .notice.ok { border-color: var(--ok-bd); background: var(--ok-bg); color: var(--ok-fg); }
+      .notice.err { border-color: var(--err-bd); background: var(--err-bg); color: var(--err-fg); }
+
+      /* Modal with @starting-style entrance */
+      .modal-backdrop {
+        position: fixed; inset: 0;
+        background: rgba(8, 7, 6, 0.78);
+        backdrop-filter: blur(6px);
+        display: flex; align-items: center; justify-content: center;
+        padding: var(--space-4); z-index: 50;
+        opacity: 1;
+        transition: opacity 0.18s ease;
+      }
+      @starting-style {
+        .modal-backdrop { opacity: 0; }
+      }
+      .modal {
+        background: var(--surface);
+        border: 1px solid var(--border-hi);
+        border-radius: 14px;
+        width: 100%; max-width: 720px; max-height: 90vh; overflow-y: auto;
+        padding: var(--space-5);
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+      }
+      .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-3); }
+      .modal-head h2 { margin: 0; font-size: 16px; }
+
+      .switch { position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0; }
+      .switch input { opacity: 0; width: 0; height: 0; }
+      .slider {
+        position: absolute; cursor: pointer; inset: 0; background: var(--surface-3);
+        border: 1px solid var(--border-hi); border-radius: 999px; transition: .2s;
+      }
+      .slider:before {
+        position: absolute; content: ""; height: 14px; width: 14px; left: 2px; bottom: 2px;
+        background: #fff; border-radius: 50%; transition: .2s;
+      }
+      .switch input:checked + .slider { background: var(--ok-fg); border-color: var(--ok-fg); }
+      .switch input:checked + .slider:before { transform: translateX(16px); }
+
+      .toast {
+        position: fixed; right: 20px; bottom: 20px; z-index: 60;
+        background: var(--surface); border: 1px solid var(--accent); color: var(--text);
+        padding: 10px 16px; border-radius: var(--radius); font-size: 13px;
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      }
     }
 
-    .container {
-      max-width: 1240px;
-      margin: 0 auto;
-      padding: var(--space-5) var(--space-5) 56px;
-    }
-
-    /* Header: clean, borderless */
-    .topbar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--space-3);
-      padding-bottom: var(--space-4);
-      margin-bottom: var(--space-4);
-      border-bottom: 1px solid var(--border);
-    }
-    .brand { display: flex; align-items: center; gap: var(--space-3); }
-    .brand-logo {
-      width: 34px; height: 34px; border-radius: 9px;
-      background: var(--accent);
-      display: flex; align-items: center; justify-content: center;
-      font-weight: 800; font-size: 14px; color: #fff; letter-spacing: -0.02em;
-    }
-    .brand h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; }
-    .brand .sub { font-size: 12px; color: var(--muted); }
-    .topbar-right { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-
-    .pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 500;
-      border: 1px solid var(--border); background: var(--surface); color: var(--muted);
-      cursor: pointer; transition: border-color 0.15s, color 0.15s;
-      font-variant-numeric: tabular-nums;
-    }
-    .pill:hover { border-color: var(--border-hi); color: var(--text); }
-    .pill.ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
-    .pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
-    .pill.err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
-    .pill.vio { background: var(--vio-bg); color: var(--vio-fg); border-color: var(--vio-bd); }
-
-    /* Setup Banner */
-    .setup-banner {
-      background: var(--surface);
-      border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
-      border-radius: var(--radius);
-      padding: var(--space-3) var(--space-4);
-      margin-bottom: var(--space-4);
-    }
-    .setup-banner h3 { margin: 0 0 var(--space-2); font-size: 13px; font-weight: 600; color: var(--text); }
-    .setup-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-
-    /* Segmented Navigation */
-    .nav-tabs {
-      display: inline-flex; gap: var(--space-1); overflow-x: auto; max-width: 100%;
-      white-space: nowrap;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      padding: var(--space-1);
-      border-radius: var(--radius);
-      margin-bottom: var(--space-5);
-    }
-    .nav-tab {
-      background: transparent;
-      border: 1px solid transparent;
-      color: var(--muted);
-      padding: 7px 14px;
-      border-radius: var(--radius-sm);
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background 0.15s, color 0.15s;
-    }
-    .nav-tab:hover { color: var(--text); background: var(--surface-2); }
-    .nav-tab.active { background: var(--accent); color: #fff; }
-
-    /* Surfaces & Layout */
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: var(--space-4) var(--space-5);
-      margin-bottom: var(--space-4);
-    }
-    .card h2 { margin: 0 0 var(--space-3); font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
-    .card h3 { margin: 0 0 var(--space-2); font-size: 14px; font-weight: 600; }
-    .sub-card {
-      background: var(--surface-2);
-      border-radius: var(--radius-sm);
-      padding: var(--space-3);
-    }
-    .grid { display: grid; gap: var(--space-3); }
-    .grid-2 { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
-    .grid-3 { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
-    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--space-3); }
-
-    /* Native disclosure (<details>) to keep forms uncluttered */
-    details.disclosure {
-      margin-top: var(--space-3);
-      border-top: 1px solid var(--border);
-      padding-top: var(--space-3);
-    }
-    details.disclosure > summary {
-      cursor: pointer;
-      font-size: 13px;
-      font-weight: 600;
-      color: var(--muted);
-      list-style: none;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      user-select: none;
-    }
-    details.disclosure > summary::-webkit-details-marker { display: none; }
-    details.disclosure > summary::before {
-      content: "▸";
-      font-size: 11px;
-      transition: transform 0.15s;
-    }
-    details.disclosure[open] > summary::before { transform: rotate(90deg); }
-    details.disclosure > summary:hover { color: var(--text); }
-    details.disclosure-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: var(--space-3) var(--space-4);
-      margin-bottom: var(--space-4);
-    }
-    details.disclosure-card > summary {
-      cursor: pointer;
-      font-size: 14px;
-      font-weight: 600;
-      color: var(--text);
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      user-select: none;
-    }
-    details.disclosure-card > summary::-webkit-details-marker { display: none; }
-    details.disclosure-card[open] > summary { margin-bottom: var(--space-3); padding-bottom: var(--space-3); border-bottom: 1px solid var(--border); }
-
-    /* Toolbar */
-    .toolbar {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--space-2);
-      padding: var(--space-2) var(--space-3);
-      background: var(--surface-2);
-      border-radius: var(--radius-sm);
-      margin-bottom: var(--space-3);
-    }
-    .toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-
-    /* Form Controls */
-    label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-    input[type="text"], input[type="password"], input[type="number"], input[type="url"], select, textarea {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      color: var(--text);
-      border-radius: var(--radius-sm);
-      padding: 8px 10px;
-      font-size: 13px;
-      outline: none;
-      width: 100%;
-      transition: border-color 0.15s, background 0.15s;
-    }
-    input:hover, select:hover, textarea:hover { border-color: var(--border-hi); }
-    input:focus, select:focus, textarea:focus { border-color: var(--accent); background: var(--surface); }
-    textarea { min-height: 64px; resize: vertical; font-family: ui-monospace, monospace; font-size: 12px; }
-    .check-inline {
-      display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer;
-    }
-
-    /* Buttons */
-    .btn {
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      padding: 8px 14px; border-radius: var(--radius-sm); font-size: 13px; font-weight: 600;
-      border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
-      cursor: pointer; transition: background 0.15s, border-color 0.15s, opacity 0.15s; white-space: nowrap;
-    }
-    .btn:hover { background: var(--surface-3); border-color: var(--border-hi); }
-    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-    .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-    .btn-ok { background: var(--ok-bg); border-color: var(--ok-bd); color: var(--ok-fg); }
-    .btn-ok:hover { background: color-mix(in srgb, var(--ok-fg) 20%, transparent); }
-    .btn-danger { background: var(--err-bg); border-color: var(--err-bd); color: var(--err-fg); }
-    .btn-danger:hover { background: color-mix(in srgb, var(--err-fg) 20%, transparent); }
-    .btn-sm { padding: 5px 10px; font-size: 12px; }
-
-    /* Search bar */
-    .search-main-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: stretch; }
-    .search-input-wrap { flex: 1 1 280px; }
-    .search-input-wrap input { font-size: 15px; padding: 11px 14px; background: var(--surface-2); }
-    .search-account-wrap { flex: 0 1 240px; min-width: 180px; }
-    .search-account-wrap select { height: 100%; padding: 10px 12px; }
-
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--space-2); align-items: center; }
-    .chip {
-      padding: 3px 10px; border-radius: 999px; font-size: 12px;
-      background: var(--surface-2); border: 1px solid transparent; color: var(--muted); cursor: pointer;
-      transition: color 0.15s, border-color 0.15s;
-    }
-    .chip:hover { color: var(--text); border-color: var(--border-hi); }
-
-    .region-box { display: flex; flex-wrap: wrap; gap: 10px; margin-top: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--surface-2); border-radius: var(--radius-sm); }
-
-    /* Hero Deal Cards */
-    .hero-price { font-size: 26px; font-weight: 800; margin: 6px 0 4px; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-    .hero-price.ok { color: var(--ok-fg); }
-    .hero-price.vio { color: var(--accent); }
-    .hero-price.warn { color: var(--warn-fg); }
-    .hero-meta { font-size: 12px; color: var(--muted); }
-
-    /* Sub-tabs */
-    .sub-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-3); }
-    .sub-tab {
-      padding: 6px 12px; border-radius: var(--radius-sm); font-size: 12px; font-weight: 600;
-      border: 1px solid transparent; background: transparent; color: var(--muted); cursor: pointer;
-    }
-    .sub-tab:hover { color: var(--text); background: var(--surface-2); }
-    .sub-tab.active { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--accent); }
-
-    /* Tables */
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td {
-      padding: 10px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle;
-    }
-    th {
-      font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em;
-      color: var(--muted); background: transparent; font-weight: 600; white-space: nowrap;
-    }
-    td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-    tbody tr:hover td { background: var(--surface-2); }
-
-    .badge {
-      display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
-      border: 1px solid transparent; white-space: nowrap; font-variant-numeric: tabular-nums;
-    }
-    .b-ok { background: var(--ok-bg); color: var(--ok-fg); border-color: var(--ok-bd); }
-    .b-warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
-    .b-err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
-    .b-vio { background: var(--vio-bg); color: var(--vio-fg); border-color: var(--vio-bd); }
-    .b-sky { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }
-    .b-muted { background: var(--surface-2); color: var(--muted); border-color: var(--border); }
-
-    /* Notice / Alert */
-    .notice {
-      padding: 10px 14px; border-radius: var(--radius-sm); font-size: 13px; margin-bottom: var(--space-3);
-      border: 1px solid var(--warn-bd); background: var(--warn-bg); color: var(--warn-fg);
-    }
-    .notice.ok { border-color: var(--ok-bd); background: var(--ok-bg); color: var(--ok-fg); }
-    .notice.err { border-color: var(--err-bd); background: var(--err-bg); color: var(--err-fg); }
-
-    /* Modal */
-    .modal-backdrop {
-      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); backdrop-filter: blur(4px);
-      display: flex; align-items: center; justify-content: center; padding: var(--space-4); z-index: 50;
-    }
-    .modal {
-      background: var(--surface); border: 1px solid var(--border-hi); border-radius: 12px;
-      width: 100%; max-width: 720px; max-height: 90vh; overflow-y: auto; padding: var(--space-5);
-    }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-3); }
-    .modal-head h2 { margin: 0; font-size: 16px; }
-
-    .hidden { display: none !important; }
-    .muted { color: var(--muted); }
-    .small { font-size: 12px; }
-    .spinner {
-      width: 15px; height: 15px; border: 2px solid rgba(255,255,255,0.28);
-      border-top-color: #fff; border-radius: 50%; animation: spin 0.75s linear infinite; display: inline-block;
-    }
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    .switch {
-      position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0;
-    }
-    .switch input { opacity: 0; width: 0; height: 0; }
-    .slider {
-      position: absolute; cursor: pointer; inset: 0; background: var(--surface-3); border: 1px solid var(--border-hi);
-      border-radius: 999px; transition: .2s;
-    }
-    .slider:before {
-      position: absolute; content: ""; height: 14px; width: 14px; left: 2px; bottom: 2px;
-      background: #fff; border-radius: 50%; transition: .2s;
-    }
-    .switch input:checked + .slider { background: var(--ok-fg); border-color: var(--ok-fg); }
-    .switch input:checked + .slider:before { transform: translateX(16px); }
-
-    .toast {
-      position: fixed; right: 20px; bottom: 20px; z-index: 60;
-      background: var(--surface); border: 1px solid var(--border-hi); color: var(--text);
-      padding: 10px 16px; border-radius: var(--radius); font-size: 13px; box-shadow: 0 8px 24px rgba(0,0,0,0.28);
-    }
-
-    @media (max-width: 640px) {
-      .container { padding: var(--space-3) var(--space-3) 40px; }
-      .card { padding: var(--space-3); }
+    @layer utilities {
+      .hidden { display: none !important; }
+      .muted { color: var(--muted); }
+      .small { font-size: 12px; }
+      .spinner {
+        width: 15px; height: 15px;
+        border: 2px solid color-mix(in srgb, var(--accent-ink) 30%, transparent);
+        border-top-color: var(--accent-ink);
+        border-radius: 50%;
+        animation: spin 0.75s linear infinite;
+        display: inline-block;
+      }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+      }
+      ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 140ms; }
     }
   </style>
 </head>
 <body>
-  <div class="container">
-    <!-- Topbar -->
-    <header class="topbar">
-      <div class="brand">
-        <div class="brand-logo">SD</div>
-        <div>
-          <h1>Steam Deal Hunter</h1>
-          <div class="sub">Поиск лучших цен Steam · мульти-регион · свои площадки</div>
+  <div class="app-shell">
+    <!-- Left Editorial Navigation Rail -->
+    <aside class="sidebar">
+      <div>
+        <div class="brand">
+          <div class="brand-logo">SDH</div>
+          <div>
+            <h1>Steam Deal Hunter</h1>
+            <div class="sub">Price Terminal · Alt UI</div>
+          </div>
         </div>
+
+        <nav class="nav-tabs" aria-label="Разделы">
+          <button class="nav-tab active" data-tab="search" onclick="switchTab('search')">
+            <span class="nav-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              Поиск и цены
+            </span>
+            <span class="kbd-hint">1</span>
+          </button>
+          <button class="nav-tab" data-tab="wishlist" onclick="switchTab('wishlist')">
+            <span class="nav-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8l-5.8 3.1 1.1-6.5-4.7-4.6 6.5-.9z"/></svg>
+              Вишлист и история
+            </span>
+            <span class="kbd-hint">2</span>
+          </button>
+          <button class="nav-tab" data-tab="accounts" onclick="switchTab('accounts')">
+            <span class="nav-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+              Аккаунты Steam
+            </span>
+            <span class="kbd-hint">3</span>
+          </button>
+          <button class="nav-tab" data-tab="stores" onclick="switchTab('stores')">
+            <span class="nav-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9h18l-1.5 11h-15z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></svg>
+              Площадки
+            </span>
+            <span class="kbd-hint">4</span>
+          </button>
+          <button class="nav-tab" data-tab="settings" onclick="switchTab('settings')">
+            <span class="nav-label">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              Настройки ИИ / API
+            </span>
+            <span class="kbd-hint">5</span>
+          </button>
+        </nav>
       </div>
-      <div class="topbar-right">
-        <button id="pill-fx" class="pill" title="Курсы валют для пересчёта в ₽">FX: загрузка...</button>
+
+      <div class="sidebar-dock">
         <button id="pill-or" class="pill warn" onclick="switchTab('settings')">LLM API: не настроен</button>
-        <button id="btn-theme" class="pill" onclick="toggleTheme()" title="Переключить светлую / тёмную тему">☾</button>
-      </div>
-    </header>
-
-    <!-- First-run OpenRouter Setup Banner -->
-    <div id="setup-banner" class="setup-banner hidden">
-      <h3>Быстрая настройка OpenRouter (работает сразу из коробки)</h3>
-      <div class="setup-row">
-        <input id="quick-key" type="password" placeholder="Вставьте OPENROUTER_API_KEY (sk-or-v1-...)" style="flex:1 1 280px;" />
-        <input id="quick-model" type="text" list="or-models-datalist" value="nvidia/nemotron-3.5-super-vl:free" style="flex:1 1 240px;" />
-        <button class="btn btn-sm" onclick="loadOrModels(true)">↻ Загрузить :free</button>
-        <button class="btn btn-primary btn-sm" onclick="quickSaveOr()">Сохранить и проверить</button>
-      </div>
-      <div id="quick-or-msg" class="small muted" style="margin-top:6px;">
-        Можно сразу искать и без ключа — тогда автоматически сработает встроенный детерминированный фильтр.
-      </div>
-    </div>
-
-    <datalist id="or-models-datalist"></datalist>
-
-    <!-- Navigation -->
-    <nav class="nav-tabs">
-      <button class="nav-tab active" data-tab="search" onclick="switchTab('search')">1. Поиск и сравнение</button>
-      <button class="nav-tab" data-tab="wishlist" onclick="switchTab('wishlist')">2. Вишлист и история</button>
-      <button class="nav-tab" data-tab="accounts" onclick="switchTab('accounts')">3. Аккаунты Steam</button>
-      <button class="nav-tab" data-tab="stores" onclick="switchTab('stores')">4. Площадки</button>
-      <button class="nav-tab" data-tab="settings" onclick="switchTab('settings')">5. Настройки ИИ / API</button>
-    </nav>
-
-    <!-- TAB 1: SEARCH -->
-    <section id="tab-search" class="tab-panel">
-      <div class="card">
-        <div class="search-main-row">
-          <div class="search-input-wrap">
-            <input id="search-query" type="text" placeholder="Название игры в Steam, например: Elden Ring, Cyberpunk 2077..." onkeydown="if(event.key==='Enter') runSearch()" />
-          </div>
-          <div class="search-account-wrap">
-            <select id="search-account" aria-label="Аккаунт Steam"></select>
-          </div>
-          <button id="btn-search" class="btn btn-primary" onclick="runSearch()">Найти лучшие цены</button>
+        <button id="pill-fx" class="pill" title="Курсы валют для пересчёта в ₽">FX: загрузка...</button>
+        <div class="dock-row">
+          <span class="dock-hint"><code>/</code> поиск · <code>1-5</code></span>
+          <button id="btn-theme" class="pill" onclick="toggleTheme()" title="Переключить светлую / тёмную тему">☾</button>
         </div>
-        <details class="disclosure">
-          <summary>Параметры поиска и быстрые примеры</summary>
-          <div class="form-grid" style="margin-top:10px;">
-            <label class="field">
-              Регион цен
-              <select id="search-mode" onchange="onSearchModeChange()">
-                <option value="compare_all">РФ + другие регионы (показать, где дешевле)</option>
-                <option value="account_only">Только под выбранный аккаунт</option>
-                <option value="custom_regions">Выбранные регионы вручную</option>
-              </select>
-            </label>
-            <label class="field">
-              Режим матчера
-              <select id="search-matcher">
-                <option value="hybrid_all">Hybrid-All (prefilter + LLM на всех площадках)</option>
-                <option value="openrouter_full">Полный LLM (все лоты в модель)</option>
-                <option value="deterministic">Только детерминированный (мгновенно, без LLM)</option>
-              </select>
-            </label>
-          </div>
-          <div id="custom-regions-box" class="region-box hidden">
-            <span class="small muted">Показывать доп. регионы:</span>
-            <label class="check-inline"><input type="checkbox" class="creg" value="RU_ONLY" checked /> RU_ONLY</label>
-            <label class="check-inline"><input type="checkbox" class="creg" value="RU_CIS" checked /> RU_CIS</label>
-            <label class="check-inline"><input type="checkbox" class="creg" value="CIS_NO_RU" checked /> CIS_NO_RU</label>
-            <label class="check-inline"><input type="checkbox" class="creg" value="KZ_ONLY" checked /> KZ_ONLY</label>
-            <label class="check-inline"><input type="checkbox" class="creg" value="UA_ONLY" /> UA_ONLY</label>
-            <label class="check-inline"><input type="checkbox" class="creg" value="TR_ONLY" /> TR_ONLY</label>
-            <label class="check-inline"><input type="checkbox" class="creg" value="GLOBAL" checked /> GLOBAL</label>
-          </div>
-          <div class="chips" style="margin-top:10px;">
-            <span class="small muted">Примеры:</span>
-            <span class="chip" onclick="quickSearch('Cyberpunk 2077')">Cyberpunk 2077</span>
-            <span class="chip" onclick="quickSearch('Elden Ring')">Elden Ring</span>
-            <span class="chip" onclick="quickSearch('Helldivers 2')">Helldivers 2</span>
-            <span class="chip" onclick="quickSearch('The Witcher 3: Wild Hunt')">The Witcher 3</span>
-            <span class="chip" onclick="quickSearch('Terraria')">Terraria</span>
-            <span class="chip" onclick="quickSearch('Kingdom Come: Deliverance')">Kingdom Come: Deliverance</span>
-          </div>
-        </details>
       </div>
+    </aside>
 
-      <div id="search-notice" class="notice hidden"></div>
-      <div id="search-results" class="hidden">
-        <!-- Telemetry pills -->
-        <div class="card" style="padding:12px 16px;">
-          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
-            <div id="telemetry-pills" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;"></div>
-            <div style="display:flex; gap:8px; align-items:center;">
-              <span id="search-timing" class="small muted"></span>
-              <button class="btn btn-ok btn-sm" onclick="addCurrentToWishlist()">★ В вишлист</button>
+    <!-- Main Editorial Content Stage -->
+    <main class="main-stage">
+      <div class="stage-inner">
+        <!-- First-run OpenRouter Setup Banner -->
+        <div id="setup-banner" class="setup-banner hidden">
+          <h3>Быстрая настройка OpenRouter (работает сразу из коробки)</h3>
+          <div class="setup-row">
+            <input id="quick-key" type="password" placeholder="Вставьте OPENROUTER_API_KEY (sk-or-v1-...)" style="flex:1 1 260px;" />
+            <input id="quick-model" type="text" list="or-models-datalist" value="nvidia/nemotron-3.5-super-vl:free" style="flex:1 1 220px;" />
+            <button class="btn btn-sm" onclick="loadOrModels(true)">↻ Загрузить :free</button>
+            <button class="btn btn-primary btn-sm" onclick="quickSaveOr()">Сохранить и проверить</button>
+          </div>
+          <div id="quick-or-msg" class="small muted" style="margin-top:6px;">
+            Можно сразу искать и без ключа — тогда автоматически сработает встроенный детерминированный фильтр.
+          </div>
+        </div>
+
+        <datalist id="or-models-datalist"></datalist>
+
+        <!-- TAB 1: SEARCH -->
+        <section id="tab-search" class="tab-panel">
+          <div class="page-head">
+            <div class="kicker">Steam Price Terminal · Multi-Region</div>
+            <h2 class="page-title">Найти лучшую цену игры</h2>
+            <p class="page-desc">Параллельный опрос площадок, официального Steam Store (RU / KZ / UA / US) и умный отсев мусора.</p>
+          </div>
+
+          <div class="command-card">
+            <div class="search-main-row">
+              <div class="search-input-wrap">
+                <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="search-query" type="text" placeholder="Введите игру в Steam, например: Elden Ring, Cyberpunk 2077..." onkeydown="if(event.key==='Enter') runSearch()" />
+                <kbd class="search-slash">/</kbd>
+              </div>
+              <div class="search-account-wrap">
+                <select id="search-account" aria-label="Аккаунт Steam"></select>
+              </div>
+              <button id="btn-search" class="btn btn-primary" onclick="runSearch()">Найти цены</button>
+            </div>
+            <div class="chips" style="margin-top:10px;">
+              <span class="small muted">Быстрый старт:</span>
+              <span class="chip" onclick="quickSearch('Cyberpunk 2077')">Cyberpunk 2077</span>
+              <span class="chip" onclick="quickSearch('Elden Ring')">Elden Ring</span>
+              <span class="chip" onclick="quickSearch('Helldivers 2')">Helldivers 2</span>
+              <span class="chip" onclick="quickSearch('The Witcher 3: Wild Hunt')">The Witcher 3</span>
+              <span class="chip" onclick="quickSearch('Terraria')">Terraria</span>
+              <span class="chip" onclick="quickSearch('Kingdom Come: Deliverance')">Kingdom Come: Deliverance</span>
+            </div>
+            <details class="disclosure">
+              <summary>Параметры регионов и режим матчера</summary>
+              <div class="form-grid" style="margin-top:10px;">
+                <label class="field">
+                  Регион цен
+                  <select id="search-mode" onchange="onSearchModeChange()">
+                    <option value="compare_all">РФ + другие регионы (показать, где дешевле)</option>
+                    <option value="account_only">Только под выбранный аккаунт</option>
+                    <option value="custom_regions">Выбранные регионы вручную</option>
+                  </select>
+                </label>
+                <label class="field">
+                  Режим матчера
+                  <select id="search-matcher">
+                    <option value="hybrid_all">Hybrid-All (prefilter + LLM на всех площадках)</option>
+                    <option value="openrouter_full">Полный LLM (все лоты в модель)</option>
+                    <option value="deterministic">Только детерминированный (мгновенно, без LLM)</option>
+                  </select>
+                </label>
+              </div>
+              <div id="custom-regions-box" class="region-box hidden">
+                <span class="small muted">Показывать доп. регионы:</span>
+                <label class="check-inline"><input type="checkbox" class="creg" value="RU_ONLY" checked /> RU_ONLY</label>
+                <label class="check-inline"><input type="checkbox" class="creg" value="RU_CIS" checked /> RU_CIS</label>
+                <label class="check-inline"><input type="checkbox" class="creg" value="CIS_NO_RU" checked /> CIS_NO_RU</label>
+                <label class="check-inline"><input type="checkbox" class="creg" value="KZ_ONLY" checked /> KZ_ONLY</label>
+                <label class="check-inline"><input type="checkbox" class="creg" value="UA_ONLY" /> UA_ONLY</label>
+                <label class="check-inline"><input type="checkbox" class="creg" value="TR_ONLY" /> TR_ONLY</label>
+                <label class="check-inline"><input type="checkbox" class="creg" value="GLOBAL" checked /> GLOBAL</label>
+              </div>
+            </details>
+          </div>
+
+          <div id="search-notice" class="notice hidden"></div>
+          <div id="search-results" class="hidden">
+            <!-- Telemetry pills -->
+            <div class="card" style="padding:10px 14px;">
+              <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+                <div id="telemetry-pills" style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;"></div>
+                <div style="display:flex; gap:8px; align-items:center;">
+                  <span id="search-timing" class="small muted" style="font-family:var(--font-mono);"></span>
+                  <button class="btn btn-ok btn-sm" onclick="addCurrentToWishlist()">★ В вишлист</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Owned & Steam Baseline banners -->
+            <div id="owned-banner" class="notice ok hidden"></div>
+            <div id="steam-baseline-banner" class="notice hidden"></div>
+
+            <!-- 3 Hero Cards -->
+            <div id="hero-cards" class="grid grid-3" style="margin-bottom:16px;"></div>
+
+            <!-- Result Sub-tabs -->
+            <div class="card">
+              <div class="sub-tabs" id="result-subtabs">
+                <button class="sub-tab active" data-rtab="account" onclick="switchResultTab('account')">Для аккаунта (<span id="cnt-account">0</span>)</button>
+                <button class="sub-tab" data-rtab="other" onclick="switchResultTab('other')">Другие регионы (<span id="cnt-other">0</span>)</button>
+                <button class="sub-tab" data-rtab="steam" onclick="switchResultTab('steam')">Steam по регионам (<span id="cnt-steam">0</span>)</button>
+                <button class="sub-tab" data-rtab="rejected" onclick="switchResultTab('rejected')">Отсеянный мусор (<span id="cnt-rejected">0</span>)</button>
+              </div>
+              <div id="result-table-area" class="table-wrap"></div>
             </div>
           </div>
-        </div>
 
-        <!-- Owned & Steam Baseline banners -->
-        <div id="owned-banner" class="notice ok hidden"></div>
-        <div id="steam-baseline-banner" class="notice hidden"></div>
-
-        <!-- 3 Hero Cards -->
-        <div id="hero-cards" class="grid grid-3" style="margin-bottom:14px;"></div>
-
-        <!-- Result Sub-tabs -->
-        <div class="card">
-          <div class="sub-tabs" id="result-subtabs">
-            <button class="sub-tab active" data-rtab="account" onclick="switchResultTab('account')">Для аккаунта (<span id="cnt-account">0</span>)</button>
-            <button class="sub-tab" data-rtab="other" onclick="switchResultTab('other')">Другие регионы (<span id="cnt-other">0</span>)</button>
-            <button class="sub-tab" data-rtab="steam" onclick="switchResultTab('steam')">Steam по регионам (<span id="cnt-steam">0</span>)</button>
-            <button class="sub-tab" data-rtab="rejected" onclick="switchResultTab('rejected')">Отсеянный мусор (<span id="cnt-rejected">0</span>)</button>
-          </div>
-          <div id="result-table-area" class="table-wrap"></div>
-        </div>
-      </div>
-
-      <div id="search-empty" class="card muted" style="text-align:center; padding:34px 16px;">
-        Введите название игры выше и нажмите <strong>«Найти лучшие цены»</strong> — сервис параллельно опросит все включённые площадки, официальный магазин Steam по регионам (RU / KZ / UA / US) и отсеет мусор.
-      </div>
-    </section>
-
-    <!-- TAB 2: WISHLIST & HISTORY -->
-    <section id="tab-wishlist" class="tab-panel hidden">
-      <div class="card">
-        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
-          <div style="display:flex; align-items:center; gap:10px;">
-            <h2 style="margin:0;">Вишлист</h2>
-            <span id="wl-count" class="small muted"></span>
-          </div>
-          <div class="toolbar-group">
-            <button id="btn-wl-fast" class="btn btn-sm" onclick="checkAllWishlist('deterministic')" title="Проверка отфильтрованного списка через Steam и локальный фильтр без траты лимита LLM">⚡ Быстро (без LLM)</button>
-            <button id="btn-wl-all" class="btn btn-ok btn-sm" onclick="checkAllWishlist()" title="Проверить отфильтрованный список">↻ Проверить список</button>
-            <button id="btn-wl-stop" class="btn btn-danger btn-sm hidden" onclick="stopWishlistCheck()">■ Остановить</button>
-            <span id="wl-progress" class="small muted"></span>
-          </div>
-        </div>
-        <div class="toolbar">
-          <div class="toolbar-group">
-            <span class="small muted">Показать:</span>
-            <select id="wl-filter-account" style="width:auto;" onchange="renderWishlistAndHistory()"></select>
-            <button id="btn-wl-clear" class="btn btn-danger btn-sm" onclick="clearWishlist()" title="Очистить локальный список программы для выбранного в фильтре аккаунта">🗑 Очистить все</button>
-            <input id="wl-filter-text" type="text" placeholder="Поиск по списку..." style="width:165px;" oninput="renderWishlistAndHistory()" />
-            <select id="wl-sort" style="width:auto;" onchange="renderWishlistAndHistory()">
-              <option value="default">Сортировка: по добавлению</option>
-              <option value="name_asc">Название (А → Я)</option>
-              <option value="name_desc">Название (Я → А)</option>
-              <option value="steam_asc">Steam ₽ (сначала дешевле)</option>
-              <option value="steam_desc">Steam ₽ (сначала дороже)</option>
-              <option value="best_asc">Лучшая ₽ (сначала дешевле)</option>
-              <option value="best_desc">Лучшая ₽ (сначала дороже)</option>
-              <option value="vs_steam_asc">Выгода vs Steam (лучшие)</option>
-              <option value="checked_desc">Недавно проверенные</option>
-            </select>
-            <label class="check-inline small muted">
-              <input id="wl-hide-owned" type="checkbox" onchange="renderWishlistAndHistory()" />
-              Скрыть купленные
-            </label>
-          </div>
-        </div>
-        <details class="disclosure" style="margin-top:0; margin-bottom:12px; border-top:none; padding-top:0;">
-          <summary>Добавить игру вручную или импортировать из Steam</summary>
-          <div class="toolbar" style="margin-top:8px; margin-bottom:0;">
-            <div class="toolbar-group">
-              <input id="wl-query" type="text" placeholder="Название игры..." style="width:190px;" />
-              <input id="wl-target" type="number" placeholder="Целевая ₽" style="width:110px;" />
-              <button class="btn btn-primary btn-sm" onclick="addWishlistManual()">+ Добавить</button>
-            </div>
-            <div class="toolbar-group">
-              <span class="small muted">Импорт Steam:</span>
-              <select id="wl-import-account" style="width:auto;"></select>
-              <button id="btn-wl-import" class="btn btn-sm" onclick="importSteamWishlistFromSelect()">↓ Импорт</button>
+          <div id="search-empty" class="empty-hero">
+            <div class="small muted">Готов к поиску. Введите название игры или выберите один из примеров выше.</div>
+            <div class="empty-steps">
+              <div class="empty-step">
+                <div class="empty-step-num">01 // МУЛЬТИ-РЕГИОН</div>
+                <div class="empty-step-title">Сравнение РФ, КЗ, УА и Steam Store</div>
+                <div class="small muted">Показывает реальную экономию в ₽, если на твинке в другом регионе выгоднее.</div>
+              </div>
+              <div class="empty-step">
+                <div class="empty-step-num">02 // ЗАЩИТА TOP-1</div>
+                <div class="empty-step-title">Отсев оффлайн-аккаунтов и чужих платформ</div>
+                <div class="small muted">GOG/Xbox/PSN, аренда, DLC без игры и «кроме РФ» уходят во вкладку мусора.</div>
+              </div>
+              <div class="empty-step">
+                <div class="empty-step-num">03 // СОВЕТНИК ИЗДАНИЙ</div>
+                <div class="empty-step-title">Авто-подсветка Deluxe / Ultimate / GOTY</div>
+                <div class="small muted">Сообщит, если расширенное издание почти не дороже базового (≤ +15%).</div>
+              </div>
             </div>
           </div>
-        </details>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th style="cursor:pointer;" onclick="toggleWlSort('name')" title="Сортировать по названию">Игра ⇅</th>
-                <th>Аккаунт</th>
-                <th class="num" style="cursor:pointer;" onclick="toggleWlSort('steam')" title="Сортировать по цене в Steam">Steam ₽ ⇅</th>
-                <th class="num">Цель ₽</th>
-                <th class="num" style="cursor:pointer;" onclick="toggleWlSort('best')" title="Сортировать по лучшей цене">Лучшая ₽ ⇅</th>
-                <th class="num" style="cursor:pointer;" onclick="toggleWlSort('vs_steam')" title="Сортировать по выгоде относительно Steam">vs Steam ⇅</th>
-                <th class="num" title="Изменение лучшей цены относительно прошлой проверки (появляется после 2-й проверки)">Δ ?</th>
-                <th>Площадка / Регион</th>
-                <th style="cursor:pointer;" onclick="toggleWlSort('checked')" title="Сортировать по дате проверки">Проверено ⇅</th>
-                <th>Действия</th>
-              </tr>
-            </thead>
-            <tbody id="wishlist-body"></tbody>
-          </table>
-        </div>
+        </section>
+
+        <!-- TAB 2: WISHLIST & HISTORY -->
+        <section id="tab-wishlist" class="tab-panel hidden">
+          <div class="page-head">
+            <div class="kicker">Tracking · Price Deltas</div>
+            <h2 class="page-title">Вишлист и история поиска</h2>
+            <p class="page-desc">Импорт из профиля Steam, целевые цены и быстрая пакетная перепроверка.</p>
+          </div>
+
+          <div class="card">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+              <div style="display:flex; align-items:center; gap:10px;">
+                <h2 style="margin:0;">Список отслеживания</h2>
+                <span id="wl-count" class="small muted"></span>
+              </div>
+              <div class="toolbar-group">
+                <button id="btn-wl-fast" class="btn btn-sm" onclick="checkAllWishlist('deterministic')" title="Проверка отфильтрованного списка через Steam и локальный фильтр без траты лимита LLM">⚡ Быстро (без LLM)</button>
+                <button id="btn-wl-all" class="btn btn-ok btn-sm" onclick="checkAllWishlist()" title="Проверить отфильтрованный список">↻ Проверить список</button>
+                <button id="btn-wl-stop" class="btn btn-danger btn-sm hidden" onclick="stopWishlistCheck()">■ Остановить</button>
+                <span id="wl-progress" class="small muted"></span>
+              </div>
+            </div>
+            <div class="toolbar">
+              <div class="toolbar-group">
+                <span class="small muted">Показать:</span>
+                <select id="wl-filter-account" style="width:auto;" onchange="renderWishlistAndHistory()"></select>
+                <button id="btn-wl-clear" class="btn btn-danger btn-sm" onclick="clearWishlist()" title="Очистить локальный список программы для выбранного в фильтре аккаунта">🗑 Очистить все</button>
+                <input id="wl-filter-text" type="text" placeholder="Поиск по списку..." style="width:165px;" oninput="renderWishlistAndHistory()" />
+                <select id="wl-sort" style="width:auto;" onchange="renderWishlistAndHistory()">
+                  <option value="default">Сортировка: по добавлению</option>
+                  <option value="name_asc">Название (А → Я)</option>
+                  <option value="name_desc">Название (Я → А)</option>
+                  <option value="steam_asc">Steam ₽ (сначала дешевле)</option>
+                  <option value="steam_desc">Steam ₽ (сначала дороже)</option>
+                  <option value="best_asc">Лучшая ₽ (сначала дешевле)</option>
+                  <option value="best_desc">Лучшая ₽ (сначала дороже)</option>
+                  <option value="vs_steam_asc">Выгода vs Steam (лучшие)</option>
+                  <option value="checked_desc">Недавно проверенные</option>
+                </select>
+                <label class="check-inline small muted">
+                  <input id="wl-hide-owned" type="checkbox" onchange="renderWishlistAndHistory()" />
+                  Скрыть купленные
+                </label>
+              </div>
+            </div>
+            <details class="disclosure" style="margin-top:0; margin-bottom:12px; border-top:none; padding-top:0;">
+              <summary>Добавить игру вручную или импортировать из Steam</summary>
+              <div class="toolbar" style="margin-top:8px; margin-bottom:0;">
+                <div class="toolbar-group">
+                  <input id="wl-query" type="text" placeholder="Название игры..." style="width:190px;" />
+                  <input id="wl-target" type="number" placeholder="Целевая ₽" style="width:110px;" />
+                  <button class="btn btn-primary btn-sm" onclick="addWishlistManual()">+ Добавить</button>
+                </div>
+                <div class="toolbar-group">
+                  <span class="small muted">Импорт Steam:</span>
+                  <select id="wl-import-account" style="width:auto;"></select>
+                  <button id="btn-wl-import" class="btn btn-sm" onclick="importSteamWishlistFromSelect()">↓ Импорт</button>
+                </div>
+              </div>
+            </details>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th style="cursor:pointer;" onclick="toggleWlSort('name')" title="Сортировать по названию">Игра ⇅</th>
+                    <th>Аккаунт</th>
+                    <th class="num" style="cursor:pointer;" onclick="toggleWlSort('steam')" title="Сортировать по цене в Steam">Steam ₽ ⇅</th>
+                    <th class="num">Цель ₽</th>
+                    <th class="num" style="cursor:pointer;" onclick="toggleWlSort('best')" title="Сортировать по лучшей цене">Лучшая ₽ ⇅</th>
+                    <th class="num" style="cursor:pointer;" onclick="toggleWlSort('vs_steam')" title="Сортировать по выгоде относительно Steam">vs Steam ⇅</th>
+                    <th class="num" title="Изменение лучшей цены относительно прошлой проверки (появляется после 2-й проверки)">Δ ?</th>
+                    <th>Площадка / Регион</th>
+                    <th style="cursor:pointer;" onclick="toggleWlSort('checked')" title="Сортировать по дате проверки">Проверено ⇅</th>
+                    <th>Действия</th>
+                  </tr>
+                </thead>
+                <tbody id="wishlist-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>История поиска</h2>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Дата</th>
+                    <th>Игра</th>
+                    <th>Аккаунт</th>
+                    <th>Матчер</th>
+                    <th class="num">Лучшая (акк.) ₽</th>
+                    <th class="num">Другие регионы ₽</th>
+                    <th class="num">Лотов</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody id="history-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB 3: ACCOUNTS -->
+        <section id="tab-accounts" class="tab-panel hidden">
+          <div class="page-head">
+            <div class="kicker">Profiles · Regions</div>
+            <h2 class="page-title">Аккаунты Steam</h2>
+            <p class="page-desc">Управляйте регионами и привяжите профиль Steam для синхронизации библиотеки и вишлиста.</p>
+          </div>
+
+          <div id="accounts-grid" class="grid grid-3" style="margin-bottom:16px;"></div>
+
+          <details id="acc-form-details" class="disclosure-card">
+            <summary>
+              <span>+ Добавить / изменить аккаунт Steam</span>
+              <span class="small muted">раскрыть форму</span>
+            </summary>
+            <input id="acc-id" type="hidden" />
+            <div class="form-grid">
+              <label class="field">Название аккаунта <input id="acc-name" type="text" placeholder="Например: Твинк (Турция)" /></label>
+              <label class="field">Регион Steam
+                <select id="acc-region">
+                  <option value="RU">RU (Россия)</option>
+                  <option value="KZ">KZ (Казахстан)</option>
+                  <option value="UA">UA (Украина)</option>
+                  <option value="CIS">CIS (СНГ без РФ)</option>
+                  <option value="TR">TR (Турция)</option>
+                  <option value="AR">AR (Аргентина)</option>
+                  <option value="US">US (США)</option>
+                  <option value="EU">EU (Европа)</option>
+                  <option value="GLOBAL">GLOBAL (Любой)</option>
+                </select>
+              </label>
+              <label class="field">Валюта кошелька
+                <select id="acc-currency">
+                  <option value="RUB">RUB (₽)</option>
+                  <option value="KZT">KZT (₸)</option>
+                  <option value="UAH">UAH (₴)</option>
+                  <option value="TRY">TRY (₺)</option>
+                  <option value="USD">USD ($)</option>
+                  <option value="EUR">EUR (€)</option>
+                </select>
+              </label>
+              <label class="field">Профиль Steam (опц.) <input id="acc-url" type="url" placeholder="https://steamcommunity.com/id/..." /></label>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:16px; margin-top:10px; align-items:center;">
+              <label class="check-inline"><input id="acc-gifts" type="checkbox" checked /> Разрешить Steam Gift</label>
+              <label class="check-inline"><input id="acc-keys" type="checkbox" checked /> Разрешить ключи активации</label>
+              <label class="check-inline"><input id="acc-default" type="checkbox" /> По умолчанию</label>
+            </div>
+            <label class="field" style="margin-top:8px;">Заметка <input id="acc-notes" type="text" placeholder="Например: основной аккаунт для коопа..." /></label>
+            <div style="display:flex; gap:8px; margin-top:12px;">
+              <button class="btn btn-primary" onclick="saveAccount()">Сохранить аккаунт</button>
+              <button class="btn" onclick="resetAccountForm()">Очистить форму</button>
+            </div>
+          </details>
+        </section>
+
+        <!-- TAB 4: STORES -->
+        <section id="tab-stores" class="tab-panel hidden">
+          <div class="page-head" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-end; gap:12px;">
+            <div>
+              <div class="kicker">Connectors · Custom Scrapers</div>
+              <h2 class="page-title">Площадки и магазины</h2>
+              <p class="page-desc">Включайте встроенные коннекторы или добавляйте собственные HTML / JSON витрины.</p>
+            </div>
+            <button class="btn btn-primary" onclick="openStoreModal(null)">+ Добавить площадку</button>
+          </div>
+          <div id="stores-grid" class="grid grid-3"></div>
+        </section>
+
+        <!-- TAB 5: LLM / API SETTINGS -->
+        <section id="tab-settings" class="tab-panel hidden">
+          <div class="page-head">
+            <div class="kicker">LLM Engine · Steam API</div>
+            <h2 class="page-title">Настройки ИИ и интеграций</h2>
+            <p class="page-desc">OpenRouter (:free), OpenAI-совместимые провайдеры, локальные Ollama / LM Studio и Steam Web API.</p>
+          </div>
+
+          <div style="max-width: 780px;">
+            <div class="card">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
+                <h2 style="margin:0;">ИИ-помощник</h2>
+                <span id="set-key-status" class="small"></span>
+              </div>
+
+              <div class="form-grid">
+                <label class="field">
+                  Сервис
+                  <select id="set-provider-preset" onchange="onLlmPresetSelect(this.value)">
+                    <option value="openrouter">OpenRouter (есть бесплатные модели)</option>
+                    <option value="groq">Groq</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="together">Together AI</option>
+                    <option value="cerebras">Cerebras</option>
+                    <option value="mistral">Mistral</option>
+                    <option value="ollama">Ollama (локально, без ключа)</option>
+                    <option value="lmstudio">LM Studio (локально, без ключа)</option>
+                    <option value="custom">Другой сервис (свой URL)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  API-ключ
+                  <input id="set-api-key" type="password" placeholder="Вставьте ключ (для локальной модели не нужен)" />
+                </label>
+              </div>
+
+              <div id="set-custom-url-row" class="form-grid hidden" style="margin-top:10px;">
+                <label class="field">
+                  Название сервиса
+                  <input id="set-provider" type="text" placeholder="my-aggregator" value="openrouter" />
+                </label>
+                <label class="field">
+                  Base URL (OpenAI-совместимый)
+                  <input id="set-base-url" type="url" placeholder="https://example.com/v1" value="https://openrouter.ai/api/v1" />
+                </label>
+              </div>
+
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; margin-top:10px;">
+                <label class="field" style="flex:1 1 260px;">
+                  Модель
+                  <input id="set-model" type="text" list="or-models-datalist" value="nvidia/nemotron-3.5-super-vl:free" placeholder="Выберите из списка или введите ID модели" />
+                </label>
+                <button class="btn" onclick="loadOrModels(document.getElementById('set-free-only').checked)" title="Загрузить актуальный список моделей выбранного сервиса">↻ Список моделей</button>
+              </div>
+
+              <div id="set-free-only-wrap" style="margin-top:10px;">
+                <label class="check-inline small">
+                  <input id="set-free-only" type="checkbox" checked />
+                  <span>Только бесплатные (<code>:free</code>) модели OpenRouter</span>
+                </label>
+              </div>
+
+              <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; align-items:center;">
+                <button class="btn btn-primary" onclick="saveSettings()">Сохранить</button>
+                <button class="btn btn-ok" onclick="testOpenRouter()">Проверить подключение</button>
+                <button class="btn btn-danger btn-sm" style="margin-left:auto;" onclick="clearApiKey()">Удалить ключ</button>
+              </div>
+              <div id="or-test-result" class="hidden" style="margin-top:12px;"></div>
+            </div>
+
+            <div class="card">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+                <h2 style="margin:0;">Синхронизация библиотеки Steam</h2>
+                <span id="set-steam-key-status" class="small"></span>
+              </div>
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end;">
+                <label class="field" style="flex:1 1 260px;">
+                  Steam Web API Key
+                  <input id="set-steam-api-key" type="password" placeholder="Ключ с steamcommunity.com/dev/apikey" />
+                </label>
+                <button class="btn btn-primary" onclick="saveSettings()">Сохранить</button>
+                <button class="btn btn-danger btn-sm" onclick="clearSteamApiKey()">Очистить</button>
+              </div>
+              <div class="small muted" style="margin-top:8px;">
+                Нужен только для кнопки «Синхр. библиотеку» (получить бесплатно: <a href="https://steamcommunity.com/dev/apikey" target="_blank">steamcommunity.com/dev/apikey</a>). Импорт вишлиста работает без ключа.
+              </div>
+            </div>
+
+            <details class="disclosure-card">
+              <summary>
+                <span>Дополнительные параметры</span>
+                <span class="small muted">советник изданий, режимы по умолчанию, fallback</span>
+              </summary>
+              <div class="form-grid">
+                <label class="field">
+                  Режим матчера по умолчанию
+                  <select id="set-default-matcher">
+                    <option value="hybrid_all">Hybrid-All (prefilter + LLM)</option>
+                    <option value="openrouter_full">Полный LLM</option>
+                    <option value="deterministic">Только локальный (без LLM)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  Регион поиска по умолчанию
+                  <select id="set-default-search">
+                    <option value="compare_all">Аккаунт + другие регионы</option>
+                    <option value="account_only">Только выбранный аккаунт</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field" style="margin-top:12px;">
+                <span>Советник по изданиям: рекомендовать Deluxe / Ultimate, если дороже базы не более чем на <strong id="set-delta-val" style="color:var(--accent);">+15%</strong></span>
+                <input id="set-delta" type="range" min="0" max="50" step="1" value="15" oninput="document.getElementById('set-delta-val').textContent='+'+this.value+'%'" />
+              </label>
+              <label class="field" style="margin-top:12px;">
+                Резервные (fallback) модели — по одной на строку
+                <textarea id="set-fallbacks"></textarea>
+              </label>
+              <div style="margin-top:12px;">
+                <button class="btn btn-primary btn-sm" onclick="saveSettings()">Сохранить дополнительные параметры</button>
+              </div>
+            </details>
+          </div>
+        </section>
       </div>
-
-      <div class="card">
-        <h2>История поиска</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Дата</th>
-                <th>Игра</th>
-                <th>Аккаунт</th>
-                <th>Матчер</th>
-                <th class="num">Лучшая (акк.) ₽</th>
-                <th class="num">Другие регионы ₽</th>
-                <th class="num">Лотов</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody id="history-body"></tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 3: ACCOUNTS -->
-    <section id="tab-accounts" class="tab-panel hidden">
-      <div id="accounts-grid" class="grid grid-3" style="margin-bottom:16px;"></div>
-
-      <details id="acc-form-details" class="disclosure-card">
-        <summary>
-          <span>+ Добавить / изменить аккаунт Steam</span>
-          <span class="small muted">раскрыть форму</span>
-        </summary>
-        <input id="acc-id" type="hidden" />
-        <div class="form-grid">
-          <label class="field">Название аккаунта <input id="acc-name" type="text" placeholder="Например: Твинк (Турция)" /></label>
-          <label class="field">Регион Steam
-            <select id="acc-region">
-              <option value="RU">RU (Россия)</option>
-              <option value="KZ">KZ (Казахстан)</option>
-              <option value="UA">UA (Украина)</option>
-              <option value="CIS">CIS (СНГ без РФ)</option>
-              <option value="TR">TR (Турция)</option>
-              <option value="AR">AR (Аргентина)</option>
-              <option value="US">US (США)</option>
-              <option value="EU">EU (Европа)</option>
-              <option value="GLOBAL">GLOBAL (Любой)</option>
-            </select>
-          </label>
-          <label class="field">Валюта кошелька
-            <select id="acc-currency">
-              <option value="RUB">RUB (₽)</option>
-              <option value="KZT">KZT (₸)</option>
-              <option value="UAH">UAH (₴)</option>
-              <option value="TRY">TRY (₺)</option>
-              <option value="USD">USD ($)</option>
-              <option value="EUR">EUR (€)</option>
-            </select>
-          </label>
-          <label class="field">Профиль Steam (опц.) <input id="acc-url" type="url" placeholder="https://steamcommunity.com/id/..." /></label>
-        </div>
-        <div style="display:flex; flex-wrap:wrap; gap:16px; margin-top:10px; align-items:center;">
-          <label class="check-inline"><input id="acc-gifts" type="checkbox" checked /> Разрешить Steam Gift</label>
-          <label class="check-inline"><input id="acc-keys" type="checkbox" checked /> Разрешить ключи активации</label>
-          <label class="check-inline"><input id="acc-default" type="checkbox" /> По умолчанию</label>
-        </div>
-        <label class="field" style="margin-top:8px;">Заметка <input id="acc-notes" type="text" placeholder="Например: основной аккаунт для коопа..." /></label>
-        <div style="display:flex; gap:8px; margin-top:12px;">
-          <button class="btn btn-primary" onclick="saveAccount()">Сохранить аккаунт</button>
-          <button class="btn" onclick="resetAccountForm()">Очистить форму</button>
-        </div>
-      </details>
-    </section>
-
-    <!-- TAB 4: STORES -->
-    <section id="tab-stores" class="tab-panel hidden">
-      <div class="card" style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px;">
-        <div>
-          <h2 style="margin:0;">Площадки и магазины</h2>
-          <div class="small muted">Включайте встроенные коннекторы или добавляйте собственные HTML / JSON витрины.</div>
-        </div>
-        <button class="btn btn-primary" onclick="openStoreModal(null)">+ Добавить площадку</button>
-      </div>
-      <div id="stores-grid" class="grid grid-3"></div>
-    </section>
-
-    <!-- TAB 5: LLM / API SETTINGS -->
-    <section id="tab-settings" class="tab-panel hidden">
-      <div style="max-width: 780px; margin: 0 auto;">
-        <!-- Card 1: Simple AI setup -->
-        <div class="card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px;">
-            <h2 style="margin:0;">ИИ-помощник</h2>
-            <span id="set-key-status" class="small"></span>
-          </div>
-
-          <div class="form-grid">
-            <label class="field">
-              Сервис
-              <select id="set-provider-preset" onchange="onLlmPresetSelect(this.value)">
-                <option value="openrouter">OpenRouter (есть бесплатные модели)</option>
-                <option value="groq">Groq</option>
-                <option value="deepseek">DeepSeek</option>
-                <option value="openai">OpenAI</option>
-                <option value="gemini">Google Gemini</option>
-                <option value="together">Together AI</option>
-                <option value="cerebras">Cerebras</option>
-                <option value="mistral">Mistral</option>
-                <option value="ollama">Ollama (локально, без ключа)</option>
-                <option value="lmstudio">LM Studio (локально, без ключа)</option>
-                <option value="custom">Другой сервис (свой URL)</option>
-              </select>
-            </label>
-            <label class="field">
-              API-ключ
-              <input id="set-api-key" type="password" placeholder="Вставьте ключ (для локальной модели не нужен)" />
-            </label>
-          </div>
-
-          <div id="set-custom-url-row" class="form-grid hidden" style="margin-top:10px;">
-            <label class="field">
-              Название сервиса
-              <input id="set-provider" type="text" placeholder="my-aggregator" value="openrouter" />
-            </label>
-            <label class="field">
-              Base URL (OpenAI-совместимый)
-              <input id="set-base-url" type="url" placeholder="https://example.com/v1" value="https://openrouter.ai/api/v1" />
-            </label>
-          </div>
-
-          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end; margin-top:10px;">
-            <label class="field" style="flex:1 1 260px;">
-              Модель
-              <input id="set-model" type="text" list="or-models-datalist" value="nvidia/nemotron-3.5-super-vl:free" placeholder="Выберите из списка или введите ID модели" />
-            </label>
-            <button class="btn" onclick="loadOrModels(document.getElementById('set-free-only').checked)" title="Загрузить актуальный список моделей выбранного сервиса">↻ Список моделей</button>
-          </div>
-
-          <div id="set-free-only-wrap" style="margin-top:10px;">
-            <label class="check-inline small">
-              <input id="set-free-only" type="checkbox" checked />
-              <span>Только бесплатные (<code>:free</code>) модели OpenRouter</span>
-            </label>
-          </div>
-
-          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; align-items:center;">
-            <button class="btn btn-primary" onclick="saveSettings()">Сохранить</button>
-            <button class="btn btn-ok" onclick="testOpenRouter()">Проверить подключение</button>
-            <button class="btn btn-danger btn-sm" style="margin-left:auto;" onclick="clearApiKey()">Удалить ключ</button>
-          </div>
-          <div id="or-test-result" class="hidden" style="margin-top:12px;"></div>
-        </div>
-
-        <!-- Card 2: Steam integration -->
-        <div class="card">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
-            <h2 style="margin:0;">Синхронизация библиотеки Steam</h2>
-            <span id="set-steam-key-status" class="small"></span>
-          </div>
-          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:flex-end;">
-            <label class="field" style="flex:1 1 260px;">
-              Steam Web API Key
-              <input id="set-steam-api-key" type="password" placeholder="Ключ с steamcommunity.com/dev/apikey" />
-            </label>
-            <button class="btn btn-primary" onclick="saveSettings()">Сохранить</button>
-            <button class="btn btn-danger btn-sm" onclick="clearSteamApiKey()">Очистить</button>
-          </div>
-          <div class="small muted" style="margin-top:8px;">
-            Нужен только для кнопки «Синхр. библиотеку» (получить бесплатно: <a href="https://steamcommunity.com/dev/apikey" target="_blank">steamcommunity.com/dev/apikey</a>). Импорт вишлиста работает без ключа.
-          </div>
-        </div>
-
-        <!-- Card 3: Advanced (collapsed by default) -->
-        <details class="disclosure-card">
-          <summary>
-            <span>Дополнительные параметры</span>
-            <span class="small muted">советник изданий, режимы по умолчанию, fallback</span>
-          </summary>
-          <div class="form-grid">
-            <label class="field">
-              Режим матчера по умолчанию
-              <select id="set-default-matcher">
-                <option value="hybrid_all">Hybrid-All (prefilter + LLM)</option>
-                <option value="openrouter_full">Полный LLM</option>
-                <option value="deterministic">Только локальный (без LLM)</option>
-              </select>
-            </label>
-            <label class="field">
-              Регион поиска по умолчанию
-              <select id="set-default-search">
-                <option value="compare_all">Аккаунт + другие регионы</option>
-                <option value="account_only">Только выбранный аккаунт</option>
-              </select>
-            </label>
-          </div>
-          <label class="field" style="margin-top:12px;">
-            Советник по изданиям: рекомендовать Deluxe / Ultimate, если дороже базы не более чем на <strong id="set-delta-val" style="color:var(--accent);">+15%</strong>
-            <input id="set-delta" type="range" min="0" max="50" step="1" value="15" oninput="document.getElementById('set-delta-val').textContent='+'+this.value+'%'" />
-          </label>
-          <label class="field" style="margin-top:12px;">
-            Резервные (fallback) модели — по одной на строку
-            <textarea id="set-fallbacks"></textarea>
-          </label>
-          <div style="margin-top:12px;">
-            <button class="btn btn-primary btn-sm" onclick="saveSettings()">Сохранить дополнительные параметры</button>
-          </div>
-        </details>
-      </div>
-    </section>
+    </main>
   </div>
 
   <!-- Store Add/Edit Modal -->
@@ -996,9 +1450,36 @@
     }
 
     function switchTab(tab) {
-      document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-      document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
+      const apply = () => {
+        document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+        document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== `tab-${tab}`));
+      };
+      if (document.startViewTransition && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        document.startViewTransition(apply);
+      } else {
+        apply();
+      }
     }
+
+    // Keyboard shortcuts: / focuses search, 1-5 switch tabs, Esc closes modal
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        const modal = document.getElementById('store-modal');
+        if (modal && !modal.classList.contains('hidden')) closeStoreModal();
+        return;
+      }
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === '/') {
+        e.preventDefault();
+        switchTab('search');
+        const inp = document.getElementById('search-query');
+        if (inp) { inp.focus(); inp.select(); }
+      } else if (['1', '2', '3', '4', '5'].includes(e.key)) {
+        const tabs = ['search', 'wishlist', 'accounts', 'stores', 'settings'];
+        switchTab(tabs[Number(e.key) - 1]);
+      }
+    });
 
     function onSearchModeChange() {
       const mode = document.getElementById('search-mode').value;
