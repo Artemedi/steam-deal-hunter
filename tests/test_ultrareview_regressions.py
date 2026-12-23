@@ -110,10 +110,33 @@ async def test_ssrf_cgnat_6to4_javascript_href_and_jina_privacy():
         "http://127.1:8765/",
         "http://2130706433:8765/",
         "http://localhost.:8765/",
+        "http://198.19.1.67/search",
         "https://user:pass@shop.example/search",
     ]:
         with pytest.raises(UnsafeStoreUrlError):
             validate_public_http_url(blocked_url, resolve_dns=False)
+
+    # Public domain resolving to VPN/TUN Fake-IP (198.18.0.0/15) must be allowed,
+    # while RFC1918/loopback DNS results remain strictly blocked.
+    import socket
+    from deal_hunter.collectors import page_reader as pr
+
+    orig_getaddrinfo = socket.getaddrinfo
+    try:
+        pr.socket.getaddrinfo = lambda host, port, proto=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("198.19.1.67", port))
+        ]
+        assert validate_public_http_url("https://shop.example/search?q=Terraria", resolve_dns=True).startswith("https://")
+        with pytest.raises(UnsafeStoreUrlError):
+            validate_public_http_url("http://intranet/search", resolve_dns=True)
+
+        pr.socket.getaddrinfo = lambda host, port, proto=0: [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("192.168.1.10", port))
+        ]
+        with pytest.raises(UnsafeStoreUrlError):
+            validate_public_http_url("https://shop.example/search?q=Terraria", resolve_dns=True)
+    finally:
+        pr.socket.getaddrinfo = orig_getaddrinfo
 
     # javascript: and data: links skipped by parse_custom_html and sanitized by Offer validator
     offers = parse_custom_html(

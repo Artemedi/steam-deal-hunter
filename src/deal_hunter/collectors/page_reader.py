@@ -23,19 +23,31 @@ NOISE_TAGS = ("script", "style", "svg", "noscript", "iframe", "canvas", "templat
 SEARCH_PARAM_KEYS = ("q", "query", "search", "term", "name", "s", "keyword", "keywords", "productname")
 
 
+# RFC 2544 benchmarking block is used by local TUN/VPN clients (Clash, sing-box,
+# Mihomo, Nekoray, v2rayN, Hiddify, Amnezia) as synthetic Fake-IPs for public DNS names.
+VPN_FAKE_IP_NETWORK = ipaddress.ip_network("198.18.0.0/15")
+
+
 class UnsafeStoreUrlError(ValueError):
     """Raised when a custom store URL targets non-HTTP schemes or private/loopback networks."""
 
 
-def _check_ip_obj(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+def _check_ip_obj(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_vpn_fake_ip: bool = False,
+) -> None:
     if isinstance(ip_obj, ipaddress.IPv6Address):
         if ip_obj.ipv4_mapped is not None:
-            _check_ip_obj(ip_obj.ipv4_mapped)
+            _check_ip_obj(ip_obj.ipv4_mapped, allow_vpn_fake_ip=allow_vpn_fake_ip)
         if ip_obj.sixtofour is not None:
-            _check_ip_obj(ip_obj.sixtofour)
+            _check_ip_obj(ip_obj.sixtofour, allow_vpn_fake_ip=False)
         if ip_obj.teredo is not None:
-            _check_ip_obj(ip_obj.teredo[0])
-            _check_ip_obj(ip_obj.teredo[1])
+            _check_ip_obj(ip_obj.teredo[0], allow_vpn_fake_ip=False)
+            _check_ip_obj(ip_obj.teredo[1], allow_vpn_fake_ip=False)
+
+    if allow_vpn_fake_ip and isinstance(ip_obj, ipaddress.IPv4Address) and ip_obj in VPN_FAKE_IP_NETWORK:
+        return
 
     if (
         not ip_obj.is_global
@@ -73,13 +85,14 @@ def _validate_url_syntax_and_literal_ip(url: str) -> tuple[str, str, int]:
         ip_obj = ipaddress.ip_address(host)
     except ValueError:
         return raw, host, port
-    _check_ip_obj(ip_obj)
+    _check_ip_obj(ip_obj, allow_vpn_fake_ip=False)
     return raw, "", port
 
 
 def validate_public_http_url(url: str, resolve_dns: bool = True) -> str:
     raw, host_to_resolve, port = _validate_url_syntax_and_literal_ip(url)
     if resolve_dns and host_to_resolve:
+        allow_fake = "." in host_to_resolve
         try:
             infos = socket.getaddrinfo(host_to_resolve, port, proto=socket.IPPROTO_TCP)
         except socket.gaierror as exc:
@@ -87,13 +100,14 @@ def validate_public_http_url(url: str, resolve_dns: bool = True) -> str:
         for info in infos:
             sockaddr = info[4]
             if sockaddr and sockaddr[0]:
-                _check_ip_obj(ipaddress.ip_address(str(sockaddr[0]).split("%")[0]))
+                _check_ip_obj(ipaddress.ip_address(str(sockaddr[0]).split("%")[0]), allow_vpn_fake_ip=allow_fake)
     return raw
 
 
 async def async_validate_public_http_url(url: str, resolve_dns: bool = True) -> str:
     raw, host_to_resolve, port = _validate_url_syntax_and_literal_ip(url)
     if resolve_dns and host_to_resolve:
+        allow_fake = "." in host_to_resolve
         loop = asyncio.get_running_loop()
         try:
             infos = await loop.getaddrinfo(host_to_resolve, port, proto=socket.IPPROTO_TCP)
@@ -102,7 +116,7 @@ async def async_validate_public_http_url(url: str, resolve_dns: bool = True) -> 
         for info in infos:
             sockaddr = info[4]
             if sockaddr and sockaddr[0]:
-                _check_ip_obj(ipaddress.ip_address(str(sockaddr[0]).split("%")[0]))
+                _check_ip_obj(ipaddress.ip_address(str(sockaddr[0]).split("%")[0]), allow_vpn_fake_ip=allow_fake)
     return raw
 
 
