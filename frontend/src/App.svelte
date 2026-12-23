@@ -1511,7 +1511,7 @@
         </header>
 
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
-          <section class="xl:col-span-8 ed-card p-4 sm:p-5 flex flex-col gap-4">
+          <section class="xl:col-span-9 min-w-0 ed-card p-4 sm:p-5 flex flex-col gap-4">
             <div class="p-3 rounded-lg flex flex-wrap items-center gap-2" style="background: var(--surface-2)">
               <input
                 class="ed-input flex-1 min-w-[180px]"
@@ -1588,8 +1588,15 @@
                 Список отслеживания пуст. Добавьте игру выше, из результатов поиска или импортируйте вишлист Steam.
               </div>
             {:else}
-              <div class="overflow-x-auto -mx-1 px-1">
-                <table class="w-full border-collapse text-xs">
+              <div class="overflow-x-auto">
+                <table class="w-full min-w-[600px] table-fixed border-collapse text-xs">
+                  <colgroup>
+                    <col />
+                    <col class="w-[104px]" />
+                    <col class="w-[132px]" />
+                    <col class="w-[116px]" />
+                    <col class="w-[92px]" />
+                  </colgroup>
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border); color: var(--muted)">
                       <th class="py-2 pr-3 text-left font-semibold uppercase tracking-wider text-[10.5px]">
@@ -1597,22 +1604,22 @@
                           Игра{wlSort === 'name_asc' ? ' ↑' : ''}
                         </button>
                       </th>
-                      <th class="py-2 px-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                      <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('steam')}>
                           Steam ₽{wlSort === 'steam_asc' ? ' ↑' : ''}
                         </button>
                       </th>
-                      <th class="py-2 px-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                      <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('best')}>
                           Лучшая ₽{wlSort === 'best_asc' ? ' ↑' : ''}
                         </button>
                       </th>
-                      <th class="py-2 px-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                      <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('savings')}>
                           vs Steam{wlSort === 'savings_pct_desc' ? ' %↓' : wlSort === 'savings_desc' ? ' ₽↓' : ''}
                         </button>
                       </th>
-                      <th class="py-2 pl-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                      <th class="py-2 pl-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         Действия
                       </th>
                     </tr>
@@ -1623,64 +1630,50 @@
                         class="transition-colors"
                         style="border-bottom: 1px solid var(--border); {item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub ? 'background: var(--ok-soft);' : ''}"
                       >
-                        <td class="py-2.5 pr-3 align-middle min-w-[200px]">
-                          <div class="flex flex-wrap items-center gap-1.5">
+                        <td class="py-2.5 pr-3 align-middle">
+                          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
                             <button
                               type="button"
-                              class="font-bold text-[13px] text-left hover:underline cursor-pointer"
+                              class="font-bold text-[13px] text-left hover:underline cursor-pointer truncate max-w-full"
                               style="color: var(--fg)"
+                              title={item.query}
                               onclick={() => runSearch(item.query)}
                             >
                               {item.query}
                             </button>
                             {#if item.source === 'steam_wishlist'}
-                              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono" style="background: var(--surface-3); color: var(--accent-text)">
+                              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0" style="background: var(--surface-3); color: var(--accent-text)">
                                 Steam
                               </span>
                             {/if}
                             {#if item.owned_on_accounts?.length}
-                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--accent-soft); color: var(--accent-text)">
-                                ✓ В библиотеке
+                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0" style="background: var(--accent-soft); color: var(--accent-text)">
+                                ✓ Есть
                               </span>
                             {/if}
                             {#if item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub}
-                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--ok-soft); color: var(--ok)">
+                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0" style="background: var(--ok-soft); color: var(--ok)">
                                 ЦЕЛЬ
                               </span>
                             {/if}
                           </div>
                           {#if wishlistMetaParts(item)}
-                            <div class="text-[11px] font-mono tabular mt-0.5" style="color: var(--muted)">
+                            <div class="text-[11px] font-mono tabular mt-0.5 truncate" style="color: var(--muted)">
                               {wishlistMetaParts(item)}
                             </div>
                           {/if}
                         </td>
 
-                        <td class="py-2.5 px-3 align-middle text-right font-mono tabular whitespace-nowrap">
+                        <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
                           {#if item.last_steam_price_rub}
-                            <div class="inline-flex items-center justify-end gap-1.5">
-                              <span class="text-[13px] font-semibold" style="color: var(--fg)">
-                                {fmtRub(item.last_steam_price_rub)}
-                              </span>
-                              {#if item.last_steam_discount_pct}
+                            <div class="text-[13px] font-semibold leading-tight" style="color: var(--fg)">
+                              {fmtRub(item.last_steam_price_rub)}
+                            </div>
+                            {#if item.last_steam_discount_pct}
+                              <div class="mt-0.5">
                                 <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--ok-soft); color: var(--ok)">
                                   −{Math.abs(item.last_steam_discount_pct)}%
                                 </span>
-                              {/if}
-                            </div>
-                          {:else}
-                            <span style="color: var(--muted)">—</span>
-                          {/if}
-                        </td>
-
-                        <td class="py-2.5 px-3 align-middle text-right font-mono tabular whitespace-nowrap">
-                          {#if item.last_best_price_rub != null}
-                            <div class="text-[13px] font-extrabold" style="color: var(--ok)">
-                              {fmtRub(item.last_best_price_rub)}
-                            </div>
-                            {#if item.last_best_store}
-                              <div class="text-[10.5px] font-sans" style="color: var(--muted)">
-                                {item.last_best_store}{item.last_best_region ? ` · ${REGION_LABELS[item.last_best_region] || item.last_best_region}` : ''}
                               </div>
                             {/if}
                           {:else}
@@ -1688,18 +1681,39 @@
                           {/if}
                         </td>
 
-                        <td class="py-2.5 px-3 align-middle text-right font-mono tabular whitespace-nowrap">
+                        <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
+                          {#if item.last_best_price_rub != null}
+                            <div class="text-[13px] font-extrabold leading-tight" style="color: var(--ok)">
+                              {fmtRub(item.last_best_price_rub)}
+                            </div>
+                            {#if item.last_best_store}
+                              <div
+                                class="text-[10.5px] font-sans truncate mt-0.5"
+                                style="color: var(--muted)"
+                                title="{item.last_best_store}{item.last_best_region ? ` · ${REGION_LABELS[item.last_best_region] || item.last_best_region}` : ''}"
+                              >
+                                {item.last_best_store}
+                              </div>
+                            {/if}
+                          {:else}
+                            <span style="color: var(--muted)">—</span>
+                          {/if}
+                        </td>
+
+                        <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
                           {#if wishlistSavings(item)}
                             {#if wishlistSavings(item).diffRub < -1}
-                              <span class="px-2 py-0.5 rounded text-[11px] font-bold inline-block" style="background: var(--ok-soft); color: var(--ok)">
-                                −{Math.abs(wishlistSavings(item).diffRub).toLocaleString('ru-RU')} ₽ ({wishlistSavings(item).diffPct}%)
-                              </span>
+                              <div class="px-1.5 py-0.5 rounded text-[11px] font-bold inline-block leading-tight" style="background: var(--ok-soft); color: var(--ok)">
+                                −{Math.abs(wishlistSavings(item).diffRub).toLocaleString('ru-RU')} ₽
+                                <span class="opacity-80">({wishlistSavings(item).diffPct}%)</span>
+                              </div>
                             {:else if wishlistSavings(item).diffRub > 1}
-                              <span class="px-2 py-0.5 rounded text-[11px] font-bold inline-block" style="background: var(--rose-soft, rgba(244,63,94,0.14)); color: var(--rose)">
-                                +{wishlistSavings(item).diffRub.toLocaleString('ru-RU')} ₽ (+{wishlistSavings(item).diffPct}%)
-                              </span>
+                              <div class="px-1.5 py-0.5 rounded text-[11px] font-bold inline-block leading-tight" style="background: var(--rose-soft, rgba(244,63,94,0.14)); color: var(--rose)">
+                                +{wishlistSavings(item).diffRub.toLocaleString('ru-RU')} ₽
+                                <span class="opacity-80">(+{wishlistSavings(item).diffPct}%)</span>
+                              </div>
                             {:else}
-                              <span class="px-2 py-0.5 rounded text-[11px] inline-block" style="background: var(--surface-3); color: var(--muted)">
+                              <span class="px-1.5 py-0.5 rounded text-[11px] inline-block" style="background: var(--surface-3); color: var(--muted)">
                                 ≈ Steam
                               </span>
                             {/if}
@@ -1716,17 +1730,17 @@
                           {/if}
                         </td>
 
-                        <td class="py-2.5 pl-3 align-middle text-right whitespace-nowrap">
-                          <div class="inline-flex items-center gap-1.5">
+                        <td class="py-2.5 pl-2 align-middle text-right whitespace-nowrap">
+                          <div class="inline-flex items-center gap-1">
                             {#if safeExternalUrl(item.last_best_url)}
-                              <a href={safeExternalUrl(item.last_best_url)} target="_blank" rel="noopener noreferrer" class="ed-btn !py-1 !px-2 text-xs">
+                              <a href={safeExternalUrl(item.last_best_url)} target="_blank" rel="noopener noreferrer" class="ed-btn !py-1 !px-1.5 text-xs">
                                 ↗
                               </a>
                             {/if}
-                            <button type="button" class="ed-btn !py-1 !px-2 text-xs" disabled={wlBatchRunning} onclick={() => checkSingleWishlist(item)}>
+                            <button type="button" class="ed-btn !py-1 !px-1.5 text-xs" disabled={wlBatchRunning} onclick={() => checkSingleWishlist(item)}>
                               ↻
                             </button>
-                            <button type="button" class="ed-btn ed-btn-rose !py-1 !px-2 text-xs" disabled={wlBatchRunning} onclick={() => removeWishlistItem(item.id)}>
+                            <button type="button" class="ed-btn ed-btn-rose !py-1 !px-1.5 text-xs" disabled={wlBatchRunning} onclick={() => removeWishlistItem(item.id)}>
                               ✕
                             </button>
                           </div>
@@ -1740,7 +1754,7 @@
           </section>
 
           <!-- Search History Log -->
-          <section class="xl:col-span-4 ed-card p-4 sm:p-5 flex flex-col gap-3">
+          <section class="xl:col-span-3 min-w-0 ed-card p-4 sm:p-5 flex flex-col gap-3">
             <div>
               <div class="ed-kicker">ЖУРНАЛ ЗАПРОСОВ</div>
               <h2 class="text-base font-bold mt-0.5">Последние проверки</h2>
