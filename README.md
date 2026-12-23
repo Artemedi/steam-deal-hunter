@@ -34,8 +34,15 @@
 - **Советник по изданиям**: автоматически подсвечивает расширенные издания (`Deluxe`, `Ultimate`, `GOTY`, `Complete`, `Royal`, `Gold`, `Super Citizen`), если они стоят не дороже `+15%` от лучшей базовой цены (порог настраивается).
 - **Вишлист и история поиска**: сохранение в SQLite (`data/deal_hunter.db`), целевые цены и быстрая повторная проверка.
 
-## Тесты
+## Сборка фронтенда и тесты
+
+Фронтенд построен на **Svelte 5 (Runes) + Tailwind CSS v4 + Vite 6** (`frontend/`) и компилируется в статический бандл внутри `src/deal_hunter/static/` (Node.js нужен только при пересборке UI, в рантайме всё раздаёт FastAPI):
 
 ```powershell
+cd frontend
+npm ci
+npm run build
+cd ..
 uv run pytest -v
+uv run python run.py --self-test --no-open
 ```

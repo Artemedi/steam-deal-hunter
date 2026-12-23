@@ -23,6 +23,16 @@ ROMAN_MAP = {
     "viii": "8",
     "ix": "9",
     "x": "10",
+    "xi": "11",
+    "xii": "12",
+    "xiii": "13",
+    "xiv": "14",
+    "xv": "15",
+    "xvi": "16",
+    "xvii": "17",
+    "xviii": "18",
+    "xix": "19",
+    "xx": "20",
 }
 
 REGION_TO_CC = {
@@ -230,16 +240,35 @@ async def fetch_owned_games(
 
 def _detect_currency_from_formatted(formatted: str, cc: str) -> str:
     txt = formatted or ""
-    if "₽" in txt or "pуб" in txt.lower() or "руб" in txt.lower():
+    low = txt.lower()
+    if "₽" in txt or "pуб" in low or "руб" in low:
         return "RUB"
-    if "₸" in txt or "kzt" in txt.lower():
+    if "₸" in txt or "kzt" in low:
         return "KZT"
-    if "₴" in txt or "uah" in txt.lower():
+    if "₴" in txt or "uah" in low:
         return "UAH"
     if "€" in txt:
         return "EUR"
-    if "₺" in txt or "tl" in txt.lower():
+    if "£" in txt:
+        return "GBP"
+    if "zł" in low or "pln" in low:
+        return "PLN"
+    if "₺" in txt or "tl" in low:
         return "TRY"
+    if "ars$" in low or "ars $" in low:
+        return "ARS"
+    if "r$" in low:
+        return "BRL"
+    if "hk$" in low:
+        return "HKD"
+    if "nt$" in low:
+        return "TWD"
+    if "cdn$" in low or "ca$" in low:
+        return "CAD"
+    if "a$" in low or "au$" in low:
+        return "AUD"
+    if "mex$" in low or "mx$" in low:
+        return "MXN"
     if "$" in txt:
         return "USD"
     return CC_DEFAULT_CURRENCY.get(cc.upper(), "USD")

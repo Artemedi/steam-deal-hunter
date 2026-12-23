@@ -13,7 +13,39 @@ from deal_hunter.models import (
     SteamAccount,
 )
 
-ROMAN_MAP = {"ii": "2", "iii": "3", "iv": "4", "v": "5", "vi": "6", "vii": "7", "viii": "8"}
+ROMAN_MAP: dict[str, str] = {
+    "ii": "2",
+    "iii": "3",
+    "iv": "4",
+    "v": "5",
+    "vi": "6",
+    "vii": "7",
+    "viii": "8",
+    "ix": "9",
+    "x": "10",
+    "xi": "11",
+    "xii": "12",
+    "xiii": "13",
+    "xiv": "14",
+    "xv": "15",
+    "xvi": "16",
+    "xvii": "17",
+    "xviii": "18",
+    "xix": "19",
+    "xx": "20",
+}
+
+ACCOUNT_REGION_TO_CC: dict[str, str] = {
+    "RU": "RU",
+    "KZ": "KZ",
+    "UA": "UA",
+    "CIS": "KZ",
+    "TR": "TR",
+    "AR": "AR",
+    "US": "US",
+    "EU": "DE",
+    "GLOBAL": "US",
+}
 
 BONUS_FOOTER_RE = re.compile(
     r"(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*(?:случайн\w*|random|рандом\w*).*$",
@@ -53,13 +85,28 @@ ACCOUNT_BODY_RE = re.compile(
     re.I,
 )
 
+KNOWN_EXPANSION_SUBTITLES_RE = re.compile(
+    r"(?:\bkeepers\s+of\s+(?:the\s+)?stone\b|\bphantom\s+liberty\b|\bshadow\s+of\s+(?:the\s+)?erdtree\b|"
+    r"\bseparate\s+ways\b|\bblood\s+and\s+wine\b|\bhearts\s+of\s+stone\b|"
+    r"\bspace\s+age\b|\btreasures\s+of\s+(?:the\s+)?past\b|\biceborne\b|\bsunbreak\b|"
+    r"\bbiotech\b|\bideology\b|\broyalty\b|\banomaly\b|\bdawntrail\b|\bvessel\s+of\s+hatred\b|"
+    r"\bburning\s+shores\b|\bfrozen\s+wilds\b|\bashes\s+of\s+ariandel\b|\bringed\s+city\b|\bold\s+hunters\b)",
+    re.I,
+)
+
 DLC_ONLY_RE = re.compile(
     r"(?:\bdlc\b|\bдополнени[ея]\b|\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|"
     r"\bартбук\b|\bseason\s+pass\b|\bexpansion\s+pass\b|\bupgrade\s+pack\b|"
-    r"\bdeluxe\s+upgrade\b|\bweapon\s+exclusive\s+upgrade\s+ticket\b|"
-    r"\bphantom\s+liberty\b|\bshadow\s+of\s+the\s+erdtree\b|"
-    r"\bseparate\s+ways\b|\bblood\s+and\s+wine\b|\bhearts\s+of\s+stone\b|"
-    r"\bspace\s+age\b|\btreasures\s+of\s+the\s+past\b|\bpremium\s+bundle\b)",
+    r"\bdeluxe\s+upgrade\b|\bweapon\s+exclusive\s+upgrade\s+ticket\b|\bpremium\s+bundle\b|"
+    + KNOWN_EXPANSION_SUBTITLES_RE.pattern
+    + r")",
+    re.I,
+)
+
+STRICT_NON_GAME_ADDON_RE = re.compile(
+    r"(?:\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|\bартбук\b|"
+    r"\bupgrade\s+pack\b|\bdeluxe\s+upgrade\b|\bdigital\s+deluxe\s+edition\s+dlc\b|"
+    r"\bweapon\s+exclusive\s+upgrade\b)",
     re.I,
 )
 
@@ -71,11 +118,13 @@ EXPANDED_EDITION_RE = re.compile(
 )
 
 STRIP_NOISE_RE = re.compile(
-    r"\b(?:steam|gift|key|cd[\s-]?key|pc|пк|гифт|ключ|россия|рф|ру|снг|ru|cis|global|ww|row|"
+    r"\b(?:steam|gift|key|cd[\s-]?key|pc|пк|гифт|ключ\w*|подарок|подарком|росси\w*|рф|ру|снг|ru|cis|global|ww|row|"
+    r"казахстан\w*|kz|украин\w*|ua|турци\w*|tr|аргентин\w*|ar|сша|us|usa|европ\w*|eu|"
+    r"только|only|для|for|кроме|без|excl(?:uding)?|активаци\w*|регион\w*|лицензи\w*|"
     r"region\s*free|автодоставка|авто|auto|мгновенно|моментально|быстро|бонус|bonus|"
     r"выбор\s+издания|select\s+edition|edition|издание|deluxe|ultimate|gold|royal|complete|"
     r"goty|game\s+of\s+the\s+year|definitive|super\s+citizen|standard|стандартное|remake|"
-    r"remastered|все\s+страны|любой\s+регион|без\s+комиссии|официально|предзаказ)\b",
+    r"remastered|4[\s-]?pack|все\s+страны|любой\s+регион|без\s+комиссии|официально|предзаказ)\b",
     re.I,
 )
 
@@ -83,13 +132,31 @@ REGION_COMPATIBILITY: dict[str, set[RegionTag]] = {
     "RU": {"GLOBAL", "RU_CIS", "RU_ONLY"},
     "KZ": {"GLOBAL", "RU_CIS", "CIS_NO_RU", "KZ_ONLY"},
     "UA": {"GLOBAL", "RU_CIS", "CIS_NO_RU", "UA_ONLY"},
-    "CIS": {"GLOBAL", "RU_CIS", "CIS_NO_RU"},
+    "CIS": {"GLOBAL", "RU_CIS", "CIS_NO_RU", "KZ_ONLY"},
     "TR": {"GLOBAL", "TR_ONLY"},
-    "AR": {"GLOBAL", "OTHER"},
-    "US": {"GLOBAL", "OTHER"},
-    "EU": {"GLOBAL", "OTHER"},
+    "AR": {"GLOBAL"},
+    "US": {"GLOBAL"},
+    "EU": {"GLOBAL"},
     "GLOBAL": {"GLOBAL", "RU_CIS", "RU_ONLY", "CIS_NO_RU", "KZ_ONLY", "UA_ONLY", "TR_ONLY", "OTHER"},
 }
+
+
+def query_targets_dlc(query: str) -> bool:
+    """Return True only when the user's search query itself explicitly asks for a DLC, OST, or known expansion."""
+    return bool(DLC_ONLY_RE.search(query or ""))
+
+
+def expand_custom_regions(regions: list[str]) -> set[str]:
+    """Accept both RegionTag ('KZ_ONLY', 'CIS_NO_RU') and AccountRegion ('KZ', 'CIS') tokens."""
+    out: set[str] = set()
+    for r in regions:
+        tok = (r or "").strip().upper()
+        if not tok:
+            continue
+        out.add(tok)
+        if tok in REGION_COMPATIBILITY:
+            out |= set(REGION_COMPATIBILITY[tok])
+    return out
 
 
 def is_region_compatible(account_region: str, offer_region: RegionTag) -> bool:
@@ -97,11 +164,28 @@ def is_region_compatible(account_region: str, offer_region: RegionTag) -> bool:
     return offer_region in allowed
 
 
-def is_offer_compatible_with_account(account: SteamAccount, verdict: OfferVerdict) -> bool:
+def is_offer_compatible_with_account(
+    account: SteamAccount,
+    verdict: OfferVerdict,
+    allow_dlc: bool = False,
+    offer: Offer | None = None,
+) -> bool:
     if not verdict.is_valid_steam_game:
         return False
-    if verdict.edition_tier not in ("standard", "expanded"):
+    allowed_tiers = ("standard", "expanded", "dlc") if allow_dlc else ("standard", "expanded")
+    if verdict.edition_tier not in allowed_tiers:
         return False
+
+    # Official Steam storefront purchase is a direct store buy in that country, not a third-party gift
+    if offer is not None and offer.source == "steam_official":
+        st_reg = str((offer.raw_meta or {}).get("steam_official_region") or "").upper()
+        acc_cc = ACCOUNT_REGION_TO_CC.get(account.region.upper(), account.region.upper())
+        if account.region.upper() == "GLOBAL":
+            return True
+        if st_reg:
+            return st_reg == acc_cc
+        return is_region_compatible(account.region, verdict.region_tag)
+
     if verdict.delivery_type == "gift" and not account.allow_gifts:
         return False
     if verdict.delivery_type == "key" and not account.allow_keys:
@@ -111,46 +195,79 @@ def is_offer_compatible_with_account(account: SteamAccount, verdict: OfferVerdic
     return is_region_compatible(account.region, verdict.region_tag)
 
 
-def find_matching_accounts(accounts: list[SteamAccount], verdict: OfferVerdict) -> list[str]:
-    return [a.name for a in accounts if is_offer_compatible_with_account(a, verdict)]
+def find_matching_accounts(
+    accounts: list[SteamAccount],
+    verdict: OfferVerdict,
+    allow_dlc: bool = False,
+    offer: Offer | None = None,
+) -> list[str]:
+    return [a.name for a in accounts if is_offer_compatible_with_account(a, verdict, allow_dlc=allow_dlc, offer=offer)]
+
+
+def canonicalize_search_query(query: str) -> str:
+    """Normalize punctuation/hyphens/quotes while preserving intra-word apostrophes and '++'."""
+    s = (query or "").strip()
+    # Normalize curly apostrophes inside words ("Baldur’s" -> "Baldur's", "Don’t" -> "Don't")
+    s = re.sub(r"(?<=\w)[’‘`](?=\w)", "'", s)
+    # Strip outer quotes, guillemets, trademarks, and standalone apostrophes not inside words
+    s = re.sub(r"[®™©«»“”„\"]", " ", s)
+    s = re.sub(r"(?<!\w)'|'(?!\w)", " ", s)
+    # Replace separator punctuation (dashes, colons, pipes, slashes, single '+'), preserving '++' (e.g. N++)
+    s = re.sub(r"[:\-—–―/|•·\\_]+", " ", s)
+    s = re.sub(r"(?<!\+)\+(?!\+)", " ", s)
+    return " ".join(s.split())
 
 
 def _normalize(text: str) -> str:
     s = (text or "").lower()
-    s = re.sub(r"[®™©]", "", s)
-    s = re.sub(r"[:\-—–/·•|+_.,!?()\[\]{}\"']", " ", s)
+    s = re.sub(r"(?<=\w)[’‘`'](?=\w)", "", s)
+    s = re.sub(r"[®™©«»“”„\"'`]", " ", s)
+    s = re.sub(r"[:\-—–―/·•|+_.,!?()\[\]{}\\]", " ", s)
     s = re.sub(r"\bthe\b", " ", s)
     return " ".join(ROMAN_MAP.get(t, t) for t in s.split())
 
 
 def _core(text: str) -> str:
-    return " ".join(STRIP_NOISE_RE.sub(" ", _normalize(text)).split())
+    s = STRIP_NOISE_RE.sub(" ", _normalize(text))
+    s = re.sub(r"\b4\s*pack\b", " ", s)
+    return " ".join(s.split())
 
 
 def has_sequel_mismatch(query: str, title: str) -> bool:
+    # Strip "+ 2 DLC" / "(2 шт)" bundle counts before punctuation removal so "Doom + 2 DLC" != "Doom 2"
+    raw_title_clean = re.sub(r"(?:\+|плюс|plus)\s*\d+\s*dlc\b", " ", title or "", flags=re.I)
+    raw_title_clean = re.sub(r"\(\s*\d+\s*(?:dlc|шт|ключ\w*|игр\w*)\s*\)", " ", raw_title_clean, flags=re.I)
+
     qn = _normalize(query)
-    tn = _normalize(title)
+    tn = _normalize(raw_title_clean)
 
     for sp in ("silksong", "nightreign"):
         if sp in tn and sp not in qn:
             return True
 
     q_nums = {t for t in qn.split() if t.isdigit()}
-    t_clean = re.sub(r"\b(?:24\s*7|100|202\d|1000|500|0)\b", " ", tn)
-    t_clean = re.sub(r"\b4\s*pack\b", "pack", t_clean)
-    t_nums = set(re.findall(r"\b([1-9])\b", t_clean))
 
-    if not q_nums and t_nums:
-        q_last = qn.split()[-1] if qn.split() else ""
-        for num in t_nums:
-            if re.search(rf"\b{re.escape(qn)}\s+{num}\b", t_clean):
-                return True
-            if num in {"2", "3", "4", "5"} and q_last and re.search(rf"\b{re.escape(q_last)}\s+{num}\b", t_clean):
-                return True
+    # 1. Every number explicitly present in the query (including 0, 100, 2024, etc.) MUST appear in tn
     if q_nums:
         for num in q_nums:
-            if not re.search(rf"\b{re.escape(num)}\b", t_clean):
+            if not re.search(rf"\b{re.escape(num)}\b", tn):
                 return True
+
+    # 2. Strip seller marketing noise numbers before checking for unrequested sequel numbers
+    t_clean = re.sub(r"\b(?:24\s*7|100|202\d|1000|500|0)\b", " ", tn)
+    t_clean = re.sub(r"\b4\s*pack\b", "pack", t_clean)
+
+    # Check if offer appends an unrequested sequel number right after the full query ("Left 4 Dead 2" for "Left 4 Dead")
+    if qn and re.search(rf"\b{re.escape(qn)}\s+([2-9]|1\d)\b", t_clean):
+        return True
+
+    if not q_nums:
+        t_nums = set(re.findall(r"\b([1-9]|1\d)\b", t_clean))
+        q_last = qn.split()[-1] if qn.split() else ""
+        for num in t_nums:
+            if num in {"2", "3", "4", "5", "6", "7"} and q_last and re.search(rf"\b{re.escape(q_last)}\s+{num}\b", t_clean):
+                return True
+
     return False
 
 
@@ -159,6 +276,17 @@ def hard_prefilter_offer(query: str, offer: Offer) -> OfferVerdict | None:
     title = offer.title or ""
     if offer.source == "steam_official":
         return None  # Handled directly as authoritative official Steam listing
+
+    if not offer.url:
+        return OfferVerdict(
+            offer_id=offer.offer_id,
+            is_valid_steam_game=False,
+            edition_tier="other",
+            delivery_type="other",
+            region_tag="OTHER",
+            filter_stage="prefilter",
+            reason="prefilter:invalid_url",
+        )
 
     if has_sequel_mismatch(query, title):
         return OfferVerdict(
@@ -222,16 +350,14 @@ def hard_prefilter_offer(query: str, offer: Offer) -> OfferVerdict | None:
 
 def _detect_region_tag_deterministic(title: str, clean_desc: str, slug: str) -> RegionTag:
     blob = f"{title}\n{clean_desc}\n{slug}".lower()
-    # Special case: "не отправляем в СНГ ... кроме России" -> RU_ONLY
     if re.search(r"не\s+отправля\w*\s+в\s+стран\w*\s+снг.*кроме\s+росси", blob, re.S):
         return "RU_ONLY"
-    if re.search(r"(?:только|only)\s+(?:для\s+)?(?:казахстан|kz)\b|\bkz\s+only\b", blob):
+    if re.search(r"(?:только|only)\s+(?:для\s+)?(?:казахстан\w*|kz\b)|\bkz\s+only\b", blob):
         return "KZ_ONLY"
-    if re.search(r"(?:только|only)\s+(?:для\s+)?(?:украин|ua)\b|\bua\s+only\b", blob):
+    if re.search(r"(?:только|only)\s+(?:для\s+)?(?:украин\w*|ua\b)|\bua\s+only\b", blob):
         return "UA_ONLY"
-    if re.search(r"(?:только|only)\s+(?:для\s+)?(?:турци|tr)\b|\btr\s+only\b", blob):
+    if re.search(r"(?:только|only)\s+(?:для\s+)?(?:турци\w*|tr\b)|\btr\s+only\b", blob):
         return "TR_ONLY"
-    # Multi-option listing explicitly offering Russia option 1
     has_ru_option = bool(re.search(r"1[.)]?\s*.*\(?\s*(?:россия|рф)\s*\)?", blob))
     has_ru_excl = bool(
         re.search(
@@ -247,12 +373,16 @@ def _detect_region_tag_deterministic(title: str, clean_desc: str, slug: str) -> 
         return "GLOBAL"
     if re.search(r"только\s+для\s+росси|для\s+россии|steam\s+gift\s+россия", blob):
         return "RU_ONLY"
-    if re.search(r"\bрф\b|\bроссия\b|\bru\b|\bснг\b|\bcis\b", blob):
+    if re.search(r"\bрф\b|\bросси[яию]\b|\bru\b|\bснг\b|\bcis\b", blob):
         return "RU_CIS"
     return "GLOBAL"
 
 
-def evaluate_offer_deterministic(query: str, offer: Offer) -> OfferVerdict:
+def evaluate_offer_deterministic(
+    query: str,
+    offer: Offer,
+    allow_dlc: bool | None = None,
+) -> OfferVerdict:
     title = offer.title or ""
     clean_desc = BONUS_FOOTER_RE.sub("", offer.description or "").strip()
     slug = str((offer.raw_meta or {}).get("href") or (offer.raw_meta or {}).get("slug") or "")
@@ -261,14 +391,20 @@ def evaluate_offer_deterministic(query: str, offer: Offer) -> OfferVerdict:
     if pre is not None:
         return pre
 
+    is_dlc_target = query_targets_dlc(query) if allow_dlc is None else allow_dlc
+
     qc = _core(query)
     tc = _core(title)
+    if is_dlc_target:
+        tc_cmp = " ".join(re.sub(r"\b(?:dlc|дополнени[ея]|addon)\b", " ", tc, flags=re.I).split())
+    else:
+        tc_cmp = tc
+
     score = max(
-        fuzz.partial_ratio(qc, tc) if qc and tc else 0,
-        fuzz.token_set_ratio(qc, tc) if qc and tc else 0,
+        fuzz.partial_ratio(qc, tc_cmp) if qc and tc_cmp else 0,
+        fuzz.token_set_ratio(qc, tc_cmp) if qc and tc_cmp else 0,
     )
-    # Stricter guard for unrelated partial matches like "Rue Valley" vs "Stardew Valley"
-    if fuzz.token_set_ratio(qc, tc) < 75 and fuzz.ratio(qc, tc) < 72:
+    if fuzz.token_set_ratio(qc, tc_cmp) < 75 and fuzz.ratio(qc, tc_cmp) < 72:
         return OfferVerdict(
             offer_id=offer.offer_id,
             is_valid_steam_game=False,
@@ -278,6 +414,36 @@ def evaluate_offer_deterministic(query: str, offer: Offer) -> OfferVerdict:
             filter_stage="deterministic",
             reason=f"low_similarity:{score:.0f}",
         )
+
+    # Guard against short-query false subset matches ("Squad" vs "Suicide Squad...", "Inside" vs "Dead Inside")
+    if len(qc.split()) == 1 and fuzz.token_sort_ratio(qc, tc_cmp) < 72:
+        return OfferVerdict(
+            offer_id=offer.offer_id,
+            is_valid_steam_game=False,
+            edition_tier="other",
+            delivery_type="other",
+            region_tag="OTHER",
+            filter_stage="deterministic",
+            reason="different_game_title",
+        )
+
+    # Ensure significant query tokens (e.g. DLC subtitles like "Keepers of the Stone") are present in offer title
+    q_sig_tokens = [
+        tok for tok in qc.split() if len(tok) >= 3 and tok not in {"and", "for", "with", "edition", "dlc"}
+    ]
+    if len(q_sig_tokens) >= 2:
+        tc_tokens = tc_cmp.split()
+        matched_q = sum(1 for qt in q_sig_tokens if any(fuzz.ratio(qt, tt) >= 82 for tt in tc_tokens))
+        if (matched_q / len(q_sig_tokens)) < 0.74:
+            return OfferVerdict(
+                offer_id=offer.offer_id,
+                is_valid_steam_game=False,
+                edition_tier="other",
+                delivery_type="other",
+                region_tag="OTHER",
+                filter_stage="deterministic",
+                reason="missing_query_subtitle",
+            )
 
     body_non = NON_STEAM_BODY_LINE_RE.search(clean_desc)
     if body_non and not STEAM_POSITIVE_RE.search(title):
@@ -302,11 +468,8 @@ def evaluate_offer_deterministic(query: str, offer: Offer) -> OfferVerdict:
             reason="body_account_or_region_swap",
         )
 
-    if DLC_ONLY_RE.search(title) and not re.search(
-        r"(?:shadow\s+of\s+the\s+erdtree\s+edition|ultimate|complete|goty|royal|gold|deluxe\s+edition|\+\s*6\s*dlc|\+\s*dlc\s+steam\s+ключ)",
-        title,
-        re.I,
-    ):
+    # Reject OST / Artbook / Upgrade tickets unless the query explicitly asked for them
+    if STRICT_NON_GAME_ADDON_RE.search(title) and not STRICT_NON_GAME_ADDON_RE.search(query):
         return OfferVerdict(
             offer_id=offer.offer_id,
             is_valid_steam_game=False,
@@ -314,28 +477,50 @@ def evaluate_offer_deterministic(query: str, offer: Offer) -> OfferVerdict:
             delivery_type="other",
             region_tag="OTHER",
             filter_stage="deterministic",
-            reason="standalone_dlc",
-        )
-    if re.search(r"digital\s+deluxe\s+edition\s+dlc|weapon\s+exclusive\s+upgrade|treasures\s+of\s+the\s+past|premium\s+bundle", title, re.I):
-        return OfferVerdict(
-            offer_id=offer.offer_id,
-            is_valid_steam_game=False,
-            edition_tier="dlc",
-            delivery_type="other",
-            region_tag="OTHER",
-            filter_stage="deterministic",
-            reason="standalone_dlc_title",
+            reason="standalone_ost_or_upgrade",
         )
 
-    # Delivery type
+    if not is_dlc_target:
+        if DLC_ONLY_RE.search(title) and not re.search(
+            r"(?:shadow\s+of\s+the\s+erdtree\s+edition|ultimate|complete|goty|royal|gold|deluxe\s+edition|\+\s*6\s*dlc|\+\s*dlc\s+steam\s+ключ)",
+            title,
+            re.I,
+        ):
+            return OfferVerdict(
+                offer_id=offer.offer_id,
+                is_valid_steam_game=False,
+                edition_tier="dlc",
+                delivery_type="other",
+                region_tag="OTHER",
+                filter_stage="deterministic",
+                reason="standalone_dlc",
+            )
+        if re.search(
+            r"digital\s+deluxe\s+edition\s+dlc|weapon\s+exclusive\s+upgrade|treasures\s+of\s+the\s+past|premium\s+bundle",
+            title,
+            re.I,
+        ):
+            return OfferVerdict(
+                offer_id=offer.offer_id,
+                is_valid_steam_game=False,
+                edition_tier="dlc",
+                delivery_type="other",
+                region_tag="OTHER",
+                filter_stage="deterministic",
+                reason="standalone_dlc_title",
+            )
+
     delivery: DeliveryType = "key"
     if re.search(r"gift|гифт|подарок|подарком", f"{title} {clean_desc}", re.I):
         delivery = "gift"
 
     region_tag = _detect_region_tag_deterministic(title, clean_desc, slug)
-    edition: EditionTier = "expanded" if EXPANDED_EDITION_RE.search(title) else "standard"
-    if re.search(r"super\s+citizen|shadow\s+of\s+the\s+erdtree\s+edition", title, re.I):
-        edition = "expanded"
+    if is_dlc_target:
+        edition: EditionTier = "standard"
+    else:
+        edition = "expanded" if EXPANDED_EDITION_RE.search(title) else "standard"
+        if re.search(r"super\s+citizen|shadow\s+of\s+the\s+erdtree\s+edition", title, re.I):
+            edition = "expanded"
 
     return OfferVerdict(
         offer_id=offer.offer_id,

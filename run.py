@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import re
 import sys
+import tempfile
 import threading
 import webbrowser
 from pathlib import Path
@@ -27,33 +30,44 @@ async def _run_self_test(host: str, port: int) -> int:
     if not index_path.exists():
         raise RuntimeError(f"Static UI missing: {index_path}")
 
-    app = create_app()
-    # Validate all dynamic Uvicorn loop/protocol/lifespan imports without binding a TCP socket
-    cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
-    cfg.load()
+    with tempfile.TemporaryDirectory(prefix="sdh_selftest_") as tmp_dir:
+        tmp_db = Path(tmp_dir) / "selftest.db"
+        app = create_app(db_path=tmp_db, allowed_hosts={host})
+        cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
+        cfg.load()
 
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        r_index = await client.get("/")
-        if r_index.status_code != 200 or "Steam Deal Hunter" not in r_index.text:
-            raise RuntimeError(f"GET / failed: status={r_index.status_code}")
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_index = await client.get("/")
+            if r_index.status_code != 200 or "Steam Deal Hunter" not in r_index.text:
+                raise RuntimeError(f"GET / failed: status={r_index.status_code}")
 
-        r_boot = await client.get("/api/bootstrap")
-        if r_boot.status_code != 200:
-            raise RuntimeError(f"GET /api/bootstrap failed: status={r_boot.status_code}")
-        boot = r_boot.json()
-        accounts = boot.get("accounts") or []
-        stores = boot.get("stores") or []
-        if len(accounts) < 3:
-            raise RuntimeError(f"Expected >= 3 seeded accounts, got {len(accounts)}")
-        if len(stores) < 6:
-            raise RuntimeError(f"Expected >= 6 seeded stores, got {len(stores)}")
+            # Verify Vite compiled JS/CSS assets referenced by index.html exist and return 200
+            asset_urls = re.findall(r"""(?:src|href)=["'](/static/[^"']+)["']""", r_index.text)
+            if not asset_urls:
+                raise RuntimeError("No /static/ assets referenced in index.html")
+            for asset_url in asset_urls:
+                r_asset = await client.get(asset_url)
+                if r_asset.status_code != 200 or not r_asset.content:
+                    raise RuntimeError(f"Static asset check failed for {asset_url}: status={r_asset.status_code}")
 
-    if not DEFAULT_DB_PATH.exists():
-        raise RuntimeError(f"SQLite DB was not created at {DEFAULT_DB_PATH}")
+            r_boot = await client.get("/api/bootstrap")
+            if r_boot.status_code != 200:
+                raise RuntimeError(f"GET /api/bootstrap failed: status={r_boot.status_code}")
+            boot = r_boot.json()
+            accounts = boot.get("accounts") or []
+            stores = boot.get("stores") or []
+            if len(accounts) < 3:
+                raise RuntimeError(f"Expected >= 3 seeded accounts, got {len(accounts)}")
+            if len(stores) < 6:
+                raise RuntimeError(f"Expected >= 6 seeded stores, got {len(stores)}")
 
+        if not tmp_db.exists():
+            raise RuntimeError("Temporary SQLite DB was not created during self-test")
+
+    DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     print(
-        f"SELF_TEST_OK | db={DEFAULT_DB_PATH} | accounts={len(accounts)} | stores={len(stores)} | ca={ca_path.name}",
+        f"SELF_TEST_OK | db={DEFAULT_DB_PATH} | assets={len(asset_urls)} | accounts={len(accounts)} | stores={len(stores)} | ca={ca_path.name}",
         flush=True,
     )
     return 0
@@ -75,23 +89,30 @@ def main() -> None:
     is_frozen = getattr(sys, "frozen", False)
     should_open = (args.open_browser or is_frozen) and not args.no_open
 
-    url = f"http://{args.host}:{args.port}"
-    print(f"Steam Deal Hunter running at {url}", flush=True)
+    browser_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "[::]") else args.host
+    url = f"http://{browser_host}:{args.port}"
+    print(f"Steam Deal Hunter running at http://{args.host}:{args.port}", flush=True)
     print(f"Database path: {DEFAULT_DB_PATH}", flush=True)
 
     if should_open:
-        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        t = threading.Timer(1.2, lambda: webbrowser.open(url))
+        t.daemon = True
+        t.start()
 
     if args.reload and not is_frozen:
+        existing_py = os.environ.get("PYTHONPATH", "")
+        os.environ["PYTHONPATH"] = f"{_SRC_DIR}{os.pathsep}{existing_py}" if existing_py else str(_SRC_DIR)
         uvicorn.run(
-            "deal_hunter.app:app",
+            "deal_hunter.app:create_app",
+            factory=True,
             host=args.host,
             port=args.port,
             reload=True,
+            reload_dirs=[str(_SRC_DIR)],
             log_level="info",
         )
     else:
-        app = create_app()
+        app = create_app(allowed_hosts={"*"} if args.host in ("0.0.0.0", "::") else {args.host})
         uvicorn.run(
             app,
             host=args.host,

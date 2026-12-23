@@ -1,0 +1,2000 @@
+<script>
+  import { onMount, flushSync } from 'svelte';
+  import {
+    api,
+    fmtRub,
+    fmtDate,
+    isLocalProvider,
+    safeExternalUrl,
+    PROVIDER_PRESETS,
+    REGION_LABELS,
+    CUSTOM_REGION_TAGS,
+    QUICK_GAMES,
+  } from './lib/api.js';
+  import PriceRadar from './lib/PriceRadar.svelte';
+  import OffersTable from './lib/OffersTable.svelte';
+  import CommandPalette from './lib/CommandPalette.svelte';
+  import StoreModal from './lib/StoreModal.svelte';
+
+  // ---------- Global Reactive State (Svelte 5 Runes) ----------
+  let loadingBoot = $state(true);
+  let activeView = $state('search'); // 'search' | 'wishlist' | 'accounts' | 'stores' | 'settings'
+  let theme = $state(localStorage.getItem('sdh_theme') || 'dark');
+  let cmdOpen = $state(false);
+  let toast = $state(null);
+  let toastTimer = null;
+
+  // Bootstrap Data
+  let settings = $state({
+    has_api_key: false,
+    api_key_masked: '',
+    api_provider: 'openrouter',
+    api_base_url: 'https://openrouter.ai/api/v1',
+    has_steam_api_key: false,
+    steam_api_key_masked: '',
+    model: 'nvidia/nemotron-3.5-super-vl:free',
+    fallback_models: [],
+    free_only: true,
+    edition_delta_pct: 15,
+    default_matcher_mode: 'hybrid_all',
+    default_search_mode: 'compare_all',
+  });
+  let accounts = $state([]);
+  let stores = $state([]);
+  let wishlist = $state([]);
+  let history = $state([]);
+  let fxRates = $state({});
+  let fxSource = $state('fallback');
+
+  // Search State
+  let searchQuery = $state('');
+  let searchInputEl = $state(null);
+  let activeAccountId = $state(null);
+  let searchMode = $state('compare_all');
+  let matcherMode = $state('hybrid_all');
+  let customRegions = $state(['RU_CIS', 'CIS_NO_RU', 'KZ_ONLY', 'GLOBAL']);
+  let showTuning = $state(false);
+  let searching = $state(false);
+  let searchError = $state('');
+  let searchResult = $state(null);
+  let resultTab = $state('account');
+  let searchSeq = 0;
+  let searchAbort = null;
+
+  // Quick Onboarding Banner
+  let quickKey = $state('');
+  let quickSaving = $state(false);
+  let bannerDismissed = $state(false);
+
+  // Wishlist State
+  let wlAccountFilter = $state('all');
+  let wlTextFilter = $state('');
+  let wlSort = $state('added_desc');
+  let wlHideOwned = $state(false);
+  let wlNewQuery = $state('');
+  let wlNewTarget = $state('');
+  let wlBatchRunning = $state(false);
+  let wlBatchDone = $state(0);
+  let wlBatchTotal = $state(0);
+  let wlStopRequested = $state(false);
+  let wlImporting = $state(false);
+  let wlAbortController = null;
+
+  // Account Form State
+  const EMPTY_ACC = {
+    id: null,
+    name: '',
+    region: 'RU',
+    currency: 'RUB',
+    allow_gifts: true,
+    allow_keys: true,
+    steam_profile_url: '',
+    steam_id64: '',
+    notes: '',
+    is_default: false,
+  };
+  let accForm = $state({ ...EMPTY_ACC });
+  let accBusyId = $state(null);
+
+  // Store Modal State
+  let storeModalOpen = $state(false);
+  let editingStore = $state(null);
+
+  // Settings Form State
+  let setProvider = $state('openrouter');
+  let setBaseUrl = $state('https://openrouter.ai/api/v1');
+  let setApiKey = $state('');
+  let setModel = $state('nvidia/nemotron-3.5-super-vl:free');
+  let setFreeOnly = $state(true);
+  let setFallbacks = $state('');
+  let setDeltaPct = $state(15);
+  let setDefMatcher = $state('hybrid_all');
+  let setDefSearch = $state('compare_all');
+  let setSteamKey = $state('');
+  let loadedModels = $state([]);
+  let loadingModels = $state(false);
+  let testingLlm = $state(false);
+  let llmTestReport = $state(null);
+  let savingSettings = $state(false);
+
+  // ---------- Derived State ----------
+  let activeAccount = $derived(
+    accounts.find((a) => a.id === activeAccountId) || accounts.find((a) => a.is_default) || accounts[0] || null
+  );
+
+  let llmReady = $derived(
+    Boolean(settings.has_api_key) || isLocalProvider(settings.api_provider, settings.api_base_url)
+  );
+
+  let enabledStoresCount = $derived(stores.filter((s) => s.enabled).length);
+
+  let filteredWishlist = $derived.by(() => {
+    let list = [...wishlist];
+    if (wlAccountFilter !== 'all') {
+      const aid = Number(wlAccountFilter);
+      list = list.filter((w) => w.account_id === aid || w.account_id === null);
+    }
+    if (wlHideOwned) {
+      list = list.filter((w) => !(w.owned_on_accounts && w.owned_on_accounts.length > 0));
+    }
+    const q = wlTextFilter.trim().toLowerCase();
+    if (q) {
+      list = list.filter((w) => w.query.toLowerCase().includes(q));
+    }
+    list.sort((a, b) => {
+      if (wlSort === 'name_asc') return a.query.localeCompare(b.query, 'ru');
+      if (wlSort === 'best_asc') return (a.last_best_price_rub ?? 999999) - (b.last_best_price_rub ?? 999999);
+      if (wlSort === 'steam_asc') return (a.last_steam_price_rub ?? 999999) - (b.last_steam_price_rub ?? 999999);
+      if (wlSort === 'savings_desc') {
+        const sa = a.last_steam_price_rub && a.last_best_price_rub ? a.last_steam_price_rub - a.last_best_price_rub : -999999;
+        const sb = b.last_steam_price_rub && b.last_best_price_rub ? b.last_steam_price_rub - b.last_best_price_rub : -999999;
+        return sb - sa;
+      }
+      return (b.id || 0) - (a.id || 0);
+    });
+    return list;
+  });
+
+  function setTheme(next) {
+    theme = next;
+    document.documentElement.setAttribute('data-theme', next);
+    localStorage.setItem('sdh_theme', next);
+  }
+
+  $effect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('sdh_theme', theme);
+  });
+
+  function navigateTo(view) {
+    if (document.startViewTransition && activeView !== view) {
+      document.startViewTransition(() => {
+        flushSync(() => {
+          activeView = view;
+        });
+      });
+    } else {
+      activeView = view;
+    }
+  }
+
+  function showToast(msg, tone = 'ok') {
+    toast = { msg, tone };
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast = null;
+    }, 3600);
+  }
+
+  function syncSettingsForm(s) {
+    setProvider = s.api_provider || 'openrouter';
+    setBaseUrl = s.api_base_url || 'https://openrouter.ai/api/v1';
+    setModel = s.model || 'nvidia/nemotron-3.5-super-vl:free';
+    setFreeOnly = Boolean(s.free_only);
+    setFallbacks = (s.fallback_models || []).join(', ');
+    setDeltaPct = s.edition_delta_pct ?? 15;
+    setDefMatcher = s.default_matcher_mode || 'hybrid_all';
+    setDefSearch = s.default_search_mode || 'compare_all';
+    setApiKey = '';
+    setSteamKey = '';
+  }
+
+  async function loadBootstrap() {
+    loadingBoot = true;
+    try {
+      const data = await api('/api/bootstrap');
+      settings = data.settings;
+      accounts = data.accounts || [];
+      stores = data.stores || [];
+      wishlist = data.wishlist || [];
+      history = data.history || [];
+      fxRates = data.fx_rates || {};
+      fxSource = data.fx_source || 'fallback';
+
+      const defAcc = accounts.find((a) => a.is_default) || accounts[0];
+      if (defAcc && !activeAccountId) activeAccountId = defAcc.id;
+      searchMode = settings.default_search_mode || 'compare_all';
+      matcherMode = settings.default_matcher_mode || 'hybrid_all';
+      syncSettingsForm(settings);
+    } catch (err) {
+      showToast(`Ошибка загрузки: ${err.message}`, 'err');
+    } finally {
+      loadingBoot = false;
+    }
+  }
+
+  onMount(() => {
+    loadBootstrap();
+
+    const onKey = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (storeModalOpen) return;
+        e.preventDefault();
+        cmdOpen = !cmdOpen;
+        return;
+      }
+      const tag = document.activeElement?.tagName?.toLowerCase();
+      const inInput = tag === 'input' || tag === 'textarea' || tag === 'select';
+      if (inInput || cmdOpen || storeModalOpen) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        navigateTo('search');
+        queueMicrotask(() => searchInputEl?.focus());
+      } else if (e.key === '1') navigateTo('search');
+      else if (e.key === '2') navigateTo('wishlist');
+      else if (e.key === '3') navigateTo('accounts');
+      else if (e.key === '4') navigateTo('stores');
+      else if (e.key === '5') navigateTo('settings');
+    };
+
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // ---------- Search Actions ----------
+  async function runSearch(overrideQuery = null) {
+    const q = (overrideQuery !== null ? overrideQuery : searchQuery).trim();
+    if (!q) {
+      showToast('Введите название игры для поиска', 'err');
+      return;
+    }
+    if (searchAbort) searchAbort.abort();
+    const ctrl = new AbortController();
+    searchAbort = ctrl;
+    const seq = ++searchSeq;
+
+    searchQuery = q;
+    activeView = 'search';
+    searching = true;
+    searchError = '';
+    try {
+      const res = await api('/api/search', {
+        method: 'POST',
+        signal: ctrl.signal,
+        body: {
+          query: q,
+          account_id: activeAccount?.id ?? null,
+          search_mode: searchMode,
+          custom_regions: searchMode === 'custom_regions' ? customRegions : [],
+          matcher_mode: matcherMode,
+          save_history: true,
+        },
+      });
+      if (seq !== searchSeq) return;
+      searchResult = res;
+      if (res.account_offers?.length) resultTab = 'account';
+      else if (res.other_region_offers?.length) resultTab = 'other';
+      else if (res.steam_regional?.length) resultTab = 'steam';
+      else resultTab = 'account';
+      try {
+        history = await api('/api/history?limit=20');
+      } catch {
+        // Non-fatal history refresh
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError' || seq !== searchSeq) return;
+      searchError = err.message;
+    } finally {
+      if (seq === searchSeq) {
+        searching = false;
+        searchAbort = null;
+      }
+    }
+  }
+
+  async function openHistoryEntry(id) {
+    if (searchAbort) {
+      searchAbort.abort();
+      searchAbort = null;
+    }
+    const seq = ++searchSeq;
+    searching = false;
+    try {
+      const res = await api(`/api/history/${id}`);
+      if (seq !== searchSeq) return;
+      searchResult = res;
+      searchQuery = res.query;
+      activeView = 'search';
+      resultTab = res.account_offers?.length ? 'account' : 'steam';
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function addCurrentSearchToWishlist() {
+    if (!searchResult?.query) return;
+    const cands = [searchResult.best_standard, searchResult.best_expanded].filter(
+      (x) => x?.offer?.price_rub !== null && x?.offer?.price_rub !== undefined
+    );
+    cands.sort((a, b) => a.offer.price_rub - b.offer.price_rub);
+    const best = cands[0] || searchResult.recommended_edition || null;
+    const accSteam = searchResult.steam_baseline?.account_region_price;
+    const targetAccId = searchResult.account?.id ?? activeAccount?.id ?? null;
+    try {
+      await api('/api/wishlist', {
+        method: 'POST',
+        body: {
+          query: searchResult.query,
+          account_id: targetAccId,
+          steam_app_id: searchResult.steam_app_id ?? null,
+          source: 'manual',
+          last_best_price_rub: best?.offer?.price_rub ?? null,
+          last_best_store: best?.offer?.source_name || '',
+          last_best_url: best?.offer?.url || '',
+          last_best_region: best?.verdict?.region_tag || '',
+          last_steam_price_rub: accSteam?.price_rub ?? null,
+          last_steam_discount_pct: accSteam?.discount_percent ?? null,
+          last_checked_at: new Date().toISOString(),
+        },
+      });
+      wishlist = await api('/api/wishlist');
+      showToast(`«${searchResult.query}» добавлена в вишлист`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function saveQuickApiKey() {
+    if (!quickKey.trim()) return;
+    quickSaving = true;
+    try {
+      settings = await api('/api/settings', {
+        method: 'PUT',
+        body: { api_key: quickKey.trim() },
+      });
+      syncSettingsForm(settings);
+      quickKey = '';
+      showToast('API-ключ сохранён');
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      quickSaving = false;
+    }
+  }
+
+  // ---------- Wishlist Actions ----------
+  async function addManualWishlist() {
+    if (!wlNewQuery.trim()) return;
+    try {
+      const targetVal = wlNewTarget ? Number(wlNewTarget) : null;
+      const accId = wlAccountFilter !== 'all' ? Number(wlAccountFilter) : activeAccount?.id ?? null;
+      await api('/api/wishlist', {
+        method: 'POST',
+        body: {
+          query: wlNewQuery.trim(),
+          account_id: accId,
+          target_price_rub: targetVal && !Number.isNaN(targetVal) ? targetVal : null,
+        },
+      });
+      wlNewQuery = '';
+      wlNewTarget = '';
+      wishlist = await api('/api/wishlist');
+      showToast('Игра добавлена в вишлист');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function removeWishlistItem(id) {
+    try {
+      await api(`/api/wishlist/${id}`, { method: 'DELETE' });
+      wishlist = wishlist.filter((w) => w.id !== id);
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function clearWishlistItems() {
+    if (wlBatchRunning) return;
+    const scopeLabel = wlAccountFilter !== 'all' ? 'выбранного аккаунта' : 'всех аккаунтов';
+    if (!window.confirm(`Очистить вишлист (${scopeLabel})?`)) return;
+    const accParam = wlAccountFilter !== 'all' ? `?account_id=${encodeURIComponent(wlAccountFilter)}` : '';
+    try {
+      const res = await api(`/api/wishlist${accParam}`, { method: 'DELETE' });
+      wishlist = await api('/api/wishlist');
+      showToast(`Очищено позиций: ${res.deleted ?? 0}`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function checkSingleWishlist(item, mode = null, signal = undefined) {
+    try {
+      const q = mode ? `?matcher_mode=${encodeURIComponent(mode)}` : '';
+      const res = await api(`/api/wishlist/${item.id}/check${q}`, { method: 'POST', signal });
+      if (res.item) {
+        wishlist = wishlist.map((w) => (w.id === item.id ? res.item : w));
+      }
+      return res;
+    } catch (err) {
+      if (err?.name === 'AbortError') return null;
+      showToast(`${item.query}: ${err.message}`, 'err');
+      return null;
+    }
+  }
+
+  function stopBatchWishlistCheck() {
+    wlStopRequested = true;
+    if (wlAbortController) {
+      wlAbortController.abort();
+      wlAbortController = null;
+    }
+  }
+
+  async function runBatchWishlistCheck(fastDeterministic = false) {
+    const targets = [...filteredWishlist];
+    if (!targets.length || wlBatchRunning) return;
+    wlBatchRunning = true;
+    wlStopRequested = false;
+    wlBatchDone = 0;
+    wlBatchTotal = targets.length;
+    const ctrl = new AbortController();
+    wlAbortController = ctrl;
+    const mode = fastDeterministic ? 'deterministic' : settings.default_matcher_mode;
+    let checkedOk = 0;
+
+    try {
+      for (const item of targets) {
+        if (wlStopRequested || ctrl.signal.aborted) break;
+        if (!wishlist.some((w) => w.id === item.id)) continue;
+        const ok = await checkSingleWishlist(item, mode, ctrl.signal);
+        if (wlStopRequested || ctrl.signal.aborted) break;
+        wlBatchDone += 1;
+        if (ok) checkedOk += 1;
+      }
+      try {
+        history = await api('/api/history?limit=20');
+      } catch {
+        // Ignore non-fatal history refresh error
+      }
+      showToast(wlStopRequested ? `Остановлено (проверено: ${checkedOk})` : `Проверено игр: ${checkedOk}`);
+    } finally {
+      wlBatchRunning = false;
+      wlAbortController = null;
+    }
+  }
+
+  async function importWishlistForAccount(accId) {
+    if (!accId) return;
+    wlImporting = true;
+    try {
+      const res = await api(`/api/accounts/${accId}/import-wishlist`, { method: 'POST' });
+      wishlist = await api('/api/wishlist');
+      accounts = await api('/api/accounts');
+      showToast(`Импорт Steam: +${res.added ?? 0} новых, обновлено ${res.updated ?? 0}`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      wlImporting = false;
+    }
+  }
+
+  // ---------- Account Actions ----------
+  function editAccount(acc) {
+    accForm = { ...EMPTY_ACC, ...acc };
+  }
+
+  function resetAccForm() {
+    accForm = { ...EMPTY_ACC };
+  }
+
+  async function saveAccount() {
+    if (!accForm.name.trim()) {
+      showToast('Введите название аккаунта', 'err');
+      return;
+    }
+    try {
+      if (accForm.id) {
+        await api(`/api/accounts/${accForm.id}`, { method: 'PUT', body: accForm });
+        showToast('Аккаунт обновлён');
+      } else {
+        const created = await api('/api/accounts', { method: 'POST', body: accForm });
+        activeAccountId = created.id;
+        showToast('Аккаунт создан');
+      }
+      accounts = await api('/api/accounts');
+      resetAccForm();
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function removeAccount(acc) {
+    if (accounts.length <= 1) {
+      showToast('Нельзя удалить последний аккаунт', 'err');
+      return;
+    }
+    try {
+      await api(`/api/accounts/${acc.id}`, { method: 'DELETE' });
+      accounts = await api('/api/accounts');
+      wishlist = await api('/api/wishlist');
+      if (activeAccountId === acc.id) {
+        activeAccountId = accounts[0]?.id ?? null;
+      }
+      if (wlAccountFilter === String(acc.id)) {
+        wlAccountFilter = 'all';
+      }
+      showToast('Аккаунт удалён');
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function syncAccountLibrary(acc) {
+    accBusyId = acc.id;
+    try {
+      const res = await api(`/api/accounts/${acc.id}/sync-library`, { method: 'POST' });
+      accounts = await api('/api/accounts');
+      wishlist = await api('/api/wishlist');
+      showToast(`Библиотека синхронизирована: ${res.owned_games_count} игр`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      accBusyId = null;
+    }
+  }
+
+  // ---------- Store Actions ----------
+  async function toggleStoreEnabled(st) {
+    try {
+      const updated = await api(`/api/stores/${encodeURIComponent(st.id)}`, {
+        method: 'PUT',
+        body: { ...st, enabled: !st.enabled },
+      });
+      stores = stores.map((s) => (s.id === st.id ? updated : s));
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function removeCustomStore(st) {
+    try {
+      await api(`/api/stores/${encodeURIComponent(st.id)}`, { method: 'DELETE' });
+      stores = stores.filter((s) => s.id !== st.id);
+      showToast(`Площадка «${st.name}» удалена`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  // ---------- Settings & LLM Actions ----------
+  function handleProviderChange(newId) {
+    setProvider = newId;
+    const preset = PROVIDER_PRESETS.find((p) => p.id === newId);
+    if (preset) {
+      if (preset.baseUrl) setBaseUrl = preset.baseUrl;
+      if (preset.defaultModel) setModel = preset.defaultModel;
+      setFreeOnly = newId === 'openrouter';
+    }
+  }
+
+  async function fetchModelsCatalog() {
+    loadingModels = true;
+    try {
+      const res = await api('/api/llm/models', {
+        method: 'POST',
+        body: {
+          api_key: setApiKey.trim() || null,
+          api_base_url: setBaseUrl.trim(),
+          free_only: setProvider === 'openrouter' ? setFreeOnly : false,
+        },
+      });
+      loadedModels = res.models || [];
+      if (loadedModels.length && !loadedModels.some((m) => m.id === setModel)) {
+        setModel = loadedModels[0].id;
+      }
+      showToast(`Загружено моделей: ${res.count}`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      loadingModels = false;
+    }
+  }
+
+  async function testLlmConnection() {
+    testingLlm = true;
+    llmTestReport = null;
+    try {
+      llmTestReport = await api('/api/openrouter/test', {
+        method: 'POST',
+        body: {
+          api_key: setApiKey.trim() || null,
+          api_base_url: setBaseUrl.trim(),
+          model: setModel.trim(),
+          free_only: setProvider === 'openrouter' ? setFreeOnly : false,
+        },
+      });
+    } catch (err) {
+      llmTestReport = { ok: false, error: err.message };
+    } finally {
+      testingLlm = false;
+    }
+  }
+
+  async function clearSavedKeyOnly(clearSteam = false) {
+    savingSettings = true;
+    try {
+      const body = clearSteam ? { clear_steam_api_key: true } : { clear_api_key: true };
+      settings = await api('/api/settings', { method: 'PUT', body });
+      if (clearSteam) setSteamKey = '';
+      else setApiKey = '';
+      showToast(clearSteam ? 'Ключ Steam Web API удалён' : 'API-ключ LLM удалён');
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      savingSettings = false;
+    }
+  }
+
+  async function saveAllSettings(clearLlmKey = false, clearSteam = false) {
+    savingSettings = true;
+    try {
+      const fallbacks = setFallbacks
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const body = {
+        api_provider: setProvider,
+        api_base_url: setBaseUrl.trim(),
+        model: setModel.trim(),
+        free_only: setProvider === 'openrouter' ? Boolean(setFreeOnly) : false,
+        fallback_models: fallbacks,
+        edition_delta_pct: Number(setDeltaPct),
+        default_matcher_mode: setDefMatcher,
+        default_search_mode: setDefSearch,
+        clear_api_key: clearLlmKey,
+        clear_steam_api_key: clearSteam,
+      };
+      if (setApiKey.trim() && !clearLlmKey) body.api_key = setApiKey.trim();
+      if (setSteamKey.trim() && !clearSteam) body.steam_api_key = setSteamKey.trim();
+
+      settings = await api('/api/settings', { method: 'PUT', body });
+      searchMode = settings.default_search_mode;
+      matcherMode = settings.default_matcher_mode;
+      syncSettingsForm(settings);
+      showToast('Настройки ИИ и Steam API сохранены');
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      savingSettings = false;
+    }
+  }
+
+  function toggleCustomRegion(reg) {
+    if (customRegions.includes(reg)) {
+      customRegions = customRegions.filter((r) => r !== reg);
+    } else {
+      customRegions = [...customRegions, reg];
+    }
+  }
+</script>
+
+<div class="editorial-shell">
+  <!-- LEFT EDITORIAL NAVIGATION RAIL -->
+  <aside class="editorial-sidebar">
+    <div class="flex flex-col gap-4">
+      <!-- Brand Header -->
+      <div
+        class="flex items-center justify-between gap-3 pb-3.5"
+        style="border-bottom: 1px solid var(--border)"
+      >
+        <button
+          type="button"
+          class="flex items-center gap-2.5 text-left cursor-pointer"
+          onclick={() => navigateTo('search')}
+        >
+          <div
+            class="w-9 h-9 rounded-lg flex items-center justify-center font-mono font-extrabold text-xs shrink-0"
+            style="background: linear-gradient(145deg, var(--accent), var(--accent-hover)); color: var(--accent-ink)"
+          >
+            SDH
+          </div>
+          <div>
+            <div class="text-sm font-bold tracking-tight leading-tight">Steam Deal Hunter</div>
+            <div class="font-mono text-[10px] uppercase tracking-wider mt-0.5" style="color: var(--muted)">
+              PRICE TERMINAL // S5
+            </div>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          class="ed-btn !py-1 !px-2 text-xs lg:hidden"
+          onclick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          title="Переключить тему"
+        >
+          {theme === 'dark' ? '☀' : '☾'}
+        </button>
+      </div>
+
+      <!-- Vertical Navigation Tabs -->
+      <nav class="flex flex-row lg:flex-col flex-wrap gap-1" aria-label="Разделы">
+        {#each [
+          { id: 'search', key: '1', label: 'Поиск цен' },
+          { id: 'wishlist', key: '2', label: 'Вишлист и история', badge: wishlist.length },
+          { id: 'accounts', key: '3', label: 'Аккаунты Steam', badge: accounts.length },
+          { id: 'stores', key: '4', label: 'Площадки', badge: `${enabledStoresCount}/${stores.length}` },
+          { id: 'settings', key: '5', label: 'ИИ и Steam API' },
+        ] as tab (tab.id)}
+          <button
+            type="button"
+            class="nav-item flex-1 lg:flex-none {activeView === tab.id ? 'active' : ''}"
+            onclick={() => navigateTo(tab.id)}
+          >
+            <span class="flex items-center gap-2 min-w-0">
+              <span
+                class="font-mono text-[10px] px-1.5 py-0.5 rounded hidden sm:inline"
+                style="border: 1px solid var(--border); color: {activeView === tab.id ? 'var(--accent-text)' : 'var(--muted)'}"
+              >
+                {tab.key}
+              </span>
+              <span class="truncate">{tab.label}</span>
+            </span>
+
+            {#if tab.badge !== undefined}
+              <span
+                class="font-mono tabular text-[11px] px-1.5 py-0.2 rounded-full shrink-0"
+                style="background: var(--surface-2); color: {activeView === tab.id ? 'var(--accent-text)' : 'var(--muted)'}"
+              >
+                {tab.badge}
+              </span>
+            {/if}
+          </button>
+        {/each}
+      </nav>
+    </div>
+
+    <!-- Sidebar Bottom Telemetry & Quick Controls Dock -->
+    <div class="hidden lg:flex flex-col gap-2.5 pt-3.5" style="border-top: 1px solid var(--border)">
+      <button
+        type="button"
+        class="ed-btn w-full !justify-between text-xs"
+        onclick={() => (cmdOpen = true)}
+      >
+        <span>Командная палитра</span>
+        <span class="font-mono text-[11px]" style="color: var(--accent-text)">Ctrl+K</span>
+      </button>
+
+      <div class="p-2.5 rounded-lg flex flex-col gap-1.5 text-xs" style="background: var(--surface); border: 1px solid var(--border)">
+        <div class="flex items-center justify-between gap-2">
+          <span style="color: var(--muted)">ИИ-фильтр:</span>
+          <button
+            type="button"
+            class="font-mono text-[11px] flex items-center gap-1.5 cursor-pointer max-w-[130px]"
+            onclick={() => navigateTo('settings')}
+          >
+            <span
+              class="w-2 h-2 rounded-full shrink-0"
+              style="background: {llmReady ? 'var(--ok)' : 'var(--amber)'}"
+            ></span>
+            <span class="truncate">{settings.api_provider}</span>
+          </button>
+        </div>
+
+        {#if fxRates?.USD}
+          <div class="flex items-center justify-between gap-2 font-mono tabular text-[11px]">
+            <span style="color: var(--muted)">Курс USD ({fxSource}):</span>
+            <span>{Math.round(fxRates.USD)} ₽</span>
+          </div>
+        {/if}
+
+        {#if activeAccount}
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span style="color: var(--muted)">Профиль:</span>
+            <span class="font-semibold truncate max-w-[130px]" style="color: var(--accent-text)">
+              {activeAccount.name} ({activeAccount.region})
+            </span>
+          </div>
+        {/if}
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono text-[11px]" style="color: var(--muted)">/ поиск · 1–5 вкладки</span>
+        <button
+          type="button"
+          class="ed-btn !py-1 !px-2.5 text-xs"
+          onclick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        >
+          {theme === 'dark' ? '☀ Светлая' : '☾ Тёмная'}
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Toast Notification -->
+  {#if toast}
+    <div
+      class="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold flex items-center gap-2"
+      style="background: var(--surface); border: 1px solid {toast.tone === 'err' ? 'var(--rose)' : 'var(--accent)'}; color: var(--fg)"
+    >
+      <span
+        class="w-2 h-2 rounded-full"
+        style="background: {toast.tone === 'err' ? 'var(--rose)' : 'var(--ok)'}"
+      ></span>
+      <span>{toast.msg}</span>
+    </div>
+  {/if}
+
+  <!-- MAIN EDITORIAL STAGE -->
+  <main class="editorial-stage">
+    <div class="stage-inner flex flex-col gap-5">
+      <!-- Quick Onboarding LLM Key Banner -->
+      {#if !loadingBoot && !llmReady && !bannerDismissed}
+        <div class="ed-card ed-card-amber p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div class="flex flex-col gap-0.5 max-w-xl">
+            <div class="text-xs font-bold flex items-center gap-2">
+              <span style="color: var(--amber)">Быстрая настройка ИИ-фильтра</span>
+              <span class="font-mono text-[11px]" style="color: var(--muted)">({settings.model})</span>
+            </div>
+            <p class="text-xs" style="color: var(--muted)">
+              Укажите бесплатный ключ OpenRouter (или локальную Ollama без ключа в разделе «ИИ и Steam API»). Без ключа работает локальный детерминированный фильтр правил.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              class="ed-input w-56 font-mono text-xs"
+              bind:value={quickKey}
+              placeholder="sk-or-v1-..."
+            />
+            <button type="button" class="ed-btn ed-btn-primary text-xs" disabled={quickSaving} onclick={saveQuickApiKey}>
+              Сохранить ключ
+            </button>
+            <button type="button" class="ed-btn text-xs" onclick={() => navigateTo('settings')}>
+              Провайдеры
+            </button>
+            <button type="button" class="ed-btn !px-2 text-xs" onclick={() => (bannerDismissed = true)}>
+              ✕
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      <!-- ==================== PAGE 1: SEARCH & REGIONAL TERMINAL ==================== -->
+      {#if activeView === 'search'}
+        <header class="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div class="ed-kicker">01 // ПОИСК И АРБИТРАЖ ЦЕН</div>
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
+              Сравнение ключей, гифтов и региональных витрин Steam
+            </h1>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <span class="text-xs" style="color: var(--muted)">Аккаунт:</span>
+            <select
+              class="ed-input !py-1.5 font-semibold text-xs"
+              bind:value={activeAccountId}
+              aria-label="Активный аккаунт Steam"
+            >
+              {#each accounts as acc (acc.id)}
+                <option value={acc.id}>
+                  {acc.name} ({acc.region} · {acc.currency})
+                </option>
+              {/each}
+            </select>
+          </div>
+        </header>
+
+        <!-- Search Hero Card -->
+        <section class="ed-card p-4 sm:p-5 flex flex-col gap-3.5">
+          <form
+            class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+            onsubmit={(e) => {
+              e.preventDefault();
+              runSearch();
+            }}
+          >
+            <div class="relative flex-1 flex items-center">
+              <svg
+                class="w-4 h-4 absolute left-3.5 pointer-events-none"
+                style="color: var(--muted)"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <input
+                bind:this={searchInputEl}
+                bind:value={searchQuery}
+                type="text"
+                placeholder="Название игры или DLC (с дефисом или без, напр. Against the Storm - Keepers of the Stone)..."
+                class="ed-input w-full !py-3 !pl-10 !pr-11 !text-sm font-medium"
+              />
+              <span
+                class="absolute right-3 font-mono text-[11px] px-1.5 py-0.5 rounded pointer-events-none"
+                style="background: var(--surface-3); color: var(--muted)"
+              >
+                /
+              </span>
+            </div>
+
+            <button
+              type="button"
+              class="ed-btn !py-3 text-xs"
+              onclick={() => (showTuning = !showTuning)}
+            >
+              Параметры {showTuning ? '▲' : '▼'}
+            </button>
+
+            <button type="submit" class="ed-btn ed-btn-primary !py-3 !px-5 !text-sm" disabled={searching}>
+              {searching ? '⏳ Сканируем магазины...' : 'Найти лучшую цену'}
+            </button>
+          </form>
+
+          <!-- Quick Launch Game Chips -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] font-mono mr-1" style="color: var(--muted)">ПРИМЕРЫ:</span>
+            {#each QUICK_GAMES as g (g)}
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer"
+                style="background: var(--surface-2); border: 1px solid var(--border); color: var(--muted)"
+                onclick={() => runSearch(g)}
+              >
+                {g}
+              </button>
+            {/each}
+          </div>
+
+          {#if showTuning}
+            <div class="p-3.5 rounded-lg grid grid-cols-1 md:grid-cols-2 gap-3" style="background: var(--surface-2); border: 1px solid var(--border)">
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Региональный охват</span>
+                <select class="ed-input" bind:value={searchMode}>
+                  <option value="compare_all">Регион аккаунта + сравнение с другими регионами</option>
+                  <option value="account_only">Строго только регион активного аккаунта</option>
+                  <option value="custom_regions">Ручной набор регионов</option>
+                </select>
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Режим фильтрации предложений</span>
+                <select class="ed-input" bind:value={matcherMode}>
+                  <option value="hybrid_all">Гибрид: быстрый префильтр + ИИ на спорные лоты</option>
+                  <option value="openrouter_full">Полный ИИ-анализ всех карточек</option>
+                  <option value="deterministic">Мгновенный детерминированный (без LLM)</option>
+                </select>
+              </label>
+
+              {#if searchMode === 'custom_regions'}
+                <div class="md:col-span-2 flex flex-wrap items-center gap-2">
+                  <span class="text-xs" style="color: var(--muted)">Регионы ключей/гифтов:</span>
+                  {#each CUSTOM_REGION_TAGS as reg (reg)}
+                    <button
+                      type="button"
+                      class="px-2.5 py-1 rounded-md text-xs font-mono cursor-pointer"
+                      style="background: {customRegions.includes(reg) ? 'var(--accent)' : 'var(--surface-3)'}; color: {customRegions.includes(reg) ? 'var(--accent-ink)' : 'var(--fg)'}"
+                      onclick={() => toggleCustomRegion(reg)}
+                    >
+                      {REGION_LABELS[reg] || reg}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </section>
+
+        {#if searchError}
+          <div class="ed-card p-4 text-xs" style="border-color: var(--rose-bd); background: var(--rose-soft); color: var(--rose)">
+            Ошибка поиска: {searchError}
+          </div>
+        {/if}
+
+        {#if searchResult}
+          {#if searchResult.owned_on_accounts?.length}
+            <div class="ed-card ed-card-cyan p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="font-semibold">
+                ✓ Уже есть в библиотеке Steam:
+                {#each searchResult.owned_on_accounts as oa, idx (oa.account_id)}
+                  <span class="font-bold" style="color: var(--accent-text)">
+                    {idx > 0 ? ', ' : ' '}{oa.account_name} ({oa.account_region})
+                  </span>
+                {/each}
+              </div>
+              {#if searchResult.steam_app_id}
+                <span class="font-mono" style="color: var(--muted)">AppID #{searchResult.steam_app_id}</span>
+              {/if}
+            </div>
+          {/if}
+
+          {#if searchResult.notice}
+            <div class="ed-card ed-card-amber p-3 text-xs" style="color: var(--amber)">
+              ℹ {searchResult.notice}
+            </div>
+          {/if}
+
+          <!-- EDITORIAL VERDICT STRIP + SOFT SVG PRICE RADAR -->
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+            <div class="xl:col-span-7 flex flex-col gap-3">
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <!-- Card 1: Best Standard -->
+                <div class="ed-card ed-card-cyan p-3.5 flex flex-col justify-between gap-2.5">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--accent-text)">
+                      ЛУЧШАЯ ЦЕНА ({searchResult.account?.region})
+                    </span>
+                  </div>
+                  {#if searchResult.best_standard}
+                    <div>
+                      <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_standard.offer.price_rub)}</div>
+                      <div class="text-xs font-semibold truncate mt-0.5">{searchResult.best_standard.offer.source_name}</div>
+                      <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_standard.offer.title}>
+                        {searchResult.best_standard.offer.title}
+                      </div>
+                    </div>
+                    {#if safeExternalUrl(searchResult.best_standard.offer.url)}
+                      <a
+                        href={safeExternalUrl(searchResult.best_standard.offer.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="ed-btn ed-btn-primary !py-1.5 text-xs w-full"
+                      >
+                        Перейти к лоту ↗
+                      </a>
+                    {/if}
+                  {:else}
+                    <div class="text-xs py-4" style="color: var(--muted)">Нет подходящих лотов для региона</div>
+                  {/if}
+                </div>
+
+                <!-- Card 2: Best Deluxe / Expanded -->
+                <div class="ed-card p-3.5 flex flex-col justify-between gap-2.5">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--amber)">
+                      DELUXE / GOTY
+                    </span>
+                    {#if searchResult.recommended_edition?.verdict?.edition_tier === 'expanded'}
+                      <span
+                        class="text-[10px] font-bold px-1.5 py-0.5 rounded"
+                        style="background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-bd)"
+                      >
+                        РЕКОМЕНДУЕМ
+                      </span>
+                    {/if}
+                  </div>
+                  {#if searchResult.best_expanded}
+                    <div>
+                      <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_expanded.offer.price_rub)}</div>
+                      <div class="text-xs font-semibold truncate mt-0.5">{searchResult.best_expanded.offer.source_name}</div>
+                      <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_expanded.offer.title}>
+                        {searchResult.best_expanded.offer.title}
+                      </div>
+                    </div>
+                    {#if safeExternalUrl(searchResult.best_expanded.offer.url)}
+                      <a
+                        href={safeExternalUrl(searchResult.best_expanded.offer.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="ed-btn !py-1.5 text-xs w-full"
+                      >
+                        Открыть Deluxe ↗
+                      </a>
+                    {/if}
+                  {:else}
+                    <div class="text-xs py-4" style="color: var(--muted)">Расширенных изданий не найдено</div>
+                  {/if}
+                </div>
+
+                <!-- Card 3: Other Region Arbitrage -->
+                <div class="ed-card ed-card-ok p-3.5 flex flex-col justify-between gap-2.5">
+                  <div class="flex items-center justify-between gap-1">
+                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--ok)">
+                      ДРУГОЙ РЕГИОН
+                    </span>
+                    {#if searchResult.other_region_savings_pct && searchResult.other_region_savings_pct > 0}
+                      <span class="text-[10px] font-mono font-bold" style="color: var(--ok)">
+                        −{Math.round(searchResult.other_region_savings_pct)}%
+                      </span>
+                    {/if}
+                  </div>
+                  {#if searchResult.best_other_region}
+                    <div>
+                      <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_other_region.offer.price_rub)}</div>
+                      <div class="text-xs font-semibold truncate mt-0.5">
+                        {searchResult.best_other_region.offer.source_name} · {REGION_LABELS[searchResult.best_other_region.verdict.region_tag] || searchResult.best_other_region.verdict.region_tag}
+                      </div>
+                      <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_other_region.offer.title}>
+                        {searchResult.best_other_region.offer.title}
+                      </div>
+                    </div>
+                    {#if safeExternalUrl(searchResult.best_other_region.offer.url)}
+                      <a
+                        href={safeExternalUrl(searchResult.best_other_region.offer.url)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="ed-btn ed-btn-ok !py-1.5 text-xs w-full"
+                      >
+                        Смотреть лот ↗
+                      </a>
+                    {/if}
+                  {:else}
+                    <div class="text-xs py-4" style="color: var(--muted)">В других регионах не дешевле</div>
+                  {/if}
+                </div>
+              </div>
+
+              <!-- Official Steam Baseline Strip -->
+              {#if searchResult.steam_baseline}
+                <div class="ed-card p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div class="flex flex-col gap-0.5">
+                    <span class="text-[10px] font-mono uppercase font-bold" style="color: var(--muted)">
+                      ЭТАЛОН STEAM ({searchResult.steam_baseline.region})
+                    </span>
+                    {#if searchResult.steam_baseline.verdict === 'cheaper_on_stores'}
+                      <span class="font-semibold">
+                        На ключах дешевле официального Steam на
+                        <strong class="font-mono" style="color: var(--ok)">
+                          {fmtRub(searchResult.steam_baseline.savings_vs_steam_rub)} (−{Math.round(searchResult.steam_baseline.savings_vs_steam_pct || 0)}%)
+                        </strong>
+                      </span>
+                    {:else if searchResult.steam_baseline.verdict === 'cheaper_in_steam'}
+                      <span class="font-semibold" style="color: var(--amber)">
+                        В официальном магазине Steam сейчас выгоднее напрямую ({fmtRub(searchResult.steam_baseline.account_region_price?.price_rub)})
+                      </span>
+                    {:else if searchResult.steam_baseline.verdict === 'steam_unavailable'}
+                      <span class="font-semibold">
+                        В Steam {searchResult.steam_baseline.region} игра недоступна напрямую
+                        {#if searchResult.steam_baseline.cheapest_steam_price}
+                          · минимум в Steam {searchResult.steam_baseline.cheapest_steam_price.region}: {fmtRub(searchResult.steam_baseline.cheapest_steam_price.price_rub)}
+                        {/if}
+                      </span>
+                    {:else}
+                      <span style="color: var(--muted)">Сравнение с витриной Steam выполнено</span>
+                    {/if}
+                  </div>
+
+                  <button type="button" class="ed-btn text-xs" onclick={addCurrentSearchToWishlist}>
+                    ★ В вишлист
+                  </button>
+                </div>
+              {/if}
+
+              <!-- Store Run Telemetry -->
+              <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                {#each searchResult.store_runs || [] as sr (sr.store_id)}
+                  <span
+                    class="px-2 py-1 rounded-md flex items-center gap-1.5"
+                    style="background: var(--surface); border: 1px solid var(--border)"
+                    title={sr.error_detail || sr.status}
+                  >
+                    <span
+                      class="w-1.5 h-1.5 rounded-full"
+                      style="background: {sr.status === 'ok' ? 'var(--ok)' : sr.status === 'empty' ? 'var(--muted)' : 'var(--amber)'}"
+                    ></span>
+                    <span>{sr.store_name}: {sr.offers_count}</span>
+                    <span style="color: var(--muted)">({Math.round(sr.latency_ms)}мс)</span>
+                  </span>
+                {/each}
+                <span class="px-2 py-1" style="color: var(--muted)">
+                  Σ {Math.round(searchResult.latency_total_ms)} мс · {searchResult.effective_matcher}
+                </span>
+              </div>
+            </div>
+
+            <!-- Right 5 cols: SVG Regional & Store Price Comparison -->
+            <div class="xl:col-span-5">
+              <PriceRadar
+                {searchResult}
+                onSelectTab={(t) => {
+                  resultTab = t;
+                }}
+              />
+            </div>
+          </div>
+
+          <!-- EDITORIAL OFFERS TABLE SECTION -->
+          <section class="ed-card p-4 sm:p-5 flex flex-col gap-3.5">
+            <div class="flex flex-wrap items-center gap-1.5 pb-2.5" style="border-bottom: 1px solid var(--border)">
+              {#each [
+                { id: 'account', label: `Для аккаунта (${searchResult.account?.region})`, count: searchResult.account_offers?.length || 0 },
+                { id: 'other', label: 'Другие регионы', count: searchResult.other_region_offers?.length || 0 },
+                { id: 'steam', label: 'Steam по регионам', count: searchResult.steam_regional?.length || 0 },
+                { id: 'rejected', label: 'Отсеянный мусор', count: searchResult.rejected_offers?.length || 0 },
+              ] as sub (sub.id)}
+                <button
+                  type="button"
+                  class="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  style="background: {resultTab === sub.id ? 'var(--accent-soft)' : 'transparent'}; color: {resultTab === sub.id ? 'var(--accent-text)' : 'var(--muted)'}; border: 1px solid {resultTab === sub.id ? 'var(--accent-bd)' : 'transparent'}"
+                  onclick={() => (resultTab = sub.id)}
+                >
+                  <span>{sub.label}</span>
+                  <span class="font-mono tabular text-[11px]">{sub.count}</span>
+                </button>
+              {/each}
+            </div>
+
+            <OffersTable
+              mode={resultTab}
+              items={resultTab === 'account'
+                ? searchResult.account_offers
+                : resultTab === 'other'
+                  ? searchResult.other_region_offers
+                  : searchResult.rejected_offers}
+              steamRegional={searchResult.steam_regional}
+              accountRegion={searchResult.account?.region || 'RU'}
+            />
+          </section>
+        {:else}
+          <!-- Calm Editorial Empty State -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="ed-card p-4 flex flex-col gap-1.5">
+              <span class="ed-kicker">УНИВЕРСАЛЬНЫЙ ПОИСК</span>
+              <p class="text-xs leading-relaxed" style="color: var(--muted)">
+                Запросы с дефисами, двоеточиями и подзаголовками DLC (например, «Against the Storm - Keepers of the Stone») нормализуются в единый канонический вид для всех магазинов.
+              </p>
+            </div>
+            <div class="ed-card p-4 flex flex-col gap-1.5">
+              <span class="ed-kicker">ЧИСТКА ВЫДАЧИ</span>
+              <p class="text-xs leading-relaxed" style="color: var(--muted)">
+                Отсекаем оффлайн-активации, аренду аккаунтов, сторонние лаунчеры и несовместимые региональные ограничения.
+              </p>
+            </div>
+            <div class="ed-card p-4 flex flex-col gap-1.5">
+              <span class="ed-kicker">ИИ-ПАРСЕР ПЛОЩАДОК</span>
+              <p class="text-xs leading-relaxed" style="color: var(--muted)">
+                В разделе «Площадки» достаточно вставить ссылку на поиск магазина — ИИ сам разберёт DOM-карточки и соберёт селекторы.
+              </p>
+            </div>
+          </div>
+        {/if}
+      {/if}
+
+      <!-- ==================== PAGE 2: WISHLIST & HISTORY ==================== -->
+      {#if activeView === 'wishlist'}
+        <header class="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div class="ed-kicker">02 // МОНИТОРИНГ СКИДОК</div>
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
+              Вишлист и журнал проверок
+            </h1>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            {#if wlBatchRunning}
+              <span class="font-mono text-xs px-2.5 py-1.5 rounded-lg" style="background: var(--surface-2); color: var(--accent-text)">
+                Проверка: {wlBatchDone} / {wlBatchTotal}
+              </span>
+              <button type="button" class="ed-btn ed-btn-rose text-xs" onclick={stopBatchWishlistCheck}>
+                ■ Остановить
+              </button>
+            {:else}
+              <button
+                type="button"
+                class="ed-btn text-xs"
+                disabled={!filteredWishlist.length}
+                onclick={() => runBatchWishlistCheck(true)}
+              >
+                ⚡ Быстро (без LLM)
+              </button>
+              <button
+                type="button"
+                class="ed-btn ed-btn-primary text-xs"
+                disabled={!filteredWishlist.length}
+                onclick={() => runBatchWishlistCheck(false)}
+              >
+                ↻ Проверить список
+              </button>
+            {/if}
+          </div>
+        </header>
+
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <section class="xl:col-span-8 ed-card p-4 sm:p-5 flex flex-col gap-4">
+            <div class="p-3 rounded-lg flex flex-wrap items-center gap-2" style="background: var(--surface-2)">
+              <input
+                class="ed-input flex-1 min-w-[180px]"
+                bind:value={wlNewQuery}
+                placeholder="Добавить игру или DLC в вишлист..."
+                onkeydown={(e) => e.key === 'Enter' && addManualWishlist()}
+              />
+              <input
+                type="number"
+                class="ed-input w-36 tabular"
+                bind:value={wlNewTarget}
+                placeholder="Цель ₽ (опц.)"
+              />
+              <button type="button" class="ed-btn ed-btn-primary text-xs" onclick={addManualWishlist}>
+                + Добавить
+              </button>
+              {#if activeAccount?.steam_profile_url || activeAccount?.steam_id64}
+                <button
+                  type="button"
+                  class="ed-btn ed-btn-soft text-xs"
+                  disabled={wlImporting}
+                  onclick={() => importWishlistForAccount(activeAccount.id)}
+                >
+                  {wlImporting ? '⏳ Импорт...' : `↓ Из Steam (${activeAccount.name})`}
+                </button>
+              {/if}
+            </div>
+
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <select class="ed-input !py-1.5 text-xs" bind:value={wlAccountFilter}>
+                  <option value="all">Все аккаунты ({wishlist.length})</option>
+                  {#each accounts as acc (acc.id)}
+                    <option value={String(acc.id)}>{acc.name} ({acc.region})</option>
+                  {/each}
+                </select>
+
+                <input
+                  class="ed-input !py-1.5 text-xs w-44"
+                  bind:value={wlTextFilter}
+                  placeholder="Фильтр по названию..."
+                />
+
+                <select class="ed-input !py-1.5 text-xs" bind:value={wlSort}>
+                  <option value="added_desc">Сначала новые</option>
+                  <option value="best_asc">По лучшей цене ↑</option>
+                  <option value="steam_asc">По цене Steam ↑</option>
+                  <option value="savings_desc">По выгоде vs Steam ↓</option>
+                  <option value="name_asc">По алфавиту А–Я</option>
+                </select>
+
+                <label class="inline-flex items-center gap-1.5 cursor-pointer select-none px-2.5 py-1.5 rounded-lg" style="background: var(--surface-2)">
+                  <input type="checkbox" bind:checked={wlHideOwned} />
+                  <span>Скрыть купленные</span>
+                </label>
+              </div>
+
+              {#if wishlist.length > 0}
+                <button
+                  type="button"
+                  class="ed-btn ed-btn-rose !py-1 !px-2.5 text-xs"
+                  disabled={wlBatchRunning}
+                  onclick={clearWishlistItems}
+                >
+                  Очистить
+                </button>
+              {/if}
+            </div>
+
+            {#if !filteredWishlist.length}
+              <div class="text-xs py-8 text-center" style="color: var(--muted)">
+                Список отслеживания пуст. Добавьте игру выше, из результатов поиска или импортируйте вишлист Steam.
+              </div>
+            {:else}
+              <div class="flex flex-col gap-2">
+                {#each filteredWishlist as item (item.id)}
+                  <div
+                    class="p-3 rounded-lg flex flex-wrap items-center justify-between gap-3"
+                    style="background: var(--surface-2); border: 1px solid {item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub ? 'var(--ok-bd)' : 'var(--border)'}"
+                  >
+                    <div class="flex flex-col gap-1 min-w-0">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          class="font-bold text-sm text-left hover:underline cursor-pointer"
+                          onclick={() => runSearch(item.query)}
+                        >
+                          {item.query}
+                        </button>
+                        {#if item.source === 'steam_wishlist'}
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono" style="background: var(--surface-3); color: var(--accent-text)">
+                            Steam
+                          </span>
+                        {/if}
+                        {#if item.owned_on_accounts?.length}
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--accent-soft); color: var(--accent-text)">
+                            ✓ В библиотеке
+                          </span>
+                        {/if}
+                        {#if item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub}
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--ok-soft); color: var(--ok)">
+                            ЦЕЛЬ ДОСТИГНУТА
+                          </span>
+                        {/if}
+                      </div>
+
+                      <div class="text-[11px] flex flex-wrap items-center gap-2 font-mono tabular" style="color: var(--muted)">
+                        {#if item.target_price_rub}
+                          <span>Цель: ≤ {fmtRub(item.target_price_rub)}</span>
+                        {/if}
+                        {#if item.last_steam_price_rub}
+                          <span>
+                            · Steam: {fmtRub(item.last_steam_price_rub)}
+                            {item.last_steam_discount_pct ? `(−${Math.abs(item.last_steam_discount_pct)}%)` : ''}
+                          </span>
+                        {/if}
+                        {#if item.last_checked_at}
+                          <span>· {fmtDate(item.last_checked_at)}</span>
+                        {/if}
+                      </div>
+                    </div>
+
+                    <div class="flex items-center gap-2">
+                      <div class="text-right font-mono tabular mr-1">
+                        <div class="text-sm font-extrabold" style="color: var(--ok)">
+                          {fmtRub(item.last_best_price_rub)}
+                        </div>
+                        {#if item.last_best_store}
+                          <div class="text-[11px]" style="color: var(--muted)">{item.last_best_store}</div>
+                        {/if}
+                      </div>
+
+                      {#if safeExternalUrl(item.last_best_url)}
+                        <a href={safeExternalUrl(item.last_best_url)} target="_blank" rel="noopener noreferrer" class="ed-btn !py-1.5 !px-2.5 text-xs">
+                          ↗
+                        </a>
+                      {/if}
+                      <button type="button" class="ed-btn !py-1.5 !px-2.5 text-xs" disabled={wlBatchRunning} onclick={() => checkSingleWishlist(item)}>
+                        ↻
+                      </button>
+                      <button type="button" class="ed-btn ed-btn-rose !py-1.5 !px-2.5 text-xs" disabled={wlBatchRunning} onclick={() => removeWishlistItem(item.id)}>
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+
+          <!-- Search History Log -->
+          <section class="xl:col-span-4 ed-card p-4 sm:p-5 flex flex-col gap-3">
+            <div>
+              <div class="ed-kicker">ЖУРНАЛ ЗАПРОСОВ</div>
+              <h2 class="text-base font-bold mt-0.5">Последние проверки</h2>
+            </div>
+
+            {#if !history.length}
+              <div class="text-xs py-6 text-center" style="color: var(--muted)">История поисков пока пуста.</div>
+            {:else}
+              <div class="flex flex-col gap-2 max-h-[540px] overflow-y-auto">
+                {#each history as h (h.id)}
+                  <button
+                    type="button"
+                    class="text-left p-2.5 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-2"
+                    style="background: var(--surface-2); border: 1px solid var(--border)"
+                    onclick={() => openHistoryEntry(h.id)}
+                  >
+                    <div class="min-w-0">
+                      <div class="font-semibold text-xs truncate">{h.query}</div>
+                      <div class="text-[11px] font-mono" style="color: var(--muted)">
+                        {h.account_region} · {h.total_offers} лотов · {fmtDate(h.created_at)}
+                      </div>
+                    </div>
+                    <div class="text-right font-mono tabular shrink-0">
+                      <div class="text-xs font-bold" style="color: var(--accent-text)">{fmtRub(h.best_account_price_rub)}</div>
+                      <div class="text-[10px]" style="color: var(--muted)">{h.best_account_store || '—'}</div>
+                    </div>
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </section>
+        </div>
+      {/if}
+
+      <!-- ==================== PAGE 3: STEAM ACCOUNTS ==================== -->
+      {#if activeView === 'accounts'}
+        <header class="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div class="ed-kicker">03 // ПРОФИЛИ STEAM</div>
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
+              Аккаунты, регионы и синхронизация библиотек
+            </h1>
+          </div>
+          <button type="button" class="ed-btn text-xs" onclick={resetAccForm}>+ Новый аккаунт</button>
+        </header>
+
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <section class="xl:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-3 self-start">
+            {#each accounts as acc (acc.id)}
+              <div
+                class="ed-card p-4 flex flex-col justify-between gap-3"
+                style="border-color: {acc.id === activeAccount?.id ? 'var(--accent-bd)' : 'var(--border)'}"
+              >
+                <div class="flex flex-col gap-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-sm">{acc.name}</span>
+                    <span class="font-mono text-xs px-2 py-0.5 rounded font-bold" style="background: var(--surface-2); color: var(--accent-text)">
+                      {acc.region} · {acc.currency}
+                    </span>
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-mono" style="color: var(--muted)">
+                    <span>{acc.allow_keys ? '✓ Ключи' : '✕ Без ключей'}</span>
+                    <span>· {acc.allow_gifts ? '✓ Гифты' : '✕ Без гифтов'}</span>
+                    {#if acc.is_default}
+                      <span style="color: var(--ok)">· По умолчанию</span>
+                    {/if}
+                  </div>
+
+                  {#if acc.steam_id64 || acc.owned_games_count > 0}
+                    <div class="text-xs px-2.5 py-1.5 rounded-lg font-mono" style="background: var(--surface-2)">
+                      <div>ID64: {acc.steam_id64 || '—'}</div>
+                      <div style="color: var(--ok)">Игр в библиотеке: {acc.owned_games_count || 0}</div>
+                    </div>
+                  {/if}
+
+                  {#if acc.notes}
+                    <div class="text-xs" style="color: var(--muted)">{acc.notes}</div>
+                  {/if}
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    class="ed-btn !py-1 !px-2.5 text-xs {acc.id === activeAccount?.id ? 'ed-btn-soft' : ''}"
+                    onclick={() => {
+                      activeAccountId = acc.id;
+                      showToast(`Активен профиль: ${acc.name}`);
+                    }}
+                  >
+                    {acc.id === activeAccount?.id ? '✓ Активен' : 'Выбрать'}
+                  </button>
+
+                  {#if acc.steam_profile_url || acc.steam_id64}
+                    <button
+                      type="button"
+                      class="ed-btn !py-1 !px-2.5 text-xs"
+                      disabled={accBusyId === acc.id}
+                      onclick={() => syncAccountLibrary(acc)}
+                    >
+                      {accBusyId === acc.id ? '⏳...' : '↻ Библиотека'}
+                    </button>
+                    <button
+                      type="button"
+                      class="ed-btn !py-1 !px-2.5 text-xs"
+                      disabled={wlImporting}
+                      onclick={() => importWishlistForAccount(acc.id)}
+                    >
+                      ↓ Вишлист
+                    </button>
+                  {/if}
+
+                  <button type="button" class="ed-btn !py-1 !px-2.5 text-xs" onclick={() => editAccount(acc)}>
+                    Изм.
+                  </button>
+                  <button type="button" class="ed-btn ed-btn-rose !py-1 !px-2 text-xs" onclick={() => removeAccount(acc)}>
+                    ✕
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </section>
+
+          <section class="xl:col-span-5 ed-card p-4 sm:p-5 flex flex-col gap-3 self-start">
+            <div>
+              <div class="ed-kicker">
+                {accForm.id ? 'РЕДАКТИРОВАНИЕ ПРОФИЛЯ' : 'СОЗДАНИЕ ПРОФИЛЯ'}
+              </div>
+              <h2 class="text-base font-bold mt-0.5">
+                {accForm.id ? accForm.name : 'Добавить аккаунт Steam'}
+              </h2>
+            </div>
+
+            <label class="flex flex-col gap-1 text-xs">
+              <span style="color: var(--muted)">Название аккаунта</span>
+              <input class="ed-input" bind:value={accForm.name} placeholder="Например: Основной РФ / Казахстан" />
+            </label>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Регион магазина Steam</span>
+                <select class="ed-input" bind:value={accForm.region}>
+                  {#each ['RU', 'KZ', 'UA', 'CIS', 'TR', 'AR', 'US', 'EU', 'GLOBAL'] as r (r)}
+                    <option value={r}>{r} — {REGION_LABELS[r] || r}</option>
+                  {/each}
+                </select>
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Валюта кошелька</span>
+                <select class="ed-input" bind:value={accForm.currency}>
+                  {#each ['RUB', 'KZT', 'UAH', 'TRY', 'USD', 'EUR'] as c (c)}
+                    <option value={c}>{c}</option>
+                  {/each}
+                </select>
+              </label>
+            </div>
+
+            <label class="flex flex-col gap-1 text-xs">
+              <span style="color: var(--muted)">Ссылка на публичный профиль Steam или SteamID64</span>
+              <input
+                class="ed-input font-mono text-xs"
+                bind:value={accForm.steam_profile_url}
+                placeholder="https://steamcommunity.com/id/... или 76561198..."
+              />
+            </label>
+
+            <div class="flex flex-wrap items-center gap-4 text-xs py-1">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" bind:checked={accForm.allow_keys} />
+                <span>Разрешить ключи</span>
+              </label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" bind:checked={accForm.allow_gifts} />
+                <span>Разрешить Steam Gifts</span>
+              </label>
+              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" bind:checked={accForm.is_default} />
+                <span>По умолчанию</span>
+              </label>
+            </div>
+
+            <label class="flex flex-col gap-1 text-xs">
+              <span style="color: var(--muted)">Заметка</span>
+              <input class="ed-input" bind:value={accForm.notes} placeholder="Опционально..." />
+            </label>
+
+            <div class="flex items-center gap-2 pt-1">
+              <button type="button" class="ed-btn ed-btn-primary flex-1" onclick={saveAccount}>
+                {accForm.id ? 'Сохранить изменения' : '+ Создать аккаунт'}
+              </button>
+              {#if accForm.id}
+                <button type="button" class="ed-btn" onclick={resetAccForm}>Сброс</button>
+              {/if}
+            </div>
+          </section>
+        </div>
+      {/if}
+
+      <!-- ==================== PAGE 4: STORES & AI CONNECTOR BUILDER ==================== -->
+      {#if activeView === 'stores'}
+        <header class="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <div class="ed-kicker">04 // ИСТОЧНИКИ И ПАРСЕРЫ</div>
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
+              Торговые площадки и ИИ-конструктор парсеров
+            </h1>
+            <p class="text-xs mt-1" style="color: var(--muted)">
+              Включайте встроенные магазины или подключайте новые витрины с автоматическим подбором селекторов через LLM и прослойку чтения страниц.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            class="ed-btn ed-btn-primary"
+            onclick={() => {
+              editingStore = null;
+              storeModalOpen = true;
+            }}
+          >
+            + Добавить площадку
+          </button>
+        </header>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          {#each stores as st (st.id)}
+            <div
+              class="ed-card p-4 flex flex-col justify-between gap-3 transition-opacity"
+              style="opacity: {st.enabled ? 1 : 0.65}"
+            >
+              <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <label class="ed-switch" title={st.enabled ? 'Отключить площадку' : 'Включить площадку'}>
+                      <input
+                        type="checkbox"
+                        checked={st.enabled}
+                        onchange={() => toggleStoreEnabled(st)}
+                      />
+                      <span class="ed-slider"></span>
+                    </label>
+                    <span class="font-bold text-sm truncate">{st.name}</span>
+                  </div>
+                  <span class="font-mono text-[10px] px-2 py-0.5 rounded shrink-0" style="background: var(--surface-2); color: var(--accent-text)">
+                    {st.is_builtin ? 'BUILTIN' : st.kind === 'custom_json' ? 'JSON API' : 'HTML'}
+                  </span>
+                </div>
+
+                {#if st.url_template}
+                  <div class="font-mono text-[11px] truncate" style="color: var(--muted)" title={st.url_template}>
+                    {st.url_template}
+                  </div>
+                {/if}
+                {#if st.notes}
+                  <div class="text-xs leading-snug" style="color: var(--muted)">{st.notes}</div>
+                {/if}
+              </div>
+
+              <div class="flex items-center justify-between gap-2 pt-1">
+                <span class="text-[11px] font-mono" style="color: {st.enabled ? 'var(--ok)' : 'var(--muted)'}">
+                  {st.enabled ? '● Активна' : '○ Отключена'}
+                </span>
+
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="ed-btn !py-1 !px-2.5 text-xs"
+                    onclick={() => {
+                      editingStore = st;
+                      storeModalOpen = true;
+                    }}
+                  >
+                    Настроить / Тест
+                  </button>
+                  {#if !st.is_builtin}
+                    <button
+                      type="button"
+                      class="ed-btn ed-btn-rose !py-1 !px-2 text-xs"
+                      onclick={() => removeCustomStore(st)}
+                    >
+                      ✕
+                    </button>
+                  {/if}
+                </div>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      <!-- ==================== PAGE 5: AI & STEAM API SETTINGS ==================== -->
+      {#if activeView === 'settings'}
+        <header>
+          <div class="ed-kicker">05 // КОНФИГУРАЦИЯ ДВИЖКА</div>
+          <h1 class="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
+            Провайдер LLM, Steam Web API и правила сравнения
+          </h1>
+        </header>
+
+        <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <section class="xl:col-span-7 ed-card p-4 sm:p-5 flex flex-col gap-3.5">
+            <div>
+              <div class="ed-kicker">LLM ENGINE</div>
+              <h2 class="text-base font-bold mt-0.5">Подключение ИИ-модели</h2>
+              <p class="text-xs mt-0.5" style="color: var(--muted)">
+                Используется для фильтрации шумных маркетплейсов и автонастройки CSS/JSON-селекторов новых торговых площадок.
+              </p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Пресет провайдера</span>
+                <select
+                  class="ed-input"
+                  value={setProvider}
+                  onchange={(e) => handleProviderChange(e.currentTarget.value)}
+                >
+                  {#each PROVIDER_PRESETS as p (p.id)}
+                    <option value={p.id}>{p.label}</option>
+                  {/each}
+                </select>
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Base URL (OpenAI-совместимый)</span>
+                <input class="ed-input font-mono text-xs" bind:value={setBaseUrl} />
+              </label>
+            </div>
+
+            <label class="flex flex-col gap-1 text-xs">
+              <div class="flex items-center justify-between">
+                <span style="color: var(--muted)">
+                  API-ключ {isLocalProvider(setProvider, setBaseUrl) ? '(не нужен для локального сервера)' : ''}
+                </span>
+                {#if settings.has_api_key}
+                  <span class="font-mono text-[11px]" style="color: var(--ok)">
+                    Сохранён: {settings.api_key_masked}
+                  </span>
+                {/if}
+              </div>
+              <div class="flex items-center gap-2">
+                <input
+                  type="password"
+                  class="ed-input flex-1 font-mono text-xs"
+                  bind:value={setApiKey}
+                  placeholder={settings.has_api_key ? 'Оставьте пустым, чтобы не менять ключ...' : 'Вставьте API-ключ...'}
+                />
+                {#if settings.has_api_key}
+                  <button
+                    type="button"
+                    class="ed-btn ed-btn-rose text-xs"
+                    onclick={() => clearSavedKeyOnly(false)}
+                  >
+                    Удалить ключ
+                  </button>
+                {/if}
+              </div>
+            </label>
+
+            <div class="flex flex-col gap-1.5 text-xs">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span style="color: var(--muted)">Рабочая модель</span>
+                <button
+                  type="button"
+                  class="ed-btn !py-1 !px-2.5 text-xs"
+                  disabled={loadingModels}
+                  onclick={fetchModelsCatalog}
+                >
+                  {loadingModels ? '⏳ Загрузка...' : '↻ Загрузить список моделей'}
+                </button>
+              </div>
+              <input class="ed-input font-mono text-xs" bind:value={setModel} placeholder="nvidia/nemotron-3.5-super-vl:free" />
+
+              {#if loadedModels.length > 0}
+                <select
+                  class="ed-input font-mono text-xs mt-1"
+                  value={setModel}
+                  onchange={(e) => (setModel = e.currentTarget.value)}
+                >
+                  {#each loadedModels as m (m.id)}
+                    <option value={m.id}>{m.id} {m.name ? `— ${m.name}` : ''}</option>
+                  {/each}
+                </select>
+              {/if}
+            </div>
+
+            {#if setProvider === 'openrouter'}
+              <label class="inline-flex items-center gap-2 text-xs cursor-pointer">
+                <input type="checkbox" bind:checked={setFreeOnly} />
+                <span>Строгая защита <code>:free</code> (блокировать платные модели на OpenRouter)</span>
+              </label>
+            {/if}
+
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button type="button" class="ed-btn ed-btn-soft" disabled={testingLlm} onclick={testLlmConnection}>
+                {testingLlm ? '⏳ Проверка...' : '⚡ Проверить подключение'}
+              </button>
+              <button type="button" class="ed-btn ed-btn-primary" disabled={savingSettings} onclick={() => saveAllSettings(false, false)}>
+                {savingSettings ? 'Сохранение...' : 'Сохранить настройки'}
+              </button>
+            </div>
+
+            {#if llmTestReport}
+              <div
+                class="p-3 rounded-lg text-xs font-mono"
+                style="background: var(--surface-2); border: 1px solid {llmTestReport.ok ? 'var(--ok-bd)' : 'var(--rose-bd)'}"
+              >
+                {#if llmTestReport.ok}
+                  <div style="color: var(--ok)">
+                    ✓ Подключение активно · Модель: {llmTestReport.model_actual} · {Math.round(llmTestReport.latency_ms || 0)} мс
+                  </div>
+                {:else}
+                  <div style="color: var(--rose)">✕ Ошибка: {llmTestReport.error}</div>
+                {/if}
+              </div>
+            {/if}
+          </section>
+
+          <section class="xl:col-span-5 flex flex-col gap-4">
+            <div class="ed-card p-4 sm:p-5 flex flex-col gap-3">
+              <div>
+                <div class="ed-kicker">STEAM WEB API</div>
+                <h2 class="text-base font-bold mt-0.5">Ключ Steam Web API (опционально)</h2>
+                <p class="text-xs mt-0.5" style="color: var(--muted)">
+                  Позволяет надёжно синхронизировать библиотеку игр даже при закрытом анонимном XML-фиде Steam.
+                </p>
+              </div>
+
+              <div class="flex items-center justify-between text-xs">
+                <span style="color: var(--muted)">Статус ключа:</span>
+                <span class="font-mono" style="color: {settings.has_steam_api_key ? 'var(--ok)' : 'var(--muted)'}">
+                  {settings.has_steam_api_key ? settings.steam_api_key_masked : 'Не задан'}
+                </span>
+              </div>
+
+              <div class="flex items-center gap-2">
+                <input
+                  type="password"
+                  class="ed-input flex-1 font-mono text-xs"
+                  bind:value={setSteamKey}
+                  placeholder="Steam Web API Key..."
+                />
+                {#if settings.has_steam_api_key}
+                  <button
+                    type="button"
+                    class="ed-btn ed-btn-rose text-xs"
+                    onclick={() => clearSavedKeyOnly(true)}
+                  >
+                    Очистить
+                  </button>
+                {/if}
+              </div>
+            </div>
+
+            <div class="ed-card p-4 sm:p-5 flex flex-col gap-3">
+              <div>
+                <div class="ed-kicker">ПРАВИЛА ОТБОРА</div>
+                <h2 class="text-base font-bold mt-0.5">Параметры по умолчанию</h2>
+              </div>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">
+                  Порог рекомендации Deluxe / GOTY над Standard: <strong class="font-mono" style="color: var(--accent-text)">+{setDeltaPct}%</strong>
+                </span>
+                <input type="range" min="0" max="50" step="1" bind:value={setDeltaPct} />
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Режим фильтрации по умолчанию</span>
+                <select class="ed-input" bind:value={setDefMatcher}>
+                  <option value="hybrid_all">Гибрид (Префильтр + LLM)</option>
+                  <option value="openrouter_full">Полный LLM-анализ</option>
+                  <option value="deterministic">Только локальные правила</option>
+                </select>
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Региональный режим по умолчанию</span>
+                <select class="ed-input" bind:value={setDefSearch}>
+                  <option value="compare_all">Аккаунт + сравнение регионов</option>
+                  <option value="account_only">Строго регион аккаунта</option>
+                  <option value="custom_regions">Свой список регионов</option>
+                </select>
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">Fallback-модели (через запятую при 429)</span>
+                <input
+                  class="ed-input font-mono text-xs"
+                  bind:value={setFallbacks}
+                  placeholder="google/gemma-3-27b-it:free, meta-llama/llama-3.3-70b-instruct:free"
+                />
+              </label>
+
+              <button
+                type="button"
+                class="ed-btn ed-btn-primary w-full"
+                disabled={savingSettings}
+                onclick={() => saveAllSettings(false, false)}
+              >
+                Сохранить все параметры
+              </button>
+            </div>
+          </section>
+        </div>
+      {/if}
+    </div>
+  </main>
+
+  <!-- Modals -->
+  <CommandPalette
+    open={cmdOpen}
+    {accounts}
+    activeAccountId={activeAccount?.id ?? null}
+    {theme}
+    onClose={() => (cmdOpen = false)}
+    onNavigate={(v) => navigateTo(v)}
+    onSelectAccount={(id) => {
+      activeAccountId = id;
+      showToast('Активный аккаунт переключён');
+    }}
+    onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+    onQuickSearch={(q) => runSearch(q)}
+    onOpenNewStore={() => {
+      activeView = 'stores';
+      editingStore = null;
+      storeModalOpen = true;
+    }}
+  />
+
+  <StoreModal
+    open={storeModalOpen}
+    initialStore={editingStore}
+    onClose={() => (storeModalOpen = false)}
+    onSaved={async () => {
+      stores = await api('/api/stores');
+      showToast('Площадка сохранена');
+    }}
+  />
+</div>

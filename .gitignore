@@ -21,3 +21,6 @@ dist/
 release/
 *.spec
 *.egg-info/
+
+# Frontend build dependencies
+frontend/node_modules/

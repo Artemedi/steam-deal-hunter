@@ -33,7 +33,7 @@ echo Creating virtual environment in .venv...
 if errorlevel 1 goto fail
 echo Installing dependencies...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
-".venv\Scripts\python.exe" -m pip install .
+".venv\Scripts\python.exe" -m pip install -e .
 if errorlevel 1 goto fail
 
 :run_app

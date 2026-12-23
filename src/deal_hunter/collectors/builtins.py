@@ -13,6 +13,7 @@ from deal_hunter.collectors.base import (
     parse_discount,
     parse_price_and_currency,
 )
+from deal_hunter.matchers.rules import canonicalize_search_query
 from deal_hunter.models import Offer, StoreConfig, StoreRunMeta
 
 
@@ -43,9 +44,10 @@ def _slug_platform_hint(href: str, img_src: str) -> str | None:
 
 async def collect_plati(query: str, store: StoreConfig, timeout: float = 15.0) -> tuple[list[Offer], StoreRunMeta]:
     started = time.perf_counter()
+    search_term = canonicalize_search_query(query)
     params = urlencode(
         {
-            "query": query,
+            "query": search_term,
             "pagesize": store.limit,
             "pagenum": 1,
             "visibleOnly": "true",
@@ -87,6 +89,14 @@ async def collect_plati(query: str, store: StoreConfig, timeout: float = 15.0) -
                         price_rub = float(price_raw) if price_raw is not None else None
                     except (TypeError, ValueError):
                         price_rub = None
+                    try:
+                        s_rating = float(item["seller_rating"]) if item.get("seller_rating") not in (None, "") else None
+                    except (TypeError, ValueError):
+                        s_rating = None
+                    try:
+                        n_sold = int(float(item["numsold"])) if item.get("numsold") not in (None, "") else None
+                    except (TypeError, ValueError):
+                        n_sold = None
                     offers.append(
                         Offer(
                             offer_id=f"{store.id}:{item_id}",
@@ -100,8 +110,8 @@ async def collect_plati(query: str, store: StoreConfig, timeout: float = 15.0) -
                             native_currency="RUB",
                             url=item.get("url") or f"https://plati.market/itm/{item_id}",
                             seller=item.get("seller_name"),
-                            seller_rating=float(item["seller_rating"]) if item.get("seller_rating") is not None else None,
-                            num_sold=int(item["numsold"]) if item.get("numsold") is not None else None,
+                            seller_rating=s_rating,
+                            num_sold=n_sold,
                         )
                     )
                 return offers, StoreRunMeta(
@@ -129,8 +139,9 @@ async def collect_plati(query: str, store: StoreConfig, timeout: float = 15.0) -
 
 async def collect_igrovoy_rt(query: str, store: StoreConfig, timeout: float = 15.0) -> tuple[list[Offer], StoreRunMeta]:
     started = time.perf_counter()
+    search_term = canonicalize_search_query(query)
     base_url = "https://igrovoy.rt.ru"
-    url = f"{base_url}/search?search={quote_plus(query)}"
+    url = f"{base_url}/search?search={quote_plus(search_term)}"
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
             resp = await client.get(url)
@@ -235,7 +246,8 @@ async def collect_igrovoy_rt(query: str, store: StoreConfig, timeout: float = 15
 
 async def collect_iwillplay(query: str, store: StoreConfig, timeout: float = 15.0) -> tuple[list[Offer], StoreRunMeta]:
     started = time.perf_counter()
-    url = f"https://iwillplay.ru/games?search={quote_plus(query)}"
+    search_term = canonicalize_search_query(query)
+    url = f"https://iwillplay.ru/games?search={quote_plus(search_term)}"
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
             resp = await client.get(url)
@@ -310,7 +322,7 @@ async def collect_iwillplay(query: str, store: StoreConfig, timeout: float = 15.
                     native_currency="RUB",
                     original_price_rub=orig_rub,
                     discount_percent=discount,
-                    url=href,
+                    url=urljoin("https://iwillplay.ru", href),
                     seller="iwillplay.ru (агрегатор)",
                     raw_meta={"slug": slug, "slug_platform_hint": "Steam"},
                 )
@@ -340,10 +352,11 @@ async def collect_iwillplay(query: str, store: StoreConfig, timeout: float = 15.
 async def collect_antibot_probe(query: str, store: StoreConfig, timeout: float = 10.0) -> tuple[list[Offer], StoreRunMeta]:
     """Single polite GET probe for ggsel / keysforgamers. Never bypasses anti-bot."""
     started = time.perf_counter()
+    search_term = canonicalize_search_query(query)
     if store.kind == "builtin_ggsel":
-        url = f"https://ggsel.net/search/{quote(query)}"
+        url = f"https://ggsel.net/search/{quote(search_term)}"
     else:
-        url = f"https://keysforgamers.com/ru/buy-game-keys?name={quote_plus(query)}"
+        url = f"https://keysforgamers.com/ru/buy-game-keys?name={quote_plus(search_term)}"
     try:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=DEFAULT_HEADERS) as client:
             resp = await client.get(url)

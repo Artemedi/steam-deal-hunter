@@ -10,35 +10,69 @@ from rapidfuzz import fuzz
 
 from deal_hunter.collectors.base import DEFAULT_HEADERS
 from deal_hunter.fx import FxConverter
-from deal_hunter.models import Offer, SteamRegionalPrice, StoreConfig, StoreRunMeta
+from deal_hunter.matchers.rules import (
+    DLC_ONLY_RE,
+    ROMAN_MAP,
+    canonicalize_search_query,
+    has_sequel_mismatch,
+    query_targets_dlc,
+)
+from deal_hunter.models import Offer, SteamRegionalPrice, StoreRunMeta
 
 STEAM_SEARCH_URL = "https://store.steampowered.com/api/storesearch/"
 REGIONS = ["RU", "KZ", "UA", "US"]
 
+ALLOWED_STEAM_EDITION_TAILS_RE = re.compile(
+    r"^(?:edition|goty|game\s+of\s+(?:the\s+)?year(?:\s+edition)?|remastered|remake|"
+    r"complete(?:\s+edition)?|deluxe(?:\s+edition)?|ultimate(?:\s+edition)?|"
+    r"definitive(?:\s+edition)?|enhanced(?:\s+edition)?|anniversary(?:\s+edition)?|"
+    r"director\s*s?\s+cut)$",
+    re.I,
+)
+
 
 def _norm(s: str) -> str:
-    s = re.sub(r"[®™©]", "", (s or "").lower())
-    s = re.sub(r"[:\-—–/·•|+_.,!?()\[\]{}\"']", " ", s)
+    s = (s or "").lower()
+    s = re.sub(r"(?<=\w)[’‘`'](?=\w)", "", s)
+    s = re.sub(r"[®™©«»“”„\"'`]", " ", s)
+    s = re.sub(r"[:\-—–―/·•|+_.,!?()\[\]{}\\]", " ", s)
     s = re.sub(r"\bthe\b", " ", s)
-    return " ".join(s.split())
+    return " ".join(ROMAN_MAP.get(tok, tok) for tok in s.split())
 
 
-def _is_exact_steam_game(query: str, name: str) -> bool:
+def _is_exact_steam_game(query: str, name: str, item_type: str = "") -> bool:
     qn = _norm(query)
     nn = _norm(name)
+    if not qn or not nn:
+        return False
+
+    is_dlc_q = query_targets_dlc(query)
+    itype = (item_type or "").strip().lower()
+
     if any(bad in nn for bad in ("soundtrack", "demo", "gamepack", "artbook", "ost")) and not any(
         bad in qn for bad in ("soundtrack", "demo", "gamepack", "artbook", "ost")
     ):
         return False
+
+    if not is_dlc_q:
+        if itype in ("dlc", "music", "demo"):
+            return False
+        if DLC_ONLY_RE.search(name) and qn != nn:
+            return False
+
+    if has_sequel_mismatch(query, name):
+        return False
+
     if qn == nn:
         return True
-    if nn.startswith(qn) and len(nn) - len(qn) <= 18:
-        # Avoid matching sequels like "Kingdom Come: Deliverance II" for "Kingdom Come: Deliverance"
+
+    if nn.startswith(qn + " "):
         tail = nn[len(qn) :].strip()
-        if tail and tail.split()[0] in ("2", "ii", "3", "iii", "4", "iv", "silksong", "nightreign"):
-            return False
-        return True
-    return fuzz.ratio(qn, nn) >= 88
+        if ALLOWED_STEAM_EDITION_TAILS_RE.match(tail):
+            return True
+        return False
+
+    return fuzz.ratio(qn, nn) >= 90
 
 
 async def fetch_steam_regional_prices(
@@ -47,16 +81,19 @@ async def fetch_steam_regional_prices(
     rates: dict[str, float],
     regions: list[str] | None = None,
     timeout: float = 12.0,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[list[SteamRegionalPrice], list[Offer], StoreRunMeta]:
     started = time.perf_counter()
+    search_term = canonicalize_search_query(query)
     target_regions = regions or REGIONS
     regional_rows: list[SteamRegionalPrice] = []
     offers: list[Offer] = []
     errors: list[str] = []
+    matched_types: dict[str, str] = {}
 
     async def _fetch_cc(client: httpx.AsyncClient, cc: str) -> SteamRegionalPrice:
         try:
-            url = f"{STEAM_SEARCH_URL}?term={quote_plus(query)}&l=russian&cc={cc}"
+            url = f"{STEAM_SEARCH_URL}?term={quote_plus(search_term)}&l=russian&cc={cc}"
             resp = await client.get(url)
             if resp.status_code != 200:
                 errors.append(f"{cc}:HTTP {resp.status_code}")
@@ -64,7 +101,7 @@ async def fetch_steam_regional_prices(
             items = resp.json().get("items") or []
             chosen = None
             for it in items:
-                if _is_exact_steam_game(query, it.get("name", "")):
+                if _is_exact_steam_game(search_term, it.get("name", ""), str(it.get("type") or "")):
                     chosen = it
                     break
             if not chosen:
@@ -75,6 +112,7 @@ async def fetch_steam_regional_prices(
                     note="Не продаётся напрямую в этом регионе Steam",
                 )
             app_id = int(chosen["id"]) if chosen.get("id") else None
+            matched_types[cc] = str(chosen.get("type") or "app").lower()
             title = str(chosen.get("name", "")).strip()
             item_url = f"https://store.steampowered.com/app/{app_id}/" if app_id else ""
             price_obj = chosen.get("price")
@@ -92,9 +130,20 @@ async def fetch_steam_regional_prices(
             final_val = float(price_obj.get("final", 0)) / 100.0
             init_val = float(price_obj.get("initial", 0)) / 100.0
             disc = None
-            if init_val > final_val > 0:
+            if init_val > final_val >= 0 and init_val > 0:
                 disc = -round((1.0 - final_val / init_val) * 100)
             price_rub = fx.to_rub(final_val, curr, rates)
+            if price_rub is None:
+                return SteamRegionalPrice(
+                    region=cc,
+                    currency=curr,
+                    app_id=app_id,
+                    native_price=final_val,
+                    title=title,
+                    url=item_url,
+                    available=False,
+                    note=f"Нет курса конвертации для {curr}",
+                )
             return SteamRegionalPrice(
                 region=cc,
                 currency=curr,
@@ -112,7 +161,7 @@ async def fetch_steam_regional_prices(
             errors.append(f"{cc}:{type(exc).__name__}")
             return SteamRegionalPrice(region=cc, currency="", available=False, note=str(exc))
 
-    async with httpx.AsyncClient(timeout=timeout, headers=DEFAULT_HEADERS) as client:
+    async with httpx.AsyncClient(timeout=timeout, headers=DEFAULT_HEADERS, transport=transport) as client:
         regional_rows = list(await asyncio.gather(*(_fetch_cc(client, cc) for cc in target_regions)))
 
     for row in regional_rows:
@@ -144,6 +193,7 @@ async def fetch_steam_regional_prices(
                         "steam_official_region": row.region,
                         "region_tag": region_tag,
                         "steam_app_id": row.app_id,
+                        "steam_item_type": matched_types.get(row.region, "app"),
                     },
                 )
             )

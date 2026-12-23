@@ -9,13 +9,16 @@ from urllib.parse import quote_plus, urljoin
 import httpx
 from bs4 import BeautifulSoup, Tag
 
+import json
 from deal_hunter.collectors.base import (
     DEFAULT_HEADERS,
     detect_antibot_challenge,
     parse_discount,
     parse_price_and_currency,
 )
+from deal_hunter.collectors.page_reader import UnsafeStoreUrlError, safe_fetch_url
 from deal_hunter.fx import FxConverter
+from deal_hunter.matchers.rules import canonicalize_search_query
 from deal_hunter.models import Offer, StoreConfig, StoreRunMeta
 
 AUTO_CARD_SELECTORS = [
@@ -33,8 +36,9 @@ PRICE_TEXT_RE = re.compile(r"\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|₸|₴|₺|\$|
 
 
 def _format_url(template: str, query: str) -> str:
+    clean_q = canonicalize_search_query(query)
     if "{query}" in template:
-        return template.replace("{query}", quote_plus(query))
+        return template.replace("{query}", quote_plus(clean_q))
     return template
 
 
@@ -111,7 +115,11 @@ def parse_custom_html(
             link = node.select_one("a[href]")
 
         href = (link.get("href", "") if link else "").strip()
+        if href and href.lower().startswith(("javascript:", "data:", "vbscript:", "mailto:", "file:")):
+            continue
         full_url = urljoin(base_url, href) if href else base_url
+        if not full_url.lower().startswith(("http://", "https://")):
+            continue
         if full_url in seen_urls and href:
             continue
         if href:
@@ -136,13 +144,18 @@ def parse_custom_html(
         if not title or len(title) < 2:
             continue
 
-        price_text = ""
+        price_el: Tag | None = None
         if store.price_selector:
-            pel = node.select_one(store.price_selector)
-            price_text = pel.get_text(" ", strip=True) if pel else ""
-        if not price_text:
-            pel = node.select_one("[class*='price'], [class*='cost']")
-            price_text = pel.get_text(" ", strip=True) if pel else node.get_text(" ", strip=True)
+            price_el = node.select_one(store.price_selector)
+        if price_el is None:
+            price_el = node.select_one("[class*='price'], [class*='cost']")
+
+        target_for_price = price_el if price_el is not None else node
+        # Ignore struck-through old prices (<s>, <del>, <strike>) when extracting current price
+        price_clone = BeautifulSoup(str(target_for_price), "lxml")
+        for old_tag in price_clone.find_all(["s", "del", "strike"]):
+            old_tag.decompose()
+        price_text = price_clone.get_text(" ", strip=True)
 
         native_price, native_curr = parse_price_and_currency(price_text, store.default_currency)
         price_rub = fx.to_rub(native_price, native_curr, rates)
@@ -235,13 +248,18 @@ def parse_custom_json(
             or item.get("link")
             or ""
         ).strip()
+        if raw_url.lower().startswith(("javascript:", "data:", "vbscript:", "file:")):
+            continue
         full_url = urljoin(base_url, raw_url) if raw_url else base_url
+        if not full_url.lower().startswith(("http://", "https://")):
+            continue
         desc = str(
             (_get_nested(item, store.desc_field) if store.desc_field else None)
             or item.get("description")
             or ""
         ).strip()
-        item_id = item.get("id") or hashlib.md5(f"{title}:{idx}".encode("utf-8")).hexdigest()[:8]
+        raw_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(item.get("id") or ""))[:48].strip("_")
+        item_id = raw_id or hashlib.md5(f"{title}:{idx}".encode("utf-8")).hexdigest()[:8]
         offers.append(
             Offer(
                 offer_id=f"{store.id}:{item_id}",
@@ -274,35 +292,38 @@ async def collect_custom_store(
         headers["Accept"] = "application/json"
 
     try:
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
-            resp = await client.get(url)
+        status_code, final_url, _, body_text = await safe_fetch_url(
+            url,
+            headers=headers,
+            timeout=timeout,
+        )
         latency = round((time.perf_counter() - started) * 1000, 1)
-        marker = detect_antibot_challenge(resp.status_code, resp.text)
+        marker = detect_antibot_challenge(status_code, body_text)
         if marker:
             return [], StoreRunMeta(
                 store_id=store.id,
                 store_name=store.name,
                 kind=store.kind,
                 status="blocked_antibot",
-                http_status=resp.status_code,
+                http_status=status_code,
                 latency_ms=latency,
                 error_detail=marker,
             )
-        if resp.status_code != 200:
+        if status_code != 200:
             return [], StoreRunMeta(
                 store_id=store.id,
                 store_name=store.name,
                 kind=store.kind,
                 status="error",
-                http_status=resp.status_code,
+                http_status=status_code,
                 latency_ms=latency,
-                error_detail=f"HTTP {resp.status_code}",
+                error_detail=f"HTTP {status_code}",
             )
 
         if store.kind == "custom_json":
-            offers = parse_custom_json(resp.json(), str(resp.url), query, store, fx, rates)
+            offers = parse_custom_json(json.loads(body_text), final_url, query, store, fx, rates)
         else:
-            offers = parse_custom_html(resp.text, str(resp.url), query, store, fx, rates)
+            offers = parse_custom_html(body_text, final_url, query, store, fx, rates)
 
         return offers, StoreRunMeta(
             store_id=store.id,
@@ -313,6 +334,15 @@ async def collect_custom_store(
             latency_ms=latency,
             offers_count=len(offers),
             error_detail=None if offers else "Карточки товаров не найдены. Укажите CSS-селекторы или JSON-поля.",
+        )
+    except UnsafeStoreUrlError as exc:
+        return [], StoreRunMeta(
+            store_id=store.id,
+            store_name=store.name,
+            kind=store.kind,
+            status="error",
+            latency_ms=round((time.perf_counter() - started) * 1000, 1),
+            error_detail=str(exc),
         )
     except Exception as exc:
         return [], StoreRunMeta(

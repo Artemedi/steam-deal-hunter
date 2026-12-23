@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from deal_hunter.collectors.steam_profile import normalize_game_title
 from deal_hunter.models import (
@@ -162,13 +165,24 @@ class Database:
         self._lock = threading.RLock()
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            yield conn
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_db(self) -> None:
         with self._lock, self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
             conn.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS settings (
@@ -348,6 +362,10 @@ class Database:
                 fallbacks = DEFAULT_FALLBACK_MODELS
         except Exception:
             fallbacks = DEFAULT_FALLBACK_MODELS
+        try:
+            delta_pct = max(0, min(100, int(data.get("edition_delta_pct", "15"))))
+        except (TypeError, ValueError):
+            delta_pct = 15
         return {
             "api_key": str(data.get("api_key", "")).strip(),
             "api_provider": str(data.get("api_provider", "openrouter")).strip() or "openrouter",
@@ -356,7 +374,7 @@ class Database:
             "model": str(data.get("model", DEFAULT_MODEL)).strip() or DEFAULT_MODEL,
             "fallback_models": [str(m).strip() for m in fallbacks if str(m).strip()],
             "free_only": data.get("free_only", "1") == "1",
-            "edition_delta_pct": max(0, min(100, int(data.get("edition_delta_pct", "15")))),
+            "edition_delta_pct": delta_pct,
             "default_matcher_mode": data.get("default_matcher_mode", "hybrid_all"),
             "default_search_mode": data.get("default_search_mode", "compare_all"),
         }
@@ -378,24 +396,44 @@ class Database:
             default_search_mode=raw["default_search_mode"],
         )
 
+    @staticmethod
+    def _url_origin(url: str) -> tuple[str, str, int | None]:
+        p = urlparse((url or "").strip())
+        return (p.scheme.lower(), (p.hostname or "").lower(), p.port)
+
     def update_settings(self, upd: AppSettingsUpdate) -> AppSettingsPublic:
         with self._lock, self._connect() as conn:
-            if upd.clear_api_key:
+            cur_base_row = conn.execute("SELECT value FROM settings WHERE key = 'api_base_url'").fetchone()
+            cur_base = str(cur_base_row["value"]).strip() if cur_base_row else "https://openrouter.ai/api/v1"
+
+            new_base: str | None = None
+            if upd.api_base_url is not None and upd.api_base_url.strip():
+                candidate_base = upd.api_base_url.strip().rstrip("/")
+                parsed_base = urlparse(candidate_base)
+                if parsed_base.scheme.lower() not in ("http", "https") or not parsed_base.hostname:
+                    raise ValueError("Base URL должен начинаться с http:// или https:// и содержать имя хоста.")
+                if parsed_base.fragment or parsed_base.query or parsed_base.username or parsed_base.password:
+                    raise ValueError("Base URL не должен содержать query-параметры, #-фрагмент или user:pass@.")
+                new_base = candidate_base
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_base_url', ?)",
+                    (new_base,),
+                )
+
+            has_new_key = bool(upd.api_key is not None and upd.api_key.strip())
+            origin_changed = new_base is not None and self._url_origin(new_base) != self._url_origin(cur_base)
+
+            if upd.clear_api_key or (origin_changed and not has_new_key):
                 conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_key', '')")
-            elif upd.api_key is not None and upd.api_key.strip():
+            elif has_new_key:
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_key', ?)",
-                    (upd.api_key.strip(),),
+                    (upd.api_key.strip(),),  # type: ignore[union-attr]
                 )
             if upd.api_provider is not None and upd.api_provider.strip():
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_provider', ?)",
                     (upd.api_provider.strip(),),
-                )
-            if upd.api_base_url is not None and upd.api_base_url.strip():
-                conn.execute(
-                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_base_url', ?)",
-                    (upd.api_base_url.strip().rstrip("/"),),
                 )
             if upd.clear_steam_api_key:
                 conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('steam_api_key', '')")
@@ -574,14 +612,21 @@ class Database:
 
     def delete_account(self, account_id: int) -> bool:
         with self._lock, self._connect() as conn:
+            total_accounts = int(conn.execute("SELECT COUNT(*) FROM steam_accounts").fetchone()[0])
+            target = conn.execute("SELECT id FROM steam_accounts WHERE id = ?", (account_id,)).fetchone()
+            if not target:
+                return False
+            if total_accounts <= 1:
+                raise ValueError("Нельзя удалить единственный оставшийся аккаунт.")
             conn.execute("DELETE FROM account_owned_games WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM wishlist WHERE account_id = ? AND source = 'steam_wishlist'", (account_id,))
+            conn.execute("UPDATE wishlist SET account_id = NULL WHERE account_id = ?", (account_id,))
             cur = conn.execute("DELETE FROM steam_accounts WHERE id = ?", (account_id,))
-            conn.commit()
             if cur.rowcount and conn.execute("SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1").fetchone()[0] == 0:
                 first = conn.execute("SELECT id FROM steam_accounts ORDER BY id ASC LIMIT 1").fetchone()
                 if first:
                     conn.execute("UPDATE steam_accounts SET is_default = 1 WHERE id = ?", (first["id"],))
-                    conn.commit()
+            conn.commit()
             return bool(cur.rowcount)
 
     # ---------- Owned Games Cache ----------
@@ -770,15 +815,89 @@ class Database:
             last_checked_at=row["last_checked_at"],
         )
 
+    def _attach_owned_accounts_batch(self, conn: sqlite3.Connection, items: list[WishlistItem]) -> None:
+        if not items:
+            return
+        app_ids = sorted({int(it.steam_app_id) for it in items if it.steam_app_id})
+        norm_names = sorted({n for n in (normalize_game_title(it.query) for it in items) if n})
+
+        by_app: dict[int, list[OwnedOnAccount]] = {}
+        by_name: dict[str, list[OwnedOnAccount]] = {}
+
+        if app_ids:
+            ph = ",".join("?" for _ in app_ids)
+            rows = conn.execute(
+                f"""
+                SELECT g.app_id, a.id, a.name, a.region
+                FROM account_owned_games g
+                JOIN steam_accounts a ON a.id = g.account_id
+                WHERE g.app_id IN ({ph})
+                ORDER BY a.is_default DESC, a.id ASC
+                """,
+                app_ids,
+            ).fetchall()
+            for r in rows:
+                by_app.setdefault(int(r["app_id"]), []).append(
+                    OwnedOnAccount(
+                        account_id=int(r["id"]),
+                        account_name=r["name"],
+                        account_region=r["region"],
+                        matched_by="app_id",
+                    )
+                )
+
+        if norm_names:
+            ph = ",".join("?" for _ in norm_names)
+            rows = conn.execute(
+                f"""
+                SELECT g.name_norm, a.id, a.name, a.region
+                FROM account_owned_games g
+                JOIN steam_accounts a ON a.id = g.account_id
+                WHERE g.name_norm IN ({ph})
+                ORDER BY a.is_default DESC, a.id ASC
+                """,
+                norm_names,
+            ).fetchall()
+            for r in rows:
+                by_name.setdefault(str(r["name_norm"]), []).append(
+                    OwnedOnAccount(
+                        account_id=int(r["id"]),
+                        account_name=r["name"],
+                        account_region=r["region"],
+                        matched_by="title",
+                    )
+                )
+
+        for it in items:
+            merged: dict[int, OwnedOnAccount] = {}
+            if it.steam_app_id and int(it.steam_app_id) in by_app:
+                for oa in by_app[int(it.steam_app_id)]:
+                    merged[oa.account_id] = oa
+            qnorm = normalize_game_title(it.query)
+            if qnorm and qnorm in by_name:
+                for oa in by_name[qnorm]:
+                    if oa.account_id not in merged:
+                        merged[oa.account_id] = oa
+            it.owned_on_accounts = list(merged.values())
+
     def list_wishlist(self) -> list[WishlistItem]:
         with self._lock, self._connect() as conn:
             rows = conn.execute("SELECT * FROM wishlist ORDER BY id DESC").fetchall()
             items = [self._row_to_wishlist(r) for r in rows]
-        for it in items:
-            it.owned_on_accounts = self.find_owned_accounts(it.steam_app_id, it.query)
-        return items
+            self._attach_owned_accounts_batch(conn, items)
+            return items
+
+    def get_wishlist_item(self, item_id: int) -> WishlistItem | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM wishlist WHERE id = ?", (item_id,)).fetchone()
+            if not row:
+                return None
+            items = [self._row_to_wishlist(row)]
+            self._attach_owned_accounts_batch(conn, items)
+            return items[0]
 
     def add_wishlist(self, item: WishlistItem) -> WishlistItem:
+        q_norm = normalize_game_title(item.query)
         with self._lock, self._connect() as conn:
             existing = None
             if item.steam_app_id:
@@ -787,10 +906,16 @@ class Database:
                     (item.account_id, int(item.steam_app_id)),
                 ).fetchone()
             if not existing:
-                existing = conn.execute(
-                    "SELECT * FROM wishlist WHERE COALESCE(account_id, -1) = COALESCE(?, -1) AND LOWER(query) = LOWER(?)",
-                    (item.account_id, item.query.strip()),
-                ).fetchone()
+                candidates = conn.execute(
+                    "SELECT * FROM wishlist WHERE COALESCE(account_id, -1) = COALESCE(?, -1)",
+                    (item.account_id,),
+                ).fetchall()
+                for cand in candidates:
+                    if cand["query"].strip().lower() == item.query.strip().lower() or (
+                        q_norm and normalize_game_title(cand["query"]) == q_norm
+                    ):
+                        existing = cand
+                        break
             if existing:
                 conn.execute(
                     """
@@ -959,12 +1084,10 @@ class Database:
 
     # ---------- Search History ----------
     def save_search_history(self, resp: SearchResponse) -> int:
-        best_acc_price = resp.best_standard.offer.price_rub if resp.best_standard else (
-            resp.best_expanded.offer.price_rub if resp.best_expanded else None
-        )
-        best_acc_store = resp.best_standard.offer.source_name if resp.best_standard else (
-            resp.best_expanded.offer.source_name if resp.best_expanded else ""
-        )
+        candidates = [x for x in (resp.best_standard, resp.best_expanded) if x and x.offer.price_rub is not None]
+        best_acc = min(candidates, key=lambda x: float(x.offer.price_rub)) if candidates else None
+        best_acc_price = best_acc.offer.price_rub if best_acc else None
+        best_acc_store = best_acc.offer.source_name if best_acc else ""
         best_other_price = resp.best_other_region.offer.price_rub if resp.best_other_region else None
         best_other_region = resp.best_other_region.verdict.region_tag if resp.best_other_region else ""
         total = len(resp.account_offers) + len(resp.other_region_offers) + len(resp.rejected_offers)

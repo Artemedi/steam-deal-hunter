@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from deal_hunter.collectors.page_reader import UnsafeStoreUrlError, validate_public_http_url
 from deal_hunter.collectors.steam_profile import SteamProfileError
 from deal_hunter.db import Database
 from deal_hunter.fx import FxConverter
@@ -32,7 +35,39 @@ if IS_FROZEN:
     DEFAULT_DB_PATH = Path(sys.executable).resolve().parent / "data" / "deal_hunter.db"
 else:
     STATIC_DIR = PACKAGE_DIR / "static"
-    DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "deal_hunter.db"
+    _env_db = os.environ.get("DEAL_HUNTER_DB_PATH", "").strip()
+    if _env_db:
+        DEFAULT_DB_PATH = Path(_env_db).resolve()
+    elif "site-packages" in PACKAGE_DIR.parts:
+        DEFAULT_DB_PATH = Path.cwd().resolve() / "data" / "deal_hunter.db"
+    else:
+        DEFAULT_DB_PATH = PROJECT_ROOT / "data" / "deal_hunter.db"
+
+_CYR_MAP = str.maketrans(
+    {
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+        "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+        "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+        "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+        "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+    }
+)
+
+
+def slugify_store_id(raw: str) -> str:
+    translit = (raw or "").strip().lower().translate(_CYR_MAP)
+    slug = re.sub(r"[^a-z0-9_]+", "_", translit).strip("_")
+    return slug[:40] or "custom_store"
+
+
+def _same_url_origin(a: str, b: str) -> bool:
+    pa = urlparse((a or "").strip().rstrip("/"))
+    pb = urlparse((b or "").strip().rstrip("/"))
+    return (pa.scheme.lower(), (pa.hostname or "").lower(), pa.port) == (
+        pb.scheme.lower(),
+        (pb.hostname or "").lower(),
+        pb.port,
+    )
 
 
 class OpenRouterTestRequest(BaseModel):
@@ -53,12 +88,20 @@ class StoreTestRequest(BaseModel):
     query: str = "Terraria"
 
 
+class StoreAnalyzeRequest(BaseModel):
+    url: str = Field(default="", max_length=2048)
+    query: str = Field(default="Terraria", max_length=200)
+    raw_content: str | None = Field(default=None, max_length=2_500_000)
+    use_reader_fallback: bool = False
+
+
 def create_app(
     db_path: Path | None = None,
     openrouter_client: OpenRouterClient | None = None,
     fx_converter: FxConverter | None = None,
+    allowed_hosts: set[str] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Steam Deal Hunter", version="0.1.0")
+    app = FastAPI(title="Steam Deal Hunter", version="0.2.0")
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
@@ -68,12 +111,58 @@ def create_app(
     app.state.service = service
     app.state.openrouter = or_client
 
-    if STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    trusted_hosts = {
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "[::1]",
+        "test",
+        "testserver",
+    }
+    if allowed_hosts:
+        trusted_hosts |= {h.strip().lower() for h in allowed_hosts if h.strip()}
+
+    @app.middleware("http")
+    async def localhost_security_guard(request: Request, call_next):
+        # 1. Host header validation against DNS Rebinding
+        raw_host = (request.headers.get("host") or "").strip().lower()
+        if raw_host:
+            parsed_host = (urlparse(f"http://{raw_host}").hostname or "").lower().rstrip(".")
+            if "*" not in trusted_hosts and parsed_host not in trusted_hosts:
+                return JSONResponse(
+                    status_code=421,
+                    content={"detail": f"Недоверенный заголовок Host ('{parsed_host}'). Доступ отклонён (защита от DNS Rebinding)."},
+                )
+
+        # 2. Cross-Origin / CSRF guard on /api/*
+        if request.url.path.startswith("/api/"):
+            sec_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+            if sec_site == "cross-site":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Межсайтовый запрос к локальному API заблокирован (Sec-Fetch-Site)."},
+                )
+            origin = (request.headers.get("origin") or "").strip()
+            if origin:
+                if origin.lower() == "null":
+                    return JSONResponse(status_code=403, content={"detail": "Запрос с Origin: null заблокирован."})
+                origin_host = (urlparse(origin).hostname or "").lower().rstrip(".")
+                if "*" not in trusted_hosts and origin_host not in trusted_hosts:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": f"Запрос с внешнего Origin ('{origin_host}') заблокирован."},
+                    )
+
+        return await call_next(request)
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR), check_dir=False), name="static")
 
     @app.get("/")
     async def index():
-        return FileResponse(STATIC_DIR / "index.html")
+        idx = STATIC_DIR / "index.html"
+        if not idx.exists():
+            raise HTTPException(status_code=503, detail="Статический фронтенд не собран (выполните npm run build в frontend/).")
+        return FileResponse(idx)
 
     @app.get("/api/bootstrap")
     async def bootstrap():
@@ -95,15 +184,17 @@ def create_app(
 
     @app.put("/api/settings")
     async def update_settings(upd: AppSettingsUpdate):
-        return db.update_settings(upd)
+        try:
+            return db.update_settings(upd)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     @app.get("/api/openrouter/models")
     async def list_openrouter_models(
         free_only: bool = Query(default=True),
-        base_url: str | None = Query(default=None),
     ):
         raw = db.get_raw_settings()
-        eff_base = (base_url or raw["api_base_url"]).strip()
+        eff_base = raw["api_base_url"].strip()
         try:
             models = await or_client.list_models(
                 free_only=free_only,
@@ -112,13 +203,28 @@ def create_app(
             )
             return {"models": models, "count": len(models), "base_url": eff_base}
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Не удалось загрузить модели ({eff_base}): {exc}")
+            raise HTTPException(status_code=502, detail=f"Не удалось загрузить модели ({eff_base}): {type(exc).__name__}")
 
     @app.post("/api/llm/models")
     async def list_llm_models_post(req: LlmModelsRequest):
         raw = db.get_raw_settings()
         eff_base = (req.api_base_url or raw["api_base_url"]).strip()
-        eff_key = req.api_key.strip() if req.api_key and req.api_key.strip() else raw["api_key"]
+        try:
+            p = urlparse(eff_base)
+            if p.scheme.lower() not in ("http", "https") or not p.hostname or p.fragment or p.query or p.username:
+                raise HTTPException(status_code=400, detail="Некорректный Base URL провайдера LLM.")
+        except HTTPException:
+            raise
+        except Exception:
+            raise HTTPException(status_code=400, detail="Некорректный Base URL провайдера LLM.")
+
+        if req.api_key and req.api_key.strip():
+            eff_key = req.api_key.strip()
+        elif _same_url_origin(eff_base, raw["api_base_url"]):
+            eff_key = raw["api_key"]
+        else:
+            eff_key = ""
+
         eff_free = req.free_only if req.free_only is not None else raw["free_only"]
         try:
             models = await or_client.list_models(
@@ -128,13 +234,21 @@ def create_app(
             )
             return {"models": models, "count": len(models), "base_url": eff_base}
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"Не удалось загрузить модели ({eff_base}): {exc}")
+            raise HTTPException(status_code=502, detail=f"Не удалось загрузить модели ({eff_base}): {type(exc).__name__}")
 
     @app.post("/api/openrouter/test")
     async def test_openrouter(req: OpenRouterTestRequest):
         raw = db.get_raw_settings()
-        api_key = req.api_key.strip() if req.api_key and req.api_key.strip() else raw["api_key"]
         base_url = req.api_base_url.strip() if req.api_base_url and req.api_base_url.strip() else raw["api_base_url"]
+        p = urlparse(base_url)
+        if p.scheme.lower() not in ("http", "https") or not p.hostname or p.fragment or p.query or p.username:
+            return {"ok": False, "error": "Некорректный Base URL провайдера LLM."}
+        if req.api_key and req.api_key.strip():
+            api_key = req.api_key.strip()
+        elif _same_url_origin(base_url, raw["api_base_url"]):
+            api_key = raw["api_key"]
+        else:
+            api_key = ""
         model = req.model.strip() if req.model and req.model.strip() else raw["model"]
         free_only = req.free_only if req.free_only is not None else raw["free_only"]
         return await or_client.test_connection(api_key=api_key, model=model, free_only=free_only, base_url=base_url)
@@ -159,7 +273,11 @@ def create_app(
 
     @app.delete("/api/accounts/{account_id}")
     async def delete_account(account_id: int):
-        if not db.delete_account(account_id):
+        try:
+            deleted = db.delete_account(account_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not deleted:
             raise HTTPException(status_code=404, detail="Аккаунт не найден.")
         return {"ok": True}
 
@@ -190,14 +308,35 @@ def create_app(
     async def create_store(store: StoreConfig):
         if not store.name.strip():
             raise HTTPException(status_code=400, detail="Название площадки обязательно.")
-        if store.kind in ("custom_html", "custom_json") and not store.url_template.strip():
-            raise HTTPException(status_code=400, detail="Для своей площадки нужен URL-шаблон поиска с {query}.")
-        slug = re.sub(r"[^a-z0-9_]+", "_", (store.id or store.name).lower()).strip("_")
-        if not slug:
-            slug = "custom_store"
-        store.id = slug
-        if not store.is_builtin and store.kind not in ("custom_html", "custom_json"):
+        store.is_builtin = False
+        if store.kind not in ("custom_html", "custom_json"):
             store.kind = "custom_html"
+        if not store.url_template.strip():
+            raise HTTPException(status_code=400, detail="Для своей площадки нужен URL-шаблон поиска с {query}.")
+        try:
+            validate_public_http_url(store.url_template.replace("{query}", "Terraria"), resolve_dns=False)
+        except (UnsafeStoreUrlError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+        explicit_id = bool(store.id and store.id.strip())
+        base_slug = slugify_store_id(store.id if explicit_id else store.name)
+        existing = db.get_store(base_slug)
+        if existing and existing.is_builtin:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Идентификатор '{base_slug}' зарезервирован встроенной площадкой '{existing.name}'.",
+            )
+        if existing and not explicit_id:
+            suffix = 2
+            while db.get_store(f"{base_slug}_{suffix}") is not None:
+                suffix += 1
+            base_slug = f"{base_slug}_{suffix}"
+        elif existing and explicit_id:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Площадка с идентификатором '{base_slug}' уже существует.",
+            )
+        store.id = base_slug
         return db.upsert_store(store)
 
     @app.put("/api/stores/{store_id}")
@@ -209,6 +348,13 @@ def create_app(
         store.is_builtin = existing.is_builtin
         if existing.is_builtin:
             store.kind = existing.kind
+        elif store.kind in ("custom_html", "custom_json"):
+            if not store.url_template.strip():
+                raise HTTPException(status_code=400, detail="Для своей площадки нужен URL-шаблон поиска с {query}.")
+            try:
+                validate_public_http_url(store.url_template.replace("{query}", "Terraria"), resolve_dns=False)
+            except (UnsafeStoreUrlError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         return db.upsert_store(store)
 
     @app.delete("/api/stores/{store_id}")
@@ -219,9 +365,25 @@ def create_app(
 
     @app.post("/api/stores/test")
     async def test_store(req: StoreTestRequest):
-        if req.store.kind in ("custom_html", "custom_json") and not req.store.url_template.strip():
-            raise HTTPException(status_code=400, detail="Укажите URL-шаблон с {query}.")
+        if req.store.kind in ("custom_html", "custom_json"):
+            if not req.store.url_template.strip():
+                raise HTTPException(status_code=400, detail="Укажите URL-шаблон с {query}.")
+            try:
+                validate_public_http_url(req.store.url_template.replace("{query}", "Terraria"), resolve_dns=False)
+            except (UnsafeStoreUrlError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
         return await service.test_store(req.store, query=req.query or "Terraria")
+
+    @app.post("/api/stores/analyze")
+    async def analyze_store(req: StoreAnalyzeRequest):
+        if not (req.url and req.url.strip()) and not (req.raw_content and req.raw_content.strip()):
+            raise HTTPException(status_code=400, detail="Укажите URL поиска площадки или вставьте HTML/JSON-код.")
+        return await service.analyze_store_page(
+            url=req.url,
+            query=req.query or "Terraria",
+            raw_content=req.raw_content,
+            use_reader_fallback=req.use_reader_fallback,
+        )
 
     # ---------- Search ----------
     @app.post("/api/search")
@@ -266,8 +428,7 @@ def create_app(
 
     @app.post("/api/wishlist/{item_id}/check")
     async def check_wishlist_item(item_id: int, matcher_mode: str | None = Query(default=None)):
-        items = db.list_wishlist()
-        target = next((i for i in items if i.id == item_id), None)
+        target = db.get_wishlist_item(item_id)
         if not target:
             raise HTTPException(status_code=404, detail="Позиция вишлиста не найдена.")
         raw = db.get_raw_settings()
@@ -280,7 +441,8 @@ def create_app(
                 matcher_mode=eff_matcher,
             )
         )
-        best = resp.best_standard or resp.best_expanded
+        candidates = [x for x in (resp.best_standard, resp.best_expanded) if x and x.offer.price_rub is not None]
+        best = min(candidates, key=lambda x: float(x.offer.price_rub)) if candidates else None
         acc_steam = resp.steam_baseline.account_region_price if resp.steam_baseline else None
         db.update_wishlist_price(
             item_id=item_id,
@@ -292,10 +454,7 @@ def create_app(
             steam_discount_pct=acc_steam.discount_percent if acc_steam else None,
             steam_app_id=resp.steam_app_id,
         )
-        updated = next((i for i in db.list_wishlist() if i.id == item_id), None)
+        updated = db.get_wishlist_item(item_id)
         return {"item": updated.model_dump() if updated else None, "search": resp.model_dump()}
 
     return app
-
-
-app = create_app()

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import re
 import time
 from datetime import datetime, timezone
 
@@ -10,7 +12,12 @@ from deal_hunter.collectors.builtins import (
     collect_iwillplay,
     collect_plati,
 )
-from deal_hunter.collectors.custom_store import collect_custom_store
+from deal_hunter.collectors.custom_store import (
+    collect_custom_store,
+    parse_custom_html,
+    parse_custom_json,
+)
+from deal_hunter.collectors.page_reader import read_store_page
 from deal_hunter.collectors.steam_profile import (
     SteamProfileError,
     fetch_owned_games,
@@ -22,12 +29,19 @@ from deal_hunter.collectors.steam_store import REGIONS as DEFAULT_STEAM_REGIONS
 from deal_hunter.collectors.steam_store import fetch_steam_regional_prices
 from deal_hunter.db import Database
 from deal_hunter.fx import FxConverter
-from deal_hunter.matchers.openrouter import OpenRouterClient, is_local_url
+from deal_hunter.matchers.openrouter import OpenRouterClient, _sanitize, is_local_url
 from deal_hunter.matchers.rules import (
+    ACCOUNT_BODY_RE,
+    BONUS_FOOTER_RE,
+    NON_STEAM_BODY_LINE_RE,
+    STEAM_POSITIVE_RE,
+    canonicalize_search_query,
     evaluate_offer_deterministic,
+    expand_custom_regions,
     find_matching_accounts,
     hard_prefilter_offer,
     is_offer_compatible_with_account,
+    query_targets_dlc,
 )
 from deal_hunter.models import (
     EvaluatedOffer,
@@ -52,28 +66,43 @@ class DealHunterService:
     async def _run_store(
         self, query: str, store: StoreConfig, rates: dict[str, float]
     ) -> tuple[list[Offer], StoreRunMeta, list[SteamRegionalPrice]]:
-        if store.kind == "builtin_steam":
-            regions = list(DEFAULT_STEAM_REGIONS)
-            for acc in self.db.list_accounts():
-                cc = region_to_steam_cc(acc.region)
-                if cc not in regions:
-                    regions.append(cc)
-            reg_rows, offers, meta = await fetch_steam_regional_prices(query, self.fx, rates, regions=regions)
-            return offers, meta, reg_rows
-        if store.kind == "builtin_plati":
-            offers, meta = await collect_plati(query, store)
+        started = time.perf_counter()
+        try:
+            if store.kind == "builtin_steam":
+                regions = list(DEFAULT_STEAM_REGIONS)
+                for acc in self.db.list_accounts():
+                    cc = region_to_steam_cc(acc.region)
+                    if cc not in regions:
+                        regions.append(cc)
+                reg_rows, offers, meta = await fetch_steam_regional_prices(query, self.fx, rates, regions=regions)
+                return offers, meta, reg_rows
+            if store.kind == "builtin_plati":
+                offers, meta = await collect_plati(query, store)
+                return offers, meta, []
+            if store.kind == "builtin_igrovoy_rt":
+                offers, meta = await collect_igrovoy_rt(query, store)
+                return offers, meta, []
+            if store.kind == "builtin_iwillplay":
+                offers, meta = await collect_iwillplay(query, store)
+                return offers, meta, []
+            if store.kind in ("builtin_ggsel", "builtin_keysforgamers"):
+                offers, meta = await collect_antibot_probe(query, store)
+                return offers, meta, []
+            offers, meta = await collect_custom_store(query, store, self.fx, rates)
             return offers, meta, []
-        if store.kind == "builtin_igrovoy_rt":
-            offers, meta = await collect_igrovoy_rt(query, store)
-            return offers, meta, []
-        if store.kind == "builtin_iwillplay":
-            offers, meta = await collect_iwillplay(query, store)
-            return offers, meta, []
-        if store.kind in ("builtin_ggsel", "builtin_keysforgamers"):
-            offers, meta = await collect_antibot_probe(query, store)
-            return offers, meta, []
-        offers, meta = await collect_custom_store(query, store, self.fx, rates)
-        return offers, meta, []
+        except Exception as exc:
+            return (
+                [],
+                StoreRunMeta(
+                    store_id=store.id,
+                    store_name=store.name,
+                    kind=store.kind,
+                    status="error",
+                    latency_ms=round((time.perf_counter() - started) * 1000, 1),
+                    error_detail=f"{type(exc).__name__}: {exc}",
+                ),
+                [],
+            )
 
     async def test_store(self, store: StoreConfig, query: str = "Terraria") -> dict:
         rates, fx_source = await self.fx.get_rates()
@@ -87,7 +116,8 @@ class DealHunterService:
 
     async def search(self, req: SearchRequest) -> SearchResponse:
         started = time.perf_counter()
-        query = req.query.strip()
+        display_query = req.query.strip()
+        query = canonicalize_search_query(display_query) or display_query
         raw_settings = self.db.get_raw_settings()
         accounts = self.db.list_accounts()
         active_account = self.db.get_account(req.account_id)
@@ -123,6 +153,11 @@ class DealHunterService:
                 seen_ids.add(o.offer_id)
                 dedup_offers.append(o)
 
+        # Determine whether the user is explicitly searching for a DLC / expansion
+        is_dlc_query = query_targets_dlc(query) or any(
+            (so.raw_meta or {}).get("steam_item_type") == "dlc" for so in steam_official_offers
+        )
+
         # Determine effective matcher
         has_llm_access = bool(raw_settings["api_key"]) or is_local_url(raw_settings["api_base_url"])
         effective_matcher = req.matcher_mode
@@ -139,7 +174,7 @@ class DealHunterService:
         llm_candidates: list[Offer] = []
         llm_meta: dict = {"calls": 0, "retries_429": 0, "errors": 0, "models_used": [], "latency_ms": 0.0}
 
-        if effective_matcher == "hybrid_all":
+        if effective_matcher in ("hybrid_all", "openrouter_full"):
             for o in dedup_offers:
                 pre = hard_prefilter_offer(query, o)
                 if pre is not None:
@@ -147,11 +182,9 @@ class DealHunterService:
                     verdict_map[o.offer_id] = pre
                 else:
                     llm_candidates.append(o)
-        elif effective_matcher == "openrouter_full":
-            llm_candidates = list(dedup_offers)
         else:
             for o in dedup_offers:
-                verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o)
+                verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
 
         if llm_candidates and effective_matcher in ("hybrid_all", "openrouter_full"):
             llm_verdicts, llm_meta = await self.openrouter.evaluate_offers(
@@ -166,18 +199,40 @@ class DealHunterService:
             if llm_verdicts:
                 for o in llm_candidates:
                     if o.offer_id in llm_verdicts:
-                        verdict_map[o.offer_id] = llm_verdicts[o.offer_id]
+                        v_cand = llm_verdicts[o.offer_id]
+                        # Post-guard against prompt injection attempting to legalize offline accounts or non-Steam launchers
+                        clean_desc = BONUS_FOOTER_RE.sub("", o.description or "").strip()
+                        if v_cand.is_valid_steam_game and ACCOUNT_BODY_RE.search(clean_desc):
+                            v_cand = OfferVerdict(
+                                offer_id=o.offer_id,
+                                is_valid_steam_game=False,
+                                edition_tier="other",
+                                delivery_type="account_offline",
+                                region_tag="OTHER",
+                                filter_stage="prefilter",
+                                reason="guard:body_account_or_region_swap",
+                            )
+                        elif v_cand.is_valid_steam_game and NON_STEAM_BODY_LINE_RE.search(clean_desc) and not STEAM_POSITIVE_RE.search(o.title or ""):
+                            v_cand = OfferVerdict(
+                                offer_id=o.offer_id,
+                                is_valid_steam_game=False,
+                                edition_tier="other",
+                                delivery_type="other",
+                                region_tag="OTHER",
+                                filter_stage="prefilter",
+                                reason="guard:wrong_platform",
+                            )
+                        verdict_map[o.offer_id] = v_cand
                     else:
-                        verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o)
+                        verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
             else:
-                # Graceful fallback if OpenRouter fails (e.g. all free models 429)
                 notice = (
                     f"OpenRouter не вернул ответ ({llm_meta.get('error') or 'ошибка'}). "
                     "Выполнен автоматический fallback на локальный детерминированный фильтр."
                 )
                 effective_matcher = f"{effective_matcher}->deterministic_fallback"
                 for o in llm_candidates:
-                    verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o)
+                    verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
 
         # Official Steam regional listings are authoritative
         for so in steam_official_offers:
@@ -197,7 +252,8 @@ class DealHunterService:
         other_region_offers: list[EvaluatedOffer] = []
         rejected_offers: list[EvaluatedOffer] = []
 
-        custom_region_set = {r.upper() for r in req.custom_regions if r.strip()}
+        custom_region_set = expand_custom_regions(req.custom_regions)
+        allowed_tiers = ("standard", "expanded", "dlc") if is_dlc_query else ("standard", "expanded")
 
         for o in all_combined:
             v = verdict_map.get(o.offer_id) or OfferVerdict(
@@ -209,19 +265,22 @@ class DealHunterService:
                 filter_stage="deterministic",
                 reason="unclassified",
             )
-            v.matched_accounts = find_matching_accounts(accounts, v)
-            compat = is_offer_compatible_with_account(active_account, v)
+            v.matched_accounts = find_matching_accounts(accounts, v, allow_dlc=is_dlc_query, offer=o)
+            compat = is_offer_compatible_with_account(active_account, v, allow_dlc=is_dlc_query, offer=o)
             v.is_compatible_with_account = compat
             eo = EvaluatedOffer(offer=o, verdict=v)
 
-            if not v.is_valid_steam_game or v.edition_tier not in ("standard", "expanded"):
+            if not v.is_valid_steam_game or v.edition_tier not in allowed_tiers:
                 rejected_offers.append(eo)
             elif compat:
                 account_offers.append(eo)
             else:
                 if req.search_mode == "compare_all":
                     other_region_offers.append(eo)
-                elif req.search_mode == "custom_regions" and v.region_tag in custom_region_set:
+                elif req.search_mode == "custom_regions" and (
+                    v.region_tag in custom_region_set
+                    or str((o.raw_meta or {}).get("steam_official_region") or "").upper() in custom_region_set
+                ):
                     other_region_offers.append(eo)
                 else:
                     rejected_offers.append(eo)
@@ -229,8 +288,14 @@ class DealHunterService:
         account_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
         other_region_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
 
-        # Resolve Steam AppID and check ownership across all synced Steam accounts
-        steam_app_id: int | None = next((r.app_id for r in steam_regional if r.app_id), None)
+        # Resolve Steam AppID (prefer account region first)
+        acc_cc = region_to_steam_cc(active_account.region)
+        available_steam = [r for r in steam_regional if r.available and r.price_rub is not None]
+        acc_steam_row = next((r for r in available_steam if r.region.upper() == acc_cc), None)
+        steam_app_id: int | None = (
+            (acc_steam_row.app_id if acc_steam_row and acc_steam_row.app_id else None)
+            or next((r.app_id for r in steam_regional if r.app_id), None)
+        )
         if steam_app_id is None:
             steam_app_id = next(
                 (int(o.raw_meta["steam_app_id"]) for o in steam_official_offers if (o.raw_meta or {}).get("steam_app_id")),
@@ -238,36 +303,46 @@ class DealHunterService:
             )
         owned_on_accounts = self.db.find_owned_accounts(steam_app_id, query)
 
-        # Compute Steam baseline comparison ("is it actually cheaper than official Steam?")
-        acc_cc = region_to_steam_cc(active_account.region)
-        available_steam = [r for r in steam_regional if r.available and r.price_rub is not None]
-        acc_steam_row = next((r for r in available_steam if r.region.upper() == acc_cc), None)
         cheapest_steam_row = (
-            min(available_steam, key=lambda r: float(r.price_rub or 1e12)) if available_steam else None
+            min(available_steam, key=lambda r: float(r.price_rub if r.price_rub is not None else 1e12))
+            if available_steam
+            else None
         )
-        baseline_rub = float(acc_steam_row.price_rub) if acc_steam_row and acc_steam_row.price_rub else None
+        baseline_rub = float(acc_steam_row.price_rub) if acc_steam_row and acc_steam_row.price_rub is not None else None
 
-        if baseline_rub and baseline_rub > 0:
+        if baseline_rub is not None and baseline_rub > 0:
             for eo in account_offers + other_region_offers:
                 if eo.offer.source != "steam_official" and eo.offer.price_rub is not None:
                     diff = float(eo.offer.price_rub) - baseline_rub
                     eo.vs_steam_rub = round(diff, 1)
                     eo.vs_steam_pct = round((diff / baseline_rub) * 100.0, 1)
 
+        # Prefer same-tier (standard/dlc) third-party offer for Steam baseline comparison
         best_third_party = next(
+            (
+                e
+                for e in account_offers
+                if e.offer.source != "steam_official"
+                and e.offer.price_rub is not None
+                and e.verdict.edition_tier in ("standard", "dlc")
+            ),
+            None,
+        ) or next(
             (e for e in account_offers if e.offer.source != "steam_official" and e.offer.price_rub is not None),
             None,
         )
+
         steam_baseline: SteamBaseline | None = None
         if steam_regional or best_third_party:
             s_rub: float | None = None
             s_pct: float | None = None
-            if acc_steam_row and acc_steam_row.price_rub and best_third_party and best_third_party.offer.price_rub is not None:
-                diff = float(acc_steam_row.price_rub) - float(best_third_party.offer.price_rub)
+            if acc_steam_row and acc_steam_row.price_rub is not None and best_third_party and best_third_party.offer.price_rub is not None:
+                st_p = float(acc_steam_row.price_rub)
+                diff = st_p - float(best_third_party.offer.price_rub)
                 s_rub = round(diff, 1)
-                s_pct = round((diff / float(acc_steam_row.price_rub)) * 100.0, 1)
+                s_pct = round((diff / st_p) * 100.0, 1) if st_p > 0 else 0.0
                 verdict_str = "cheaper_on_stores" if diff > 1 else "cheaper_in_steam"
-            elif acc_steam_row and acc_steam_row.price_rub:
+            elif acc_steam_row and acc_steam_row.price_rub is not None:
                 verdict_str = "no_store_offers"
             else:
                 verdict_str = "steam_unavailable"
@@ -284,29 +359,37 @@ class DealHunterService:
                 verdict=verdict_str,
             )
 
-        best_std = next((e for e in account_offers if e.verdict.edition_tier == "standard" and e.offer.price_rub), None)
-        best_exp = next((e for e in account_offers if e.verdict.edition_tier == "expanded" and e.offer.price_rub), None)
+        best_std = next(
+            (e for e in account_offers if e.verdict.edition_tier in ("standard", "dlc") and e.offer.price_rub is not None),
+            None,
+        )
+        best_exp = next(
+            (e for e in account_offers if e.verdict.edition_tier == "expanded" and e.offer.price_rub is not None),
+            None,
+        )
 
         delta_pct = raw_settings["edition_delta_pct"]
         recommended_edition: EvaluatedOffer | None = None
-        if best_exp is not None:
-            if best_std is None:
+        if best_exp is not None and best_exp.offer.price_rub is not None:
+            if best_std is None or best_std.offer.price_rub is None:
                 recommended_edition = best_exp
-            elif float(best_exp.offer.price_rub or 0) <= float(best_std.offer.price_rub or 0) * (1.0 + delta_pct / 100.0):
+            elif float(best_exp.offer.price_rub) <= float(best_std.offer.price_rub) * (1.0 + delta_pct / 100.0):
                 recommended_edition = best_exp
 
-        best_other = next((e for e in other_region_offers if e.offer.price_rub), None)
+        best_other = next((e for e in other_region_offers if e.offer.price_rub is not None), None)
         savings_rub: float | None = None
         savings_pct: float | None = None
-        best_acc_any = best_std or best_exp
-        if best_other and best_acc_any and best_other.offer.price_rub and best_acc_any.offer.price_rub:
-            diff = float(best_acc_any.offer.price_rub) - float(best_other.offer.price_rub)
-            if diff > 1:
+        acc_candidates = [x for x in (best_std, best_exp) if x and x.offer.price_rub is not None]
+        best_acc_any = min(acc_candidates, key=lambda x: float(x.offer.price_rub)) if acc_candidates else None
+        if best_other and best_acc_any and best_other.offer.price_rub is not None and best_acc_any.offer.price_rub is not None:
+            acc_p = float(best_acc_any.offer.price_rub)
+            diff = acc_p - float(best_other.offer.price_rub)
+            if diff > 1 and acc_p > 0:
                 savings_rub = round(diff, 1)
-                savings_pct = round(diff / float(best_acc_any.offer.price_rub) * 100.0, 1)
+                savings_pct = round(diff / acc_p * 100.0, 1)
 
         response = SearchResponse(
-            query=query,
+            query=display_query,
             steam_app_id=steam_app_id,
             owned_on_accounts=owned_on_accounts,
             steam_baseline=steam_baseline,
@@ -382,4 +465,160 @@ class DealHunterService:
             "account_name": acc.name,
             "steam_id64": steam_id64,
             **stats,
+        }
+
+    async def analyze_store_page(
+        self,
+        url: str = "",
+        query: str = "Terraria",
+        raw_content: str | None = None,
+        use_reader_fallback: bool = False,
+        page_transport=None,
+    ) -> dict:
+        started = time.perf_counter()
+        page = await read_store_page(
+            url_input=url,
+            sample_query=query,
+            raw_content=raw_content,
+            use_reader_fallback=use_reader_fallback,
+            transport=page_transport,
+        )
+        if not page.ok or page.distilled is None:
+            return {
+                "ok": False,
+                "layer_used": page.layer_used,
+                "status_code": page.status_code,
+                "antibot_marker": page.antibot_marker,
+                "error": page.error or "Не удалось прочитать страницу площадки.",
+                "notes": page.notes,
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+            }
+
+        distilled = page.distilled
+        raw_settings = self.db.get_raw_settings()
+        has_llm = bool(raw_settings["api_key"]) or is_local_url(raw_settings["api_base_url"])
+
+        digest = {
+            "url_template": page.url_template,
+            "sample_query": page.sample_query,
+            "detected_kind": distilled.detected_kind,
+            "site_title": distilled.site_title,
+            "detected_currency": distilled.detected_currency,
+            "candidate_groups": distilled.candidate_groups,
+            "json_sample": distilled.json_sample,
+            "dom_excerpt": distilled.dom_excerpt[:1800] if not distilled.candidate_groups else "",
+        }
+
+        notes = list(page.notes)
+        source_engine = "heuristic"
+        model_used = ""
+        explanation = "Конфигурация подобрана структурным анализатором DOM/JSON."
+        confidence = "medium"
+
+        chosen_fields = dict(distilled.heuristic_config)
+
+        if has_llm:
+            llm_cfg, llm_meta = await self.openrouter.suggest_store_config(
+                digest=digest,
+                api_key=raw_settings["api_key"],
+                model=raw_settings["model"],
+                fallback_models=raw_settings["fallback_models"],
+                free_only=raw_settings["free_only"],
+                base_url=raw_settings["api_base_url"],
+            )
+            if llm_cfg:
+                source_engine = "llm"
+                model_used = str(llm_meta.get("model_used") or raw_settings["model"])
+                confidence = str(llm_cfg.get("confidence") or "high")
+                explanation = _sanitize(str(llm_cfg.get("explanation") or "Селекторы определены ИИ-моделью."), 240)
+                valid_curr = {"RUB", "KZT", "UAH", "TRY", "USD", "EUR"}
+                curr_raw = str(llm_cfg.get("default_currency") or distilled.detected_currency).upper()
+                chosen_fields = {
+                    "kind": "custom_json" if str(llm_cfg.get("kind")) == "custom_json" else "custom_html",
+                    "name": str(llm_cfg.get("name") or distilled.heuristic_config.get("name") or "Custom Store").strip()[:40],
+                    "default_currency": curr_raw if curr_raw in valid_curr else "RUB",
+                    "card_selector": str(llm_cfg.get("card_selector") or "").strip(),
+                    "title_selector": str(llm_cfg.get("title_selector") or "").strip(),
+                    "price_selector": str(llm_cfg.get("price_selector") or "").strip(),
+                    "link_selector": str(llm_cfg.get("link_selector") or "").strip(),
+                    "desc_selector": str(llm_cfg.get("desc_selector") or "").strip(),
+                    "items_path": str(llm_cfg.get("items_path") or "").strip(),
+                    "title_field": str(llm_cfg.get("title_field") or "").strip(),
+                    "price_field": str(llm_cfg.get("price_field") or "").strip(),
+                    "url_field": str(llm_cfg.get("url_field") or "").strip(),
+                    "desc_field": str(llm_cfg.get("desc_field") or "").strip(),
+                }
+            else:
+                notes.append(f"LLM не ответила ({llm_meta.get('error') or 'ошибка'}) — применён локальный DOM-анализатор.")
+        else:
+            notes.append("API-ключ ИИ не задан — селекторы подобраны встроенным структурным анализатором DOM/JSON.")
+
+        builtin_ids = {s.id for s in self.db.list_stores() if s.is_builtin}
+
+        def _build_store(cfg_dict: dict) -> StoreConfig:
+            slug = re.sub(r"[^a-z0-9_]+", "_", str(cfg_dict.get("name") or "custom_store").lower()).strip("_") or "custom_store"
+            if slug in builtin_ids:
+                slug = f"custom_{slug}"
+            return StoreConfig(
+                id=slug,
+                name=str(cfg_dict.get("name") or "Custom Store"),
+                kind="custom_json" if cfg_dict.get("kind") == "custom_json" else "custom_html",
+                enabled=True,
+                is_builtin=False,
+                url_template=page.url_template or "https://example.com/search?q={query}",
+                default_currency=cfg_dict.get("default_currency") or "RUB",
+                limit=12,
+                card_selector=cfg_dict.get("card_selector", ""),
+                title_selector=cfg_dict.get("title_selector", ""),
+                price_selector=cfg_dict.get("price_selector", ""),
+                link_selector=cfg_dict.get("link_selector", ""),
+                desc_selector=cfg_dict.get("desc_selector", ""),
+                items_path=cfg_dict.get("items_path", ""),
+                title_field=cfg_dict.get("title_field", ""),
+                price_field=cfg_dict.get("price_field", ""),
+                url_field=cfg_dict.get("url_field", ""),
+                desc_field=cfg_dict.get("desc_field", ""),
+                notes=f"Автонастройка ({source_engine})",
+            )
+
+        rates, _ = await self.fx.get_rates()
+
+        def _dry_run(st_cfg: StoreConfig) -> list[Offer]:
+            try:
+                if st_cfg.kind == "custom_json":
+                    return parse_custom_json(json.loads(page.raw_body), page.final_url, page.sample_query, st_cfg, self.fx, rates)
+                return parse_custom_html(page.raw_body, page.final_url, page.sample_query, st_cfg, self.fx, rates)
+            except Exception:
+                return []
+
+        candidate_store = _build_store(chosen_fields)
+        preview_offers = _dry_run(candidate_store)
+        priced_count = sum(1 for o in preview_offers if o.price_rub is not None and o.price_rub > 0)
+
+        # Self-healing check: if LLM selectors extracted 0 priced offers, test deterministic DOM heuristic
+        if priced_count == 0 and source_engine == "llm":
+            heur_store = _build_store(distilled.heuristic_config)
+            heur_offers = _dry_run(heur_store)
+            heur_priced = sum(1 for o in heur_offers if o.price_rub is not None and o.price_rub > 0)
+            if heur_priced > 0:
+                candidate_store = heur_store
+                preview_offers = heur_offers
+                source_engine = "llm+heuristic_fallback"
+                notes.append("Селекторы ИИ не извлекли цены на живом DOM — автоматически применены проверенные селекторы карточки.")
+
+        return {
+            "ok": True,
+            "source_engine": source_engine,
+            "model_used": model_used,
+            "confidence": confidence,
+            "explanation": explanation,
+            "layer_used": page.layer_used,
+            "url_template": candidate_store.url_template,
+            "final_url": page.final_url,
+            "sample_query": page.sample_query,
+            "suggested_store": candidate_store.model_dump(),
+            "offers_extracted": len(preview_offers),
+            "sample_offers": [o.model_dump() for o in preview_offers[:8]],
+            "notes": notes,
+            "latency_ms": round((time.perf_counter() - started) * 1000, 1),
         }

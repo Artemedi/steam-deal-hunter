@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from typing import Any, Literal
+from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 AccountRegion = Literal["RU", "KZ", "UA", "CIS", "TR", "AR", "US", "EU", "GLOBAL"]
 RegionTag = Literal["GLOBAL", "RU_CIS", "RU_ONLY", "CIS_NO_RU", "KZ_ONLY", "UA_ONLY", "TR_ONLY", "OTHER"]
@@ -24,6 +25,16 @@ SearchMode = Literal["compare_all", "account_only", "custom_regions"]
 MatcherMode = Literal["hybrid_all", "openrouter_full", "deterministic"]
 
 
+def _clean_external_url(v: Any) -> str:
+    s = str(v or "").strip()
+    if not s:
+        return ""
+    parsed = urlparse(s)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    return s
+
+
 class Offer(BaseModel):
     offer_id: str
     query: str
@@ -41,6 +52,11 @@ class Offer(BaseModel):
     seller_rating: float | None = None
     num_sold: int | None = None
     raw_meta: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _validate_offer_url(cls, v: Any) -> str:
+        return _clean_external_url(v)
 
 
 class StoreRunMeta(BaseModel):
@@ -103,7 +119,7 @@ class StoreConfig(BaseModel):
     is_builtin: bool = False
     url_template: str = ""
     default_currency: CurrencyCode = "RUB"
-    limit: int = 12
+    limit: int = Field(default=12, ge=1, le=30)
     # Optional custom_html CSS selectors
     card_selector: str = ""
     title_selector: str = ""
@@ -166,6 +182,11 @@ class WishlistItem(BaseModel):
     last_checked_at: str | None = None
     owned_on_accounts: list[OwnedOnAccount] = Field(default_factory=list)
 
+    @field_validator("last_best_url", mode="before")
+    @classmethod
+    def _validate_wl_url(cls, v: Any) -> str:
+        return _clean_external_url(v)
+
 
 class SearchHistoryItem(BaseModel):
     id: int
@@ -194,6 +215,11 @@ class SteamRegionalPrice(BaseModel):
     url: str = ""
     available: bool = False
     note: str = ""
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _validate_sr_url(cls, v: Any) -> str:
+        return _clean_external_url(v)
 
 
 class SteamBaseline(BaseModel):
