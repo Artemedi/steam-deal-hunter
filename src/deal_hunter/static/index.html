@@ -83,21 +83,30 @@
       :root[data-theme="light"] {
         color-scheme: light;
         --bg: #f6f3ee;
-        --bg-rail: #efeae2;
+        --bg-rail: #ece6dc;
         --surface: #ffffff;
-        --surface-2: #f4efe8;
-        --surface-3: #e8e1d6;
-        --border: rgba(34, 26, 18, 0.10);
-        --border-hi: rgba(34, 26, 18, 0.22);
+        --surface-2: #f1ebe1;
+        --surface-3: #e5ddd0;
+        --border: rgba(34, 26, 18, 0.12);
+        --border-hi: rgba(34, 26, 18, 0.25);
         --text: #1a1613;
-        --muted: #6e6255;
+        --muted: #65594c;
         --accent: #c2610c;
         --accent-hover: #9a4a08;
         --accent-ink: #ffffff;
+        --accent-soft: rgba(194, 97, 12, 0.12);
         --ok-fg: #047857;
+        --ok-bg: rgba(4, 120, 87, 0.10);
+        --ok-bd: rgba(4, 120, 87, 0.28);
         --warn-fg: #b45309;
+        --warn-bg: rgba(180, 83, 9, 0.10);
+        --warn-bd: rgba(180, 83, 9, 0.28);
         --err-fg: #be123c;
-        --vio-fg: #b45309;
+        --err-bg: rgba(190, 18, 60, 0.10);
+        --err-bd: rgba(190, 18, 60, 0.28);
+        --vio-fg: #9a4a08;
+        --vio-bg: rgba(194, 97, 12, 0.12);
+        --vio-bd: rgba(194, 97, 12, 0.30);
       }
 
       :root[data-theme="dark"] {
@@ -389,8 +398,22 @@
       .pill.warn { background: var(--warn-bg); color: var(--warn-fg); border-color: var(--warn-bd); }
       .pill.err { background: var(--err-bg); color: var(--err-fg); border-color: var(--err-bd); }
       .pill.vio { background: var(--vio-bg); color: var(--vio-fg); border-color: var(--vio-bd); }
-      .sidebar-dock .pill { justify-content: flex-start; width: 100%; border-radius: var(--radius-sm); }
-      .sidebar-dock .dock-row .pill { width: auto; }
+      .sidebar-dock .pill {
+        display: block;
+        text-align: left;
+        white-space: normal;
+        line-height: 1.35;
+        padding: 7px 10px;
+        width: 100%;
+        border-radius: var(--radius-sm);
+      }
+      .sidebar-dock .dock-row .pill {
+        display: inline-flex;
+        justify-content: center;
+        white-space: nowrap;
+        width: auto;
+        padding: 5px 10px;
+      }
 
       /* Command Search Bar (Raycast / Linear inspired) */
       .command-card {
@@ -631,6 +654,38 @@
       }
       input:hover, select:hover, textarea:hover { border-color: var(--border-hi); }
       input:focus, select:focus, textarea:focus { border-color: var(--accent); background: var(--surface); }
+      #search-query {
+        font-size: 15px;
+        padding: 12px 42px 12px 40px;
+        background: var(--surface-2);
+        border-color: transparent;
+      }
+      #search-query:focus {
+        border-color: transparent;
+        background: var(--surface-2);
+      }
+      .modal .form-grid { align-items: end; }
+      :root[data-theme="light"] .nav-tab.active {
+        background: rgba(194, 97, 12, 0.13);
+        color: #7c2d12;
+      }
+      :root[data-theme="light"] input[type="text"],
+      :root[data-theme="light"] input[type="password"],
+      :root[data-theme="light"] input[type="number"],
+      :root[data-theme="light"] input[type="url"],
+      :root[data-theme="light"] select,
+      :root[data-theme="light"] textarea {
+        background: #f1ebe1;
+        color: #1a1613;
+        border-color: rgba(34, 26, 18, 0.18);
+      }
+      :root[data-theme="light"] .btn:not(.btn-primary):not(.btn-ok):not(.btn-danger),
+      :root[data-theme="light"] .chip,
+      :root[data-theme="light"] .pill:not(.ok):not(.warn):not(.err) {
+        background: #efeae2;
+        color: #1a1613;
+        border-color: rgba(34, 26, 18, 0.16);
+      }
       textarea { min-height: 64px; resize: vertical; font-family: var(--font-mono); font-size: 12px; }
       .check-inline {
         display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); cursor: pointer;
@@ -1313,7 +1368,7 @@
         <label class="field">Название площадки <input id="st-name" type="text" placeholder="My Game Store" /></label>
         <label class="field">Тип парсера
           <select id="st-kind" onchange="onStoreKindChange()">
-            <option value="custom_html">HTML-витрина (Auto-DOM / CSS)</option>
+            <option value="custom_html">HTML (Auto / CSS)</option>
             <option value="custom_json">JSON API</option>
           </select>
         </label>
