@@ -345,7 +345,7 @@ class Database:
                 "free_only": "1",
                 "edition_delta_pct": "15",
                 "default_matcher_mode": "hybrid_all",
-                "default_search_mode": "compare_all",
+                "default_search_mode": "account_only",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -376,7 +376,7 @@ class Database:
             "free_only": data.get("free_only", "1") == "1",
             "edition_delta_pct": delta_pct,
             "default_matcher_mode": data.get("default_matcher_mode", "hybrid_all"),
-            "default_search_mode": data.get("default_search_mode", "compare_all"),
+            "default_search_mode": data.get("default_search_mode", "account_only"),
         }
 
     def get_public_settings(self) -> AppSettingsPublic:

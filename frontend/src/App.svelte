@@ -50,7 +50,7 @@
     free_only: true,
     edition_delta_pct: 15,
     default_matcher_mode: 'hybrid_all',
-    default_search_mode: 'compare_all',
+    default_search_mode: 'account_only',
   });
   let accounts = $state([]);
   let stores = $state([]);
@@ -63,7 +63,7 @@
   let searchQuery = $state('');
   let searchInputEl = $state(null);
   let activeAccountId = $state(null);
-  let searchMode = $state('compare_all');
+  let searchMode = $state('account_only');
   let matcherMode = $state('hybrid_all');
   let customRegions = $state(['RU_CIS', 'CIS_NO_RU', 'KZ_ONLY', 'GLOBAL']);
   let showTuning = $state(false);
@@ -122,7 +122,7 @@
   let setFallbacks = $state('');
   let setDeltaPct = $state(15);
   let setDefMatcher = $state('hybrid_all');
-  let setDefSearch = $state('compare_all');
+  let setDefSearch = $state('account_only');
   let setSteamKey = $state('');
   let loadedModels = $state([]);
   let loadingModels = $state(false);
@@ -179,6 +179,19 @@
       if (wlSort === 'name_asc') return a.query.localeCompare(b.query, 'ru');
       if (wlSort === 'best_asc') return (a.last_best_price_rub ?? 999999) - (b.last_best_price_rub ?? 999999);
       if (wlSort === 'steam_asc') return (a.last_steam_price_rub ?? 999999) - (b.last_steam_price_rub ?? 999999);
+      if (wlSort === 'checked_desc') return String(b.last_checked_at || '').localeCompare(String(a.last_checked_at || ''));
+      if (wlSort === 'savings_pct_desc') {
+        const pa = a.last_steam_price_rub > 0 && a.last_best_price_rub != null
+          ? ((a.last_steam_price_rub - a.last_best_price_rub) / a.last_steam_price_rub) * 100
+          : -999999;
+        const pb = b.last_steam_price_rub > 0 && b.last_best_price_rub != null
+          ? ((b.last_steam_price_rub - b.last_best_price_rub) / b.last_steam_price_rub) * 100
+          : -999999;
+        if (Math.abs(pb - pa) > 0.01) return pb - pa;
+        const sa = a.last_steam_price_rub && a.last_best_price_rub ? a.last_steam_price_rub - a.last_best_price_rub : -999999;
+        const sb = b.last_steam_price_rub && b.last_best_price_rub ? b.last_steam_price_rub - b.last_best_price_rub : -999999;
+        return sb - sa;
+      }
       if (wlSort === 'savings_desc') {
         const sa = a.last_steam_price_rub && a.last_best_price_rub ? a.last_steam_price_rub - a.last_best_price_rub : -999999;
         const sb = b.last_steam_price_rub && b.last_best_price_rub ? b.last_steam_price_rub - b.last_best_price_rub : -999999;
@@ -188,6 +201,43 @@
     });
     return list;
   });
+
+  function wishlistAccountName(accId) {
+    if (!accId) return '';
+    return accounts.find((a) => a.id === accId)?.name || '';
+  }
+
+  function wishlistSavings(item) {
+    if (!item?.last_steam_price_rub || item.last_steam_price_rub <= 0 || item.last_best_price_rub == null) {
+      return null;
+    }
+    const diffRub = Math.round(item.last_best_price_rub - item.last_steam_price_rub);
+    const diffPct = Math.round(((item.last_best_price_rub - item.last_steam_price_rub) / item.last_steam_price_rub) * 100);
+    return { diffRub, diffPct };
+  }
+
+  function wishlistDelta(item) {
+    if (item?.prev_best_price_rub == null || item?.last_best_price_rub == null) return null;
+    return Math.round(item.last_best_price_rub - item.prev_best_price_rub);
+  }
+
+  function wishlistMetaParts(item) {
+    const parts = [];
+    if (wlAccountFilter === 'all') {
+      const an = wishlistAccountName(item.account_id);
+      if (an) parts.push(an);
+    }
+    if (item.target_price_rub) parts.push(`Цель ≤ ${fmtRub(item.target_price_rub)}`);
+    if (item.last_checked_at) parts.push(fmtDate(item.last_checked_at));
+    return parts.join(' · ');
+  }
+
+  function toggleWishlistSort(col) {
+    if (col === 'name') wlSort = 'name_asc';
+    else if (col === 'steam') wlSort = 'steam_asc';
+    else if (col === 'best') wlSort = 'best_asc';
+    else if (col === 'savings') wlSort = wlSort === 'savings_pct_desc' ? 'savings_desc' : 'savings_pct_desc';
+  }
 
   function setTheme(next) {
     theme = next;
@@ -243,7 +293,7 @@
     setFallbacks = (s.fallback_models || []).join(', ');
     setDeltaPct = s.edition_delta_pct ?? 15;
     setDefMatcher = s.default_matcher_mode || 'hybrid_all';
-    setDefSearch = s.default_search_mode || 'compare_all';
+    setDefSearch = s.default_search_mode || 'account_only';
     setApiKey = '';
     setSteamKey = '';
   }
@@ -262,7 +312,7 @@
 
       const defAcc = accounts.find((a) => a.is_default) || accounts[0];
       if (defAcc && !activeAccountId) activeAccountId = defAcc.id;
-      searchMode = settings.default_search_mode || 'compare_all';
+      searchMode = settings.default_search_mode || 'account_only';
       matcherMode = settings.default_matcher_mode || 'hybrid_all';
       syncSettingsForm(settings);
     } catch (err) {
@@ -1076,8 +1126,8 @@
               <label class="flex flex-col gap-1 text-xs">
                 <span style="color: var(--muted)">Региональный охват</span>
                 <select class="ed-input" bind:value={searchMode}>
-                  <option value="compare_all">Регион аккаунта + сравнение с другими регионами</option>
                   <option value="account_only">Строго только регион активного аккаунта</option>
+                  <option value="compare_all">Регион аккаунта + сравнение с другими регионами</option>
                   <option value="custom_regions">Ручной набор регионов</option>
                 </select>
               </label>
@@ -1507,9 +1557,11 @@
 
                 <select class="ed-input !py-1.5 text-xs" bind:value={wlSort}>
                   <option value="added_desc">Сначала новые</option>
+                  <option value="savings_pct_desc">По выгоде vs Steam (% ↓)</option>
+                  <option value="savings_desc">По выгоде vs Steam (₽ ↓)</option>
                   <option value="best_asc">По лучшей цене ↑</option>
                   <option value="steam_asc">По цене Steam ↑</option>
-                  <option value="savings_desc">По выгоде vs Steam ↓</option>
+                  <option value="checked_desc">Недавно проверенные ↓</option>
                   <option value="name_asc">По алфавиту А–Я</option>
                 </select>
 
@@ -1536,78 +1588,153 @@
                 Список отслеживания пуст. Добавьте игру выше, из результатов поиска или импортируйте вишлист Steam.
               </div>
             {:else}
-              <div class="flex flex-col gap-2">
-                {#each filteredWishlist as item (item.id)}
-                  <div
-                    class="p-3 rounded-lg flex flex-wrap items-center justify-between gap-3"
-                    style="background: var(--surface-2); border: 1px solid {item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub ? 'var(--ok-bd)' : 'var(--border)'}"
-                  >
-                    <div class="flex flex-col gap-1 min-w-0">
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          class="font-bold text-sm text-left hover:underline cursor-pointer"
-                          onclick={() => runSearch(item.query)}
-                        >
-                          {item.query}
+              <div class="overflow-x-auto -mx-1 px-1">
+                <table class="w-full border-collapse text-xs">
+                  <thead>
+                    <tr style="border-bottom: 1px solid var(--border); color: var(--muted)">
+                      <th class="py-2 pr-3 text-left font-semibold uppercase tracking-wider text-[10.5px]">
+                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('name')}>
+                          Игра{wlSort === 'name_asc' ? ' ↑' : ''}
                         </button>
-                        {#if item.source === 'steam_wishlist'}
-                          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono" style="background: var(--surface-3); color: var(--accent-text)">
-                            Steam
-                          </span>
-                        {/if}
-                        {#if item.owned_on_accounts?.length}
-                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--accent-soft); color: var(--accent-text)">
-                            ✓ В библиотеке
-                          </span>
-                        {/if}
-                        {#if item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub}
-                          <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--ok-soft); color: var(--ok)">
-                            ЦЕЛЬ ДОСТИГНУТА
-                          </span>
-                        {/if}
-                      </div>
+                      </th>
+                      <th class="py-2 px-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('steam')}>
+                          Steam ₽{wlSort === 'steam_asc' ? ' ↑' : ''}
+                        </button>
+                      </th>
+                      <th class="py-2 px-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('best')}>
+                          Лучшая ₽{wlSort === 'best_asc' ? ' ↑' : ''}
+                        </button>
+                      </th>
+                      <th class="py-2 px-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('savings')}>
+                          vs Steam{wlSort === 'savings_pct_desc' ? ' %↓' : wlSort === 'savings_desc' ? ' ₽↓' : ''}
+                        </button>
+                      </th>
+                      <th class="py-2 pl-3 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        Действия
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each filteredWishlist as item (item.id)}
+                      <tr
+                        class="transition-colors"
+                        style="border-bottom: 1px solid var(--border); {item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub ? 'background: var(--ok-soft);' : ''}"
+                      >
+                        <td class="py-2.5 pr-3 align-middle min-w-[200px]">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              class="font-bold text-[13px] text-left hover:underline cursor-pointer"
+                              style="color: var(--fg)"
+                              onclick={() => runSearch(item.query)}
+                            >
+                              {item.query}
+                            </button>
+                            {#if item.source === 'steam_wishlist'}
+                              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono" style="background: var(--surface-3); color: var(--accent-text)">
+                                Steam
+                              </span>
+                            {/if}
+                            {#if item.owned_on_accounts?.length}
+                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--accent-soft); color: var(--accent-text)">
+                                ✓ В библиотеке
+                              </span>
+                            {/if}
+                            {#if item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub}
+                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--ok-soft); color: var(--ok)">
+                                ЦЕЛЬ
+                              </span>
+                            {/if}
+                          </div>
+                          {#if wishlistMetaParts(item)}
+                            <div class="text-[11px] font-mono tabular mt-0.5" style="color: var(--muted)">
+                              {wishlistMetaParts(item)}
+                            </div>
+                          {/if}
+                        </td>
 
-                      <div class="text-[11px] flex flex-wrap items-center gap-2 font-mono tabular" style="color: var(--muted)">
-                        {#if item.target_price_rub}
-                          <span>Цель: ≤ {fmtRub(item.target_price_rub)}</span>
-                        {/if}
-                        {#if item.last_steam_price_rub}
-                          <span>
-                            · Steam: {fmtRub(item.last_steam_price_rub)}
-                            {item.last_steam_discount_pct ? `(−${Math.abs(item.last_steam_discount_pct)}%)` : ''}
-                          </span>
-                        {/if}
-                        {#if item.last_checked_at}
-                          <span>· {fmtDate(item.last_checked_at)}</span>
-                        {/if}
-                      </div>
-                    </div>
+                        <td class="py-2.5 px-3 align-middle text-right font-mono tabular whitespace-nowrap">
+                          {#if item.last_steam_price_rub}
+                            <div class="inline-flex items-center justify-end gap-1.5">
+                              <span class="text-[13px] font-semibold" style="color: var(--fg)">
+                                {fmtRub(item.last_steam_price_rub)}
+                              </span>
+                              {#if item.last_steam_discount_pct}
+                                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--ok-soft); color: var(--ok)">
+                                  −{Math.abs(item.last_steam_discount_pct)}%
+                                </span>
+                              {/if}
+                            </div>
+                          {:else}
+                            <span style="color: var(--muted)">—</span>
+                          {/if}
+                        </td>
 
-                    <div class="flex items-center gap-2">
-                      <div class="text-right font-mono tabular mr-1">
-                        <div class="text-sm font-extrabold" style="color: var(--ok)">
-                          {fmtRub(item.last_best_price_rub)}
-                        </div>
-                        {#if item.last_best_store}
-                          <div class="text-[11px]" style="color: var(--muted)">{item.last_best_store}</div>
-                        {/if}
-                      </div>
+                        <td class="py-2.5 px-3 align-middle text-right font-mono tabular whitespace-nowrap">
+                          {#if item.last_best_price_rub != null}
+                            <div class="text-[13px] font-extrabold" style="color: var(--ok)">
+                              {fmtRub(item.last_best_price_rub)}
+                            </div>
+                            {#if item.last_best_store}
+                              <div class="text-[10.5px] font-sans" style="color: var(--muted)">
+                                {item.last_best_store}{item.last_best_region ? ` · ${REGION_LABELS[item.last_best_region] || item.last_best_region}` : ''}
+                              </div>
+                            {/if}
+                          {:else}
+                            <span style="color: var(--muted)">—</span>
+                          {/if}
+                        </td>
 
-                      {#if safeExternalUrl(item.last_best_url)}
-                        <a href={safeExternalUrl(item.last_best_url)} target="_blank" rel="noopener noreferrer" class="ed-btn !py-1.5 !px-2.5 text-xs">
-                          ↗
-                        </a>
-                      {/if}
-                      <button type="button" class="ed-btn !py-1.5 !px-2.5 text-xs" disabled={wlBatchRunning} onclick={() => checkSingleWishlist(item)}>
-                        ↻
-                      </button>
-                      <button type="button" class="ed-btn ed-btn-rose !py-1.5 !px-2.5 text-xs" disabled={wlBatchRunning} onclick={() => removeWishlistItem(item.id)}>
-                        ✕
-                      </button>
-                    </div>
-                  </div>
-                {/each}
+                        <td class="py-2.5 px-3 align-middle text-right font-mono tabular whitespace-nowrap">
+                          {#if wishlistSavings(item)}
+                            {#if wishlistSavings(item).diffRub < -1}
+                              <span class="px-2 py-0.5 rounded text-[11px] font-bold inline-block" style="background: var(--ok-soft); color: var(--ok)">
+                                −{Math.abs(wishlistSavings(item).diffRub).toLocaleString('ru-RU')} ₽ ({wishlistSavings(item).diffPct}%)
+                              </span>
+                            {:else if wishlistSavings(item).diffRub > 1}
+                              <span class="px-2 py-0.5 rounded text-[11px] font-bold inline-block" style="background: var(--rose-soft, rgba(244,63,94,0.14)); color: var(--rose)">
+                                +{wishlistSavings(item).diffRub.toLocaleString('ru-RU')} ₽ (+{wishlistSavings(item).diffPct}%)
+                              </span>
+                            {:else}
+                              <span class="px-2 py-0.5 rounded text-[11px] inline-block" style="background: var(--surface-3); color: var(--muted)">
+                                ≈ Steam
+                              </span>
+                            {/if}
+                          {:else}
+                            <span style="color: var(--muted)">—</span>
+                          {/if}
+                          {#if wishlistDelta(item) !== null && wishlistDelta(item) !== 0}
+                            <div
+                              class="text-[10.5px] mt-0.5"
+                              style="color: {wishlistDelta(item) < 0 ? 'var(--ok)' : 'var(--rose)'}"
+                            >
+                              Δ {wishlistDelta(item) > 0 ? `+${wishlistDelta(item)}` : wishlistDelta(item)} ₽
+                            </div>
+                          {/if}
+                        </td>
+
+                        <td class="py-2.5 pl-3 align-middle text-right whitespace-nowrap">
+                          <div class="inline-flex items-center gap-1.5">
+                            {#if safeExternalUrl(item.last_best_url)}
+                              <a href={safeExternalUrl(item.last_best_url)} target="_blank" rel="noopener noreferrer" class="ed-btn !py-1 !px-2 text-xs">
+                                ↗
+                              </a>
+                            {/if}
+                            <button type="button" class="ed-btn !py-1 !px-2 text-xs" disabled={wlBatchRunning} onclick={() => checkSingleWishlist(item)}>
+                              ↻
+                            </button>
+                            <button type="button" class="ed-btn ed-btn-rose !py-1 !px-2 text-xs" disabled={wlBatchRunning} onclick={() => removeWishlistItem(item.id)}>
+                              ✕
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
               </div>
             {/if}
           </section>
@@ -1790,9 +1917,9 @@
                 <input type="checkbox" bind:checked={accForm.allow_gifts} />
                 <span>Разрешить Steam Gifts</span>
               </label>
-              <label class="inline-flex items-center gap-1.5 cursor-pointer">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer" title="Выбирается автоматически при открытии программы и в поиске">
                 <input type="checkbox" bind:checked={accForm.is_default} />
-                <span>По умолчанию</span>
+                <span>Аккаунт по умолчанию</span>
               </label>
             </div>
 
@@ -2093,8 +2220,8 @@
               <label class="flex flex-col gap-1 text-xs">
                 <span style="color: var(--muted)">Региональный режим по умолчанию</span>
                 <select class="ed-input" bind:value={setDefSearch}>
-                  <option value="compare_all">Аккаунт + сравнение регионов</option>
                   <option value="account_only">Строго регион аккаунта</option>
+                  <option value="compare_all">Аккаунт + сравнение регионов</option>
                   <option value="custom_regions">Свой список регионов</option>
                 </select>
               </label>

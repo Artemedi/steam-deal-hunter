@@ -94,7 +94,7 @@
       {/each}
     </div>
 
-    <!-- Exact 1-unit (and 100-unit for KZT/small currencies) RUB equivalent -->
+    <!-- Exact 1-unit RUB equivalent -->
     {#if activeRate}
       <div class="font-mono tabular text-[11.5px] font-semibold px-2 py-1 rounded" style="background: var(--surface-2); color: var(--fg)">
         {formatFxUnitRate(selectedCode, fxRates, false)}

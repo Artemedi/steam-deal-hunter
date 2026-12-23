@@ -13,69 +13,101 @@
     onSelectTab = () => {},
   } = $props();
 
-  let collapsed = $state(false);
+  let collapsed = $state(true);
   let effectiveFx = $derived(
     searchResult?.fx_rates && Object.keys(searchResult.fx_rates).length
       ? searchResult.fx_rates
       : fxRates
+  );
+  let accountOnly = $derived(searchResult?.search_mode === 'account_only');
+  let accountSteamRegion = $derived(
+    (searchResult?.steam_baseline?.region || searchResult?.account?.region || 'RU').toUpperCase()
   );
 
   let bars = $derived.by(() => {
     if (!searchResult) return [];
     const items = [];
 
-    const bestThirdPartyAcc = (searchResult.account_offers || []).find(
-      (e) => e.offer?.source !== 'steam_official' && e.offer?.price_rub !== null && e.offer?.price_rub !== undefined
-    );
-    if (bestThirdPartyAcc) {
-      const o = bestThirdPartyAcc.offer;
-      const isDeluxe = bestThirdPartyAcc.verdict?.edition_tier === 'expanded';
-      items.push({
-        id: 'acc_best_store',
-        kindBadge: 'КЛЮЧ/ГИФТ',
-        label: o.source_name || o.source,
-        sub: `Для вашего аккаунта (${searchResult.account?.region || 'RU'})${isDeluxe ? ' · Deluxe' : ''}`,
-        priceRub: o.price_rub,
-        native: o.native_currency !== 'RUB' ? fmtNative(o.native_price, o.native_currency) : '',
-        unitRate:
-          o.native_currency !== 'RUB'
-            ? formatFxUnitRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
-            : '',
-        tone: 'cyan',
-        tab: 'account',
-        url: safeExternalUrl(o.url),
-      });
-    }
+    if (accountOnly) {
+      const seenSources = new Set();
+      for (const e of searchResult.account_offers || []) {
+        const o = e?.offer;
+        if (!o || o.source === 'steam_official' || o.price_rub === null || o.price_rub === undefined) continue;
+        if (seenSources.has(o.source)) continue;
+        seenSources.add(o.source);
+        const isDeluxe = e.verdict?.edition_tier === 'expanded';
+        items.push({
+          id: `acc_store_${o.source}`,
+          kindBadge: 'КЛЮЧ/ГИФТ',
+          label: o.source_name || o.source,
+          sub: `Для вашего аккаунта (${searchResult.account?.region || 'RU'})${isDeluxe ? ' · Deluxe' : ''}`,
+          priceRub: o.price_rub,
+          native: o.native_currency !== 'RUB' ? fmtNative(o.native_price, o.native_currency) : '',
+          unitRate:
+            o.native_currency !== 'RUB'
+              ? formatFxUnitRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
+              : '',
+          tone: 'cyan',
+          tab: 'account',
+          url: safeExternalUrl(o.url),
+        });
+        if (seenSources.size >= 6) break;
+      }
+    } else {
+      const bestThirdPartyAcc = (searchResult.account_offers || []).find(
+        (e) => e.offer?.source !== 'steam_official' && e.offer?.price_rub !== null && e.offer?.price_rub !== undefined
+      );
+      if (bestThirdPartyAcc) {
+        const o = bestThirdPartyAcc.offer;
+        const isDeluxe = bestThirdPartyAcc.verdict?.edition_tier === 'expanded';
+        items.push({
+          id: 'acc_best_store',
+          kindBadge: 'КЛЮЧ/ГИФТ',
+          label: o.source_name || o.source,
+          sub: `Для вашего аккаунта (${searchResult.account?.region || 'RU'})${isDeluxe ? ' · Deluxe' : ''}`,
+          priceRub: o.price_rub,
+          native: o.native_currency !== 'RUB' ? fmtNative(o.native_price, o.native_currency) : '',
+          unitRate:
+            o.native_currency !== 'RUB'
+              ? formatFxUnitRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
+              : '',
+          tone: 'cyan',
+          tab: 'account',
+          url: safeExternalUrl(o.url),
+        });
+      }
 
-    const bestThirdPartyOther = (searchResult.other_region_offers || []).find(
-      (e) => e.offer?.source !== 'steam_official' && e.offer?.price_rub !== null && e.offer?.price_rub !== undefined
-    );
-    if (bestThirdPartyOther) {
-      const o = bestThirdPartyOther.offer;
-      const rLab =
-        REGION_LABELS[bestThirdPartyOther.verdict?.region_tag] ||
-        bestThirdPartyOther.verdict?.region_tag ||
-        'Global';
-      const isDeluxe = bestThirdPartyOther.verdict?.edition_tier === 'expanded';
-      items.push({
-        id: 'other_best_store',
-        kindBadge: 'ДРУГОЙ РЕГ.',
-        label: o.source_name || o.source,
-        sub: `Маркетплейс (${rLab})${isDeluxe ? ' · Deluxe' : ''}`,
-        priceRub: o.price_rub,
-        native: o.native_currency !== 'RUB' ? fmtNative(o.native_price, o.native_currency) : '',
-        unitRate:
-          o.native_currency !== 'RUB'
-            ? formatFxUnitRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
-            : '',
-        tone: 'ok',
-        tab: 'other',
-        url: safeExternalUrl(o.url),
-      });
+      const bestThirdPartyOther = (searchResult.other_region_offers || []).find(
+        (e) => e.offer?.source !== 'steam_official' && e.offer?.price_rub !== null && e.offer?.price_rub !== undefined
+      );
+      if (bestThirdPartyOther) {
+        const o = bestThirdPartyOther.offer;
+        const rLab =
+          REGION_LABELS[bestThirdPartyOther.verdict?.region_tag] ||
+          bestThirdPartyOther.verdict?.region_tag ||
+          'Global';
+        const isDeluxe = bestThirdPartyOther.verdict?.edition_tier === 'expanded';
+        items.push({
+          id: 'other_best_store',
+          kindBadge: 'ДРУГОЙ РЕГ.',
+          label: o.source_name || o.source,
+          sub: `Маркетплейс (${rLab})${isDeluxe ? ' · Deluxe' : ''}`,
+          priceRub: o.price_rub,
+          native: o.native_currency !== 'RUB' ? fmtNative(o.native_price, o.native_currency) : '',
+          unitRate:
+            o.native_currency !== 'RUB'
+              ? formatFxUnitRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
+              : '',
+          tone: 'ok',
+          tab: 'other',
+          url: safeExternalUrl(o.url),
+        });
+      }
     }
 
     for (const sr of searchResult.steam_regional || []) {
       if (sr.available && sr.price_rub !== null && sr.price_rub !== undefined) {
+        if (accountOnly && (sr.region || '').toUpperCase() !== accountSteamRegion) continue;
         items.push({
           id: `steam_${sr.region}`,
           kindBadge: 'STEAM',
@@ -102,9 +134,11 @@
   let minPrice = $derived(bars.length ? Math.min(...bars.map((b) => b.priceRub)) : 0);
 
   let baselineRow = $derived(
-    searchResult?.steam_baseline?.account_region_price ||
-      searchResult?.steam_baseline?.cheapest_steam_price ||
-      null
+    accountOnly
+      ? searchResult?.steam_baseline?.account_region_price || null
+      : searchResult?.steam_baseline?.account_region_price ||
+          searchResult?.steam_baseline?.cheapest_steam_price ||
+          null
   );
   let baselineSteam = $derived(
     baselineRow && baselineRow.price_rub !== null && baselineRow.price_rub !== undefined
@@ -145,7 +179,9 @@
         <div class="flex flex-wrap items-center gap-2">
           <span class="inline-block w-2 h-2 rounded-full" style="background: var(--accent)"></span>
           <h3 class="text-xs font-bold uppercase tracking-wider" style="color: var(--fg)">
-            Шкала выгоды: маркетплейсы vs официальные регионы Steam
+            {accountOnly
+              ? `Шкала выгоды: маркетплейсы vs Steam (${accountSteamRegion})`
+              : 'Шкала выгоды: маркетплейсы vs официальные регионы Steam'}
           </h3>
           {#if bars.length >= 2}
             <span

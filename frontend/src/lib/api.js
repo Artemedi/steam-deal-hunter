@@ -149,11 +149,7 @@ export function formatFxUnitRate(code, fxRates = {}, compact = false, fallbackNa
       minimumFractionDigits: 2,
       maximumFractionDigits: compact ? 2 : 3,
     });
-    const r100 = (rate * 100).toLocaleString('ru-RU', {
-      minimumFractionDigits: 1,
-      maximumFractionDigits: compact ? 1 : 2,
-    });
-    return `1 ${sym} = ${r1} ₽ · 100 ${sym} = ${r100} ₽`;
+    return `1 ${sym} = ${r1} ₽`;
   }
 
   const rFmt = rate.toLocaleString('ru-RU', {

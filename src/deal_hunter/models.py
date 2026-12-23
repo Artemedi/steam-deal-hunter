@@ -147,7 +147,7 @@ class AppSettingsPublic(BaseModel):
     free_only: bool = True
     edition_delta_pct: int = 15
     default_matcher_mode: MatcherMode = "hybrid_all"
-    default_search_mode: SearchMode = "compare_all"
+    default_search_mode: SearchMode = "account_only"
 
 
 class AppSettingsUpdate(BaseModel):
@@ -238,7 +238,7 @@ class SteamBaseline(BaseModel):
 class SearchRequest(BaseModel):
     query: str
     account_id: int | None = None
-    search_mode: SearchMode = "compare_all"
+    search_mode: SearchMode = "account_only"
     custom_regions: list[str] = Field(default_factory=list)
     matcher_mode: MatcherMode = "hybrid_all"
     store_ids: list[str] | None = None
