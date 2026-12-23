@@ -205,3 +205,75 @@ async def test_custom_openai_compatible_provider_and_local_ollama(tmp_path: Path
         assert rt_local.status_code == 200
         assert rt_local.json()["ok"] is True
         assert any(u.startswith("http://127.0.0.1:11434/v1/chat/completions") for u in seen_urls)
+
+
+@pytest.mark.asyncio
+async def test_settings_export_with_and_without_keys_and_import(tmp_path: Path):
+    app1 = create_app(db_path=tmp_path / "src.db")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app1), base_url="http://test") as c1:
+        await c1.put(
+            "/api/settings",
+            json={
+                "api_provider": "deepseek",
+                "api_base_url": "https://api.deepseek.com/v1",
+                "api_key": "sk-secret-llm-key-9999",
+                "steam_api_key": "STEAM-SECRET-KEY-8888",
+                "model": "deepseek-chat",
+                "edition_delta_pct": 22,
+            },
+        )
+        await c1.post(
+            "/api/stores",
+            json={
+                "id": "custom_shop_export",
+                "name": "Custom Export Shop",
+                "kind": "custom_html",
+                "url_template": "https://shop.example/search?q={query}",
+                "default_currency": "RUB",
+            },
+        )
+        await c1.post(
+            "/api/accounts",
+            json={"name": "Твинк (Турция)", "region": "TR", "currency": "TRY"},
+        )
+
+        # Export WITHOUT keys
+        r_no_keys = await c1.get("/api/settings/export?include_keys=false")
+        assert r_no_keys.status_code == 200
+        cfg_no_keys = r_no_keys.json()
+        assert cfg_no_keys["includes_keys"] is False
+        assert "api_key" not in cfg_no_keys["settings"]
+        assert "steam_api_key" not in cfg_no_keys["settings"]
+        assert cfg_no_keys["settings"]["model"] == "deepseek-chat"
+        assert cfg_no_keys["settings"]["edition_delta_pct"] == 22
+        assert any(s["id"] == "custom_shop_export" for s in cfg_no_keys["stores"])
+        assert any(a["name"] == "Твинк (Турция)" for a in cfg_no_keys["accounts"])
+
+        # Export WITH keys
+        r_with_keys = await c1.get("/api/settings/export?include_keys=true")
+        assert r_with_keys.status_code == 200
+        cfg_with_keys = r_with_keys.json()
+        assert cfg_with_keys["includes_keys"] is True
+        assert cfg_with_keys["settings"]["api_key"] == "sk-secret-llm-key-9999"
+        assert cfg_with_keys["settings"]["steam_api_key"] == "STEAM-SECRET-KEY-8888"
+
+    # Import WITH keys into a fresh DB
+    app2 = create_app(db_path=tmp_path / "dst.db")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2), base_url="http://test") as c2:
+        r_imp = await c2.post("/api/settings/import", json={"config": cfg_with_keys, "import_keys": True})
+        assert r_imp.status_code == 200
+        res = r_imp.json()
+        assert res["ok"] is True
+        assert res["keys_imported"] is True
+        assert res["settings"]["has_api_key"] is True
+        assert res["settings"]["has_steam_api_key"] is True
+        assert res["settings"]["model"] == "deepseek-chat"
+        assert any(s["id"] == "custom_shop_export" for s in res["stores"])
+        assert any(a["name"] == "Твинк (Турция)" for a in res["accounts"])
+
+        # Importing keyless config over existing DB must NOT wipe already saved keys (same origin)
+        r_imp2 = await c2.post("/api/settings/import", json={"config": cfg_no_keys, "import_keys": True})
+        assert r_imp2.status_code == 200
+        assert r_imp2.json()["keys_imported"] is False
+        assert r_imp2.json()["settings"]["has_api_key"] is True
+        assert r_imp2.json()["settings"]["has_steam_api_key"] is True

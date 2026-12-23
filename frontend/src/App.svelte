@@ -128,6 +128,9 @@
   let loadingModels = $state(false);
   let testingLlm = $state(false);
   let llmTestReport = $state(null);
+  let exportingConfig = $state(false);
+  let importingConfig = $state(false);
+  let configFileInput = $state(null);
   let savingSettings = $state(false);
 
   // ---------- Derived State ----------
@@ -724,6 +727,58 @@
       showToast(err.message, 'err');
     } finally {
       savingSettings = false;
+    }
+  }
+
+  async function exportConfigFile(includeKeys = false) {
+    exportingConfig = true;
+    try {
+      const data = await api(`/api/settings/export?include_keys=${includeKeys ? 'true' : 'false'}`);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = includeKeys ? 'steam-deal-hunter-config-with-keys.json' : 'steam-deal-hunter-config.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(includeKeys ? 'Настройки экспортированы (с API-ключами)' : 'Настройки экспортированы (без ключей)');
+    } catch (err) {
+      showToast(`Ошибка экспорта: ${err.message}`, 'err');
+    } finally {
+      exportingConfig = false;
+    }
+  }
+
+  async function handleImportConfigFile(event) {
+    const file = event.currentTarget?.files?.[0];
+    if (!file) return;
+    importingConfig = true;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api('/api/settings/import', {
+        method: 'POST',
+        body: { config: parsed, import_keys: true },
+      });
+      if (res.settings) {
+        settings = res.settings;
+        searchMode = settings.default_search_mode;
+        matcherMode = settings.default_matcher_mode;
+        syncSettingsForm(settings);
+      }
+      if (Array.isArray(res.accounts)) accounts = res.accounts;
+      if (Array.isArray(res.stores)) stores = res.stores;
+      showToast(
+        `Импорт завершён: площадок ${res.stores_imported}, аккаунтов ${res.accounts_imported}` +
+          (res.keys_imported ? ', ключи загружены' : ', без ключей'),
+      );
+    } catch (err) {
+      showToast(`Ошибка импорта: ${err.message}`, 'err');
+    } finally {
+      importingConfig = false;
+      if (event.currentTarget) event.currentTarget.value = '';
     }
   }
 
@@ -2060,6 +2115,51 @@
                 onclick={() => saveAllSettings(false, false)}
               >
                 Сохранить все параметры
+              </button>
+            </div>
+          </section>
+
+          <section class="xl:col-span-12 ed-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <div class="ed-kicker">ПЕРЕНОС И РЕЗЕРВНАЯ КОПИЯ</div>
+              <h2 class="text-base font-bold mt-0.5">Экспорт и импорт настроек</h2>
+              <p class="text-xs mt-0.5" style="color: var(--muted)">
+                Сохраняет параметры ИИ, все площадки (включая кастомные) и аккаунты Steam в JSON.
+                Вариант «без ключей» безопасен для передачи другим, «с ключами» — для быстрого переноса на другой ПК.
+              </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                class="ed-btn ed-btn-soft text-xs"
+                disabled={exportingConfig}
+                onclick={() => exportConfigFile(false)}
+              >
+                ↓ Экспорт без ключей
+              </button>
+              <button
+                type="button"
+                class="ed-btn text-xs"
+                style="border-color: var(--warn-bd, rgba(245,158,11,0.35)); color: var(--warn, #fbbf24)"
+                disabled={exportingConfig}
+                onclick={() => exportConfigFile(true)}
+              >
+                🔑 Экспорт с ключами
+              </button>
+              <input
+                bind:this={configFileInput}
+                type="file"
+                accept=".json,application/json"
+                class="hidden"
+                onchange={handleImportConfigFile}
+              />
+              <button
+                type="button"
+                class="ed-btn text-xs"
+                disabled={importingConfig}
+                onclick={() => configFileInput?.click()}
+              >
+                {importingConfig ? '⏳ Импорт...' : '↑ Импорт из JSON'}
               </button>
             </div>
           </section>

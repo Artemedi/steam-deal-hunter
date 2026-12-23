@@ -1139,3 +1139,119 @@ class Database:
             if not row:
                 return None
             return SearchResponse.model_validate(json.loads(row["response_json"]))
+
+    # ---------- Config Export / Import ----------
+    def export_config(self, include_keys: bool = False) -> dict[str, Any]:
+        raw = self.get_raw_settings()
+        settings_out: dict[str, Any] = {
+            "api_provider": raw["api_provider"],
+            "api_base_url": raw["api_base_url"],
+            "model": raw["model"],
+            "fallback_models": raw["fallback_models"],
+            "free_only": raw["free_only"],
+            "edition_delta_pct": raw["edition_delta_pct"],
+            "default_matcher_mode": raw["default_matcher_mode"],
+            "default_search_mode": raw["default_search_mode"],
+        }
+        if include_keys:
+            settings_out["api_key"] = raw["api_key"]
+            settings_out["steam_api_key"] = raw["steam_api_key"]
+
+        accounts_out = [
+            {
+                "name": a.name,
+                "region": a.region,
+                "currency": a.currency,
+                "allow_gifts": a.allow_gifts,
+                "allow_keys": a.allow_keys,
+                "steam_profile_url": a.steam_profile_url,
+                "notes": a.notes,
+                "is_default": a.is_default,
+            }
+            for a in self.list_accounts()
+        ]
+        stores_out = [s.model_dump() for s in self.list_stores()]
+        return {
+            "schema_version": 1,
+            "app": "steam-deal-hunter",
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "includes_keys": bool(include_keys),
+            "settings": settings_out,
+            "accounts": accounts_out,
+            "stores": stores_out,
+        }
+
+    def import_config(self, payload: dict[str, Any], import_keys: bool = True) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("Файл конфигурации должен быть JSON-объектом.")
+        if not any(k in payload for k in ("settings", "accounts", "stores")):
+            raise ValueError("В файле не найдены разделы settings, accounts или stores.")
+
+        settings_updated = False
+        keys_imported = False
+        accounts_imported = 0
+        stores_imported = 0
+
+        raw_settings = payload.get("settings")
+        if isinstance(raw_settings, dict):
+            upd_kwargs: dict[str, Any] = {}
+            for field in (
+                "api_provider",
+                "api_base_url",
+                "model",
+                "fallback_models",
+                "free_only",
+                "edition_delta_pct",
+                "default_matcher_mode",
+                "default_search_mode",
+            ):
+                if field in raw_settings and raw_settings[field] is not None:
+                    upd_kwargs[field] = raw_settings[field]
+            if import_keys:
+                if isinstance(raw_settings.get("api_key"), str) and raw_settings["api_key"].strip():
+                    upd_kwargs["api_key"] = raw_settings["api_key"].strip()
+                    keys_imported = True
+                if isinstance(raw_settings.get("steam_api_key"), str) and raw_settings["steam_api_key"].strip():
+                    upd_kwargs["steam_api_key"] = raw_settings["steam_api_key"].strip()
+                    keys_imported = True
+            if upd_kwargs:
+                self.update_settings(AppSettingsUpdate(**upd_kwargs))
+                settings_updated = True
+
+        raw_stores = payload.get("stores")
+        if isinstance(raw_stores, list):
+            for st_raw in raw_stores:
+                if not isinstance(st_raw, dict):
+                    continue
+                st = StoreConfig.model_validate(st_raw)
+                existing = self.get_store(st.id)
+                if existing and existing.is_builtin:
+                    st.is_builtin = True
+                    st.kind = existing.kind
+                elif not existing:
+                    st.is_builtin = False
+                self.upsert_store(st)
+                stores_imported += 1
+
+        raw_accounts = payload.get("accounts")
+        if isinstance(raw_accounts, list):
+            existing_by_name = {a.name.strip().lower(): a for a in self.list_accounts()}
+            for acc_raw in raw_accounts:
+                if not isinstance(acc_raw, dict) or not str(acc_raw.get("name", "")).strip():
+                    continue
+                acc = SteamAccount.model_validate({k: v for k, v in acc_raw.items() if k != "id"})
+                prev = existing_by_name.get(acc.name.strip().lower())
+                if prev and prev.id is not None:
+                    self.update_account(prev.id, acc)
+                else:
+                    created = self.create_account(acc)
+                    existing_by_name[created.name.strip().lower()] = created
+                accounts_imported += 1
+
+        return {
+            "ok": True,
+            "settings_updated": settings_updated,
+            "keys_imported": keys_imported,
+            "accounts_imported": accounts_imported,
+            "stores_imported": stores_imported,
+        }

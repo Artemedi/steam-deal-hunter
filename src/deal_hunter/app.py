@@ -95,6 +95,11 @@ class StoreAnalyzeRequest(BaseModel):
     use_reader_fallback: bool = False
 
 
+class ConfigImportRequest(BaseModel):
+    config: dict
+    import_keys: bool = True
+
+
 def create_app(
     db_path: Path | None = None,
     openrouter_client: OpenRouterClient | None = None,
@@ -188,6 +193,33 @@ def create_app(
             return db.update_settings(upd)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.get("/api/settings/export")
+    async def export_settings(include_keys: bool = Query(default=False)):
+        data = db.export_config(include_keys=include_keys)
+        filename = "steam-deal-hunter-config-with-keys.json" if include_keys else "steam-deal-hunter-config.json"
+        return JSONResponse(
+            content=data,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.post("/api/settings/import")
+    async def import_settings(req: ConfigImportRequest):
+        try:
+            summary = db.import_config(req.config, import_keys=req.import_keys)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Ошибка разбора конфигурации: {exc}")
+        return {
+            **summary,
+            "settings": db.get_public_settings().model_dump(),
+            "accounts": [a.model_dump() for a in db.list_accounts()],
+            "stores": [s.model_dump() for s in db.list_stores()],
+        }
 
     @app.get("/api/openrouter/models")
     async def list_openrouter_models(
