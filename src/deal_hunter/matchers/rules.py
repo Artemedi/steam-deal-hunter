@@ -271,6 +271,61 @@ def has_sequel_mismatch(query: str, title: str) -> bool:
     return False
 
 
+_PREFIX_MARKETING_LATIN = {
+    "buy", "new", "hot", "top", "sale", "promo", "vip", "pro", "best", "cheap",
+    "official", "original", "instant", "fast", "auto", "delivery", "eu", "ru", "us",
+    "uk", "kz", "ua", "tr", "cis", "ww", "row", "global", "steam", "pc", "key", "gift",
+}
+
+
+def has_title_mismatch(query: str, title: str) -> str | None:
+    """Catch exact singular/plural mismatches ('Serial Cleaners' vs 'Serial Cleaner')
+    and foreign game-title wrappers ('Wartorn' inside 'Quest For Wartorn Brotherhood',
+    'EXODUS' inside 'Metro Exodus')."""
+    qc = _core(query)
+    tc = _core(title)
+    if not qc or not tc:
+        return None
+
+    q_tokens = qc.split()
+    t_tokens = tc.split()
+    t_set = set(t_tokens)
+
+    # 1. Exact singular/plural word form check for ASCII words >= 4 chars
+    for qt in q_tokens:
+        if len(qt) < 4 or not qt.isascii() or not qt.isalpha():
+            continue
+        if qt in t_set:
+            continue
+        if qt.endswith("s") and len(qt) >= 5 and qt[:-1] in t_set:
+            return "prefilter:plural_mismatch"
+        if not qt.endswith("s") and f"{qt}s" in t_set:
+            return "prefilter:plural_mismatch"
+
+    # 2. Foreign Latin title prefix/wrapper for short queries (1-2 words)
+    if len(q_tokens) <= 2 and q_tokens[0] in t_set:
+        first_idx = t_tokens.index(q_tokens[0])
+        # Check for foreign Latin title words appearing BEFORE the query ("Metro Exodus", "Quest For Wartorn...")
+        prefix_latin = [
+            tok for tok in t_tokens[:first_idx]
+            if len(tok) >= 3 and tok.isascii() and tok.isalpha() and tok not in _PREFIX_MARKETING_LATIN
+        ]
+        if prefix_latin:
+            return "prefilter:different_game_title"
+
+        # For 1-word queries, also reject when 2+ foreign Latin title words surround the query
+        if len(q_tokens) == 1:
+            qt = q_tokens[0]
+            extra_latin = [
+                tok for tok in t_tokens
+                if tok != qt and len(tok) >= 3 and tok.isascii() and tok.isalpha() and tok not in _PREFIX_MARKETING_LATIN
+            ]
+            if len(extra_latin) >= 2:
+                return "prefilter:different_game_title"
+
+    return None
+
+
 def hard_prefilter_offer(query: str, offer: Offer) -> OfferVerdict | None:
     """Universal conservative prefilter applied across ALL stores before OpenRouter."""
     title = offer.title or ""
@@ -297,6 +352,18 @@ def hard_prefilter_offer(query: str, offer: Offer) -> OfferVerdict | None:
             region_tag="OTHER",
             filter_stage="prefilter",
             reason="prefilter:sequel_or_spinoff",
+        )
+
+    title_err = has_title_mismatch(query, title)
+    if title_err:
+        return OfferVerdict(
+            offer_id=offer.offer_id,
+            is_valid_steam_game=False,
+            edition_tier="other",
+            delivery_type="other",
+            region_tag="OTHER",
+            filter_stage="prefilter",
+            reason=title_err,
         )
 
     slug_hint = str((offer.raw_meta or {}).get("slug_platform_hint") or "")

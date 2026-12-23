@@ -87,6 +87,7 @@ class EvaluatedOffer(BaseModel):
     verdict: OfferVerdict
     vs_steam_rub: float | None = None
     vs_steam_pct: float | None = None
+    price_anomaly: bool = False
 
 
 class OwnedOnAccount(BaseModel):

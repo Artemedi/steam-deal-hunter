@@ -277,3 +277,87 @@ async def test_settings_export_with_and_without_keys_and_import(tmp_path: Path):
         assert r_imp2.json()["keys_imported"] is False
         assert r_imp2.json()["settings"]["has_api_key"] is True
         assert r_imp2.json()["settings"]["has_steam_api_key"] is True
+
+
+def test_prefilter_plural_and_foreign_title_wrapper():
+    from deal_hunter.matchers.rules import hard_prefilter_offer
+
+    # Serial Cleaners vs Serial Cleaner
+    bad_sc = Offer(offer_id="p1", query="Serial Cleaners", source="plati", title="Serial Cleaner (STEAM KEY/REGION FREE)", price_rub=36, url="https://plati.market/itm/1")
+    ok_sc = Offer(offer_id="p2", query="Serial Cleaners", source="plati", title="Serial Cleaners⚡АВТОДОСТАВКА Steam Россия", price_rub=344, url="https://plati.market/itm/2")
+    ok_sc2 = Offer(offer_id="p3", query="Serial Cleaners", source="steampay", title="Serial Cleaners Экшены", price_rub=913, url="https://steampay.com/game/serial-cleaners")
+    assert hard_prefilter_offer("Serial Cleaners", bad_sc).reason == "prefilter:plural_mismatch"
+    assert hard_prefilter_offer("Serial Cleaners", ok_sc) is None
+    assert hard_prefilter_offer("Serial Cleaners", ok_sc2) is None
+
+    # Wartorn vs Quest For Wartorn Brotherhood
+    bad_wt = Offer(offer_id="w1", query="Wartorn", source="plati", title="Quest For Wartorn Brotherhood STEAM KEY REGION FREE", price_rub=15, url="https://plati.market/itm/3")
+    ok_wt = Offer(offer_id="w2", query="Wartorn", source="plati", title="Wartorn STEAM АВТО RU/UA/KZ/СНГ", price_rub=1356, url="https://plati.market/itm/4")
+    assert hard_prefilter_offer("Wartorn", bad_wt).reason == "prefilter:different_game_title"
+    assert hard_prefilter_offer("Wartorn", ok_wt) is None
+
+    # EXODUS vs Metro Exodus
+    bad_ex = Offer(offer_id="e1", query="EXODUS", source="plati", title="Metro Exodus Select Edition Steam RU Auto", price_rub=153, url="https://plati.market/itm/5")
+    assert hard_prefilter_offer("EXODUS", bad_ex).reason == "prefilter:different_game_title"
+    assert hard_prefilter_offer("Metro Exodus", bad_ex) is None
+
+
+@pytest.mark.asyncio
+async def test_lone_price_anomaly_excluded_but_confirmed_deep_discount_kept(tmp_path: Path):
+    fx = FxConverter()
+    app = create_app(db_path=tmp_path / "anom.db", fx_converter=fx)
+    steam_rows = [
+        SteamRegionalPrice(region="RU", currency="RUB", app_id=1296660, native_price=1200.0, price_rub=1200.0, title="Wartorn", url="https://store.steampowered.com/app/1296660/", available=True)
+    ]
+    steam_offers = [
+        Offer(offer_id="steam_official:RU:1296660", query="Wartorn", source="steam_official", source_name="Steam Store (RU)", title="Wartorn [Steam Official RU]", price_rub=1200.0, url="https://store.steampowered.com/app/1296660/", raw_meta={"steam_official_region": "RU", "region_tag": "RU_ONLY", "steam_app_id": 1296660})
+    ]
+
+    # Case 1: ONE lone 15 RUB offer alongside a normal 1300 RUB offer -> flagged as anomaly and excluded from best_standard
+    lone_plati = [
+        Offer(offer_id="plati:lone", query="Wartorn", source="plati", source_name="Plati", title="Wartorn STEAM KEY GLOBAL", price_rub=15.0, url="https://plati.market/itm/10"),
+        Offer(offer_id="plati:real", query="Wartorn", source="plati", source_name="Plati", title="Wartorn STEAM GIFT RU", price_rub=1300.0, url="https://plati.market/itm/11"),
+    ]
+
+    async def fake_run_lone(query: str, store: StoreConfig, rates: dict[str, float]):
+        if store.id == "steam_official":
+            return steam_offers, StoreRunMeta(store_id="steam_official", store_name="Steam", kind="builtin_steam", status="ok", offers_count=1), steam_rows
+        if store.id == "plati":
+            return lone_plati, StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=2), []
+        return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        with patch.object(app.state.service, "_run_store", side_effect=fake_run_lone), patch.object(
+            fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))
+        ):
+            r1 = await client.post("/api/search", json={"query": "Wartorn", "matcher_mode": "deterministic"})
+            assert r1.status_code == 200
+            d1 = r1.json()
+            lone_eval = next(e for e in d1["account_offers"] if e["offer"]["offer_id"] == "plati:lone")
+            assert lone_eval["price_anomaly"] is True
+            # Best standard must skip the lone anomaly and pick Steam 1200 RUB
+            assert d1["best_standard"]["offer"]["offer_id"] == "steam_official:RU:1296660"
+
+    # Case 2: TWO offers confirm the deep discount (150 RUB & 175 RUB) -> NOT anomaly, 150 RUB wins!
+    confirmed_plati = [
+        Offer(offer_id="plati:low1", query="Wartorn", source="plati", source_name="Plati", title="Wartorn STEAM KEY GLOBAL", price_rub=150.0, url="https://plati.market/itm/20"),
+        Offer(offer_id="plati:low2", query="Wartorn", source="plati", source_name="Plati", title="Wartorn STEAM KEY RU", price_rub=175.0, url="https://plati.market/itm/21"),
+    ]
+
+    async def fake_run_confirmed(query: str, store: StoreConfig, rates: dict[str, float]):
+        if store.id == "steam_official":
+            return steam_offers, StoreRunMeta(store_id="steam_official", store_name="Steam", kind="builtin_steam", status="ok", offers_count=1), steam_rows
+        if store.id == "plati":
+            return confirmed_plati, StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=2), []
+        return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        with patch.object(app.state.service, "_run_store", side_effect=fake_run_confirmed), patch.object(
+            fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))
+        ):
+            r2 = await client.post("/api/search", json={"query": "Wartorn", "matcher_mode": "deterministic"})
+            assert r2.status_code == 200
+            d2 = r2.json()
+            low1_eval = next(e for e in d2["account_offers"] if e["offer"]["offer_id"] == "plati:low1")
+            assert low1_eval["price_anomaly"] is False
+            assert d2["best_standard"]["offer"]["offer_id"] == "plati:low1"

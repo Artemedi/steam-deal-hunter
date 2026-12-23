@@ -173,6 +173,15 @@
                 <span class="px-1.5 py-0.5 rounded text-[10px] font-mono" style="background: var(--accent-soft); color: var(--accent-text)">
                   {row.verdict.filter_stage}
                 </span>
+                {#if row.price_anomaly}
+                  <span
+                    class="px-1.5 py-0.5 rounded text-[10px] font-bold"
+                    style="background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-bd, rgba(245,158,11,0.35))"
+                    title="Одиночное предложение более чем на 80% дешевле Steam — исключено из автовыбора «Лучшей цены», проверьте название вручную"
+                  >
+                    ⚠ Аномальная цена
+                  </span>
+                {/if}
                 {#if row.verdict.reason && mode !== 'rejected'}
                   <span class="text-[11px] truncate max-w-xs" style="color: var(--muted)" title={row.verdict.reason}>
                     {row.verdict.reason}

@@ -187,6 +187,21 @@ class DealHunterService:
                 verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
 
         if llm_candidates and effective_matcher in ("hybrid_all", "openrouter_full"):
+            acc_cc_pre = region_to_steam_cc(active_account.region)
+            avail_steam_pre = [r for r in steam_regional if r.available and r.price_rub is not None]
+            ref_row = next((r for r in avail_steam_pre if r.region.upper() == acc_cc_pre), None) or (
+                avail_steam_pre[0] if avail_steam_pre else None
+            )
+            steam_ref = (
+                {
+                    "title": ref_row.title,
+                    "app_id": ref_row.app_id,
+                    "region": ref_row.region,
+                    "price_rub": ref_row.price_rub,
+                }
+                if ref_row
+                else None
+            )
             llm_verdicts, llm_meta = await self.openrouter.evaluate_offers(
                 query=query,
                 offers=llm_candidates,
@@ -195,6 +210,7 @@ class DealHunterService:
                 fallback_models=raw_settings["fallback_models"],
                 free_only=raw_settings["free_only"],
                 base_url=raw_settings["api_base_url"],
+                steam_reference=steam_ref,
             )
             if llm_verdicts:
                 for o in llm_candidates:
@@ -317,19 +333,49 @@ class DealHunterService:
                     eo.vs_steam_rub = round(diff, 1)
                     eo.vs_steam_pct = round((diff / baseline_rub) * 100.0, 1)
 
-        # Prefer same-tier (standard/dlc) third-party offer for Steam baseline comparison
-        best_third_party = next(
-            (
-                e
-                for e in account_offers
-                if e.offer.source != "steam_official"
-                and e.offer.price_rub is not None
-                and e.verdict.edition_tier in ("standard", "dlc")
-            ),
-            None,
-        ) or next(
-            (e for e in account_offers if e.offer.source != "steam_official" and e.offer.price_rub is not None),
-            None,
+        # Lone price anomaly guard: flag offers >80% below Steam ONLY when unconfirmed by a 2nd offer/store
+        if baseline_rub is not None and baseline_rub >= 200.0:
+            tp_acc = [
+                e for e in account_offers
+                if e.offer.source != "steam_official" and e.offer.price_rub is not None and e.vs_steam_pct is not None
+            ]
+            for e in tp_acc:
+                if e.vs_steam_pct is not None and e.vs_steam_pct <= -80.0:
+                    p = float(e.offer.price_rub or 0)
+                    confirming = [
+                        other for other in tp_acc
+                        if other.offer.offer_id != e.offer.offer_id
+                        and other.vs_steam_pct is not None
+                        and (other.vs_steam_pct <= -75.0 or (p > 0 and float(other.offer.price_rub or 0) <= p * 2.5))
+                    ]
+                    if not confirming:
+                        e.price_anomaly = True
+
+        # Prefer same-tier (standard/dlc) non-anomalous third-party offer for Steam baseline comparison
+        best_third_party = (
+            next(
+                (
+                    e
+                    for e in account_offers
+                    if e.offer.source != "steam_official"
+                    and not e.price_anomaly
+                    and e.offer.price_rub is not None
+                    and e.verdict.edition_tier in ("standard", "dlc")
+                ),
+                None,
+            )
+            or next(
+                (
+                    e
+                    for e in account_offers
+                    if e.offer.source != "steam_official" and not e.price_anomaly and e.offer.price_rub is not None
+                ),
+                None,
+            )
+            or next(
+                (e for e in account_offers if e.offer.source != "steam_official" and e.offer.price_rub is not None),
+                None,
+            )
         )
 
         steam_baseline: SteamBaseline | None = None
@@ -359,13 +405,37 @@ class DealHunterService:
                 verdict=verdict_str,
             )
 
-        best_std = next(
-            (e for e in account_offers if e.verdict.edition_tier in ("standard", "dlc") and e.offer.price_rub is not None),
-            None,
+        best_std = (
+            next(
+                (
+                    e
+                    for e in account_offers
+                    if not e.price_anomaly
+                    and e.verdict.edition_tier in ("standard", "dlc")
+                    and e.offer.price_rub is not None
+                ),
+                None,
+            )
+            or next(
+                (e for e in account_offers if e.verdict.edition_tier in ("standard", "dlc") and e.offer.price_rub is not None),
+                None,
+            )
         )
-        best_exp = next(
-            (e for e in account_offers if e.verdict.edition_tier == "expanded" and e.offer.price_rub is not None),
-            None,
+        best_exp = (
+            next(
+                (
+                    e
+                    for e in account_offers
+                    if not e.price_anomaly
+                    and e.verdict.edition_tier == "expanded"
+                    and e.offer.price_rub is not None
+                ),
+                None,
+            )
+            or next(
+                (e for e in account_offers if e.verdict.edition_tier == "expanded" and e.offer.price_rub is not None),
+                None,
+            )
         )
 
         delta_pct = raw_settings["edition_delta_pct"]
