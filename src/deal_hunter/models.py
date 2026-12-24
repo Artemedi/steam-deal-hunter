@@ -151,6 +151,7 @@ class AppSettingsPublic(BaseModel):
     default_search_mode: SearchMode = "account_only"
     show_debug_info: bool = False
     show_price_scale: bool = True
+    history_limit: int = Field(default=50, ge=10, le=500)
 
 
 class AppSettingsUpdate(BaseModel):
@@ -168,6 +169,7 @@ class AppSettingsUpdate(BaseModel):
     default_search_mode: SearchMode | None = None
     show_debug_info: bool | None = None
     show_price_scale: bool | None = None
+    history_limit: int | None = Field(default=None, ge=10, le=500)
 
 
 class WishlistItem(BaseModel):

@@ -259,3 +259,55 @@ def test_debug_mode_and_ui_settings_persistence(tmp_path: Path):
     pub2 = db2.get_public_settings()
     assert pub2.show_debug_info is True
     assert pub2.show_price_scale is False
+
+
+@pytest.mark.asyncio
+async def test_configurable_history_limit_default_50_and_trimming(tmp_path: Path):
+    from deal_hunter.app import create_app
+    from deal_hunter.models import AppSettingsUpdate, SearchResponse
+
+    db = Database(tmp_path / "hist_limit.db")
+    pub0 = db.get_public_settings()
+    assert pub0.history_limit == 50
+
+    acc = db.get_account(None)
+    # Save 60 history entries with default limit=50 -> should keep 50 newest
+    for i in range(60):
+        resp = SearchResponse(
+            query=f"Game {i}",
+            account=acc,
+            search_mode="account_only",
+            matcher_mode="deterministic",
+            effective_matcher="deterministic",
+            created_at="2026-12-24T00:00:00+00:00",
+        )
+        db.save_search_history(resp)
+
+    items_50 = db.list_history()
+    assert len(items_50) == 50
+    assert items_50[0].query == "Game 59"
+    assert items_50[-1].query == "Game 10"
+
+    # Update limit to 80 and export/import
+    pub1 = db.update_settings(AppSettingsUpdate(history_limit=80))
+    assert pub1.history_limit == 80
+    exported = db.export_config(include_keys=False)
+    assert exported["settings"]["history_limit"] == 80
+
+    db2 = Database(tmp_path / "hist_limit2.db")
+    db2.import_config(exported, import_keys=False)
+    assert db2.get_public_settings().history_limit == 80
+
+    # Verify API /api/history and /api/bootstrap honor configured limit (>20)
+    app = create_app(db_path=tmp_path / "hist_limit.db")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
+        r_hist = await client.get("/api/history")
+        assert r_hist.status_code == 200
+        assert len(r_hist.json()) == 50
+
+        r_boot = await client.get("/api/bootstrap")
+        assert r_boot.status_code == 200
+        boot = r_boot.json()
+        assert boot["settings"]["history_limit"] == 80
+        assert len(boot["history"]) == 50

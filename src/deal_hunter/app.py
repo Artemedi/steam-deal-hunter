@@ -106,7 +106,7 @@ def create_app(
     fx_converter: FxConverter | None = None,
     allowed_hosts: set[str] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Steam Deal Hunter", version="0.3.2")
+    app = FastAPI(title="Steam Deal Hunter", version="0.3.3")
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
@@ -194,7 +194,7 @@ def create_app(
             "accounts": [a.model_dump() for a in db.list_accounts()],
             "stores": [s.model_dump() for s in db.list_stores()],
             "wishlist": [w.model_dump() for w in db.list_wishlist()],
-            "history": [h.model_dump() for h in db.list_history(limit=20)],
+            "history": [h.model_dump() for h in db.list_history()],
             "fx_rates": rates,
             "fx_source": fx_source,
         }
@@ -459,7 +459,7 @@ def create_app(
 
     # ---------- History ----------
     @app.get("/api/history")
-    async def list_history(limit: int = Query(default=25, ge=1, le=100)):
+    async def list_history(limit: int | None = Query(default=None, ge=1, le=500)):
         return [h.model_dump() for h in db.list_history(limit=limit)]
 
     @app.get("/api/history/{search_id}")

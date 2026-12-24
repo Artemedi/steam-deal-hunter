@@ -360,6 +360,7 @@ class Database:
                 "default_search_mode": "account_only",
                 "show_debug_info": "0",
                 "show_price_scale": "1",
+                "history_limit": "50",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -380,6 +381,10 @@ class Database:
             delta_pct = max(0, min(100, int(data.get("edition_delta_pct", "15"))))
         except (TypeError, ValueError):
             delta_pct = 15
+        try:
+            history_limit = max(10, min(500, int(data.get("history_limit", "50"))))
+        except (TypeError, ValueError):
+            history_limit = 50
         return {
             "api_key": str(data.get("api_key", "")).strip(),
             "api_provider": str(data.get("api_provider", "openrouter")).strip() or "openrouter",
@@ -393,6 +398,7 @@ class Database:
             "default_search_mode": data.get("default_search_mode", "account_only"),
             "show_debug_info": data.get("show_debug_info", "0") == "1",
             "show_price_scale": data.get("show_price_scale", "1") == "1",
+            "history_limit": history_limit,
         }
 
     def get_public_settings(self) -> AppSettingsPublic:
@@ -412,6 +418,7 @@ class Database:
             default_search_mode=raw["default_search_mode"],
             show_debug_info=raw["show_debug_info"],
             show_price_scale=raw["show_price_scale"],
+            history_limit=raw["history_limit"],
         )
 
     @staticmethod
@@ -504,6 +511,12 @@ class Database:
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('show_price_scale', ?)",
                     ("1" if upd.show_price_scale else "0",),
+                )
+            if upd.history_limit is not None:
+                h_val = max(10, min(500, int(upd.history_limit)))
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('history_limit', ?)",
+                    (str(h_val),),
                 )
             conn.commit()
         return self.get_public_settings()
@@ -1206,13 +1219,20 @@ class Database:
                     resp.created_at,
                 ),
             )
+            lim_row = conn.execute("SELECT value FROM settings WHERE key = 'history_limit'").fetchone()
+            try:
+                keep_limit = max(10, min(500, int(lim_row["value"]))) if lim_row else 50
+            except (TypeError, ValueError):
+                keep_limit = 50
             conn.execute(
-                "DELETE FROM search_history WHERE id NOT IN (SELECT id FROM search_history ORDER BY id DESC LIMIT 200)"
+                "DELETE FROM search_history WHERE id NOT IN (SELECT id FROM search_history ORDER BY id DESC LIMIT ?)",
+                (keep_limit,),
             )
             conn.commit()
             return int(cur.lastrowid)
 
-    def list_history(self, limit: int = 25) -> list[SearchHistoryItem]:
+    def list_history(self, limit: int | None = None) -> list[SearchHistoryItem]:
+        eff_limit = max(1, min(500, int(limit))) if limit is not None else self.get_raw_settings()["history_limit"]
         with self._lock, self._connect() as conn:
             rows = conn.execute(
                 """
@@ -1221,7 +1241,7 @@ class Database:
                        best_other_region, total_offers, created_at
                 FROM search_history ORDER BY id DESC LIMIT ?
                 """,
-                (limit,),
+                (eff_limit,),
             ).fetchall()
             return [SearchHistoryItem(**dict(r)) for r in rows]
 
@@ -1248,6 +1268,7 @@ class Database:
             "default_search_mode": raw["default_search_mode"],
             "show_debug_info": raw["show_debug_info"],
             "show_price_scale": raw["show_price_scale"],
+            "history_limit": raw["history_limit"],
         }
         if include_keys:
             settings_out["api_key"] = raw["api_key"]
@@ -1302,6 +1323,7 @@ class Database:
                 "default_search_mode",
                 "show_debug_info",
                 "show_price_scale",
+                "history_limit",
             ):
                 if field in raw_settings and raw_settings[field] is not None:
                     upd_kwargs[field] = raw_settings[field]
@@ -1409,6 +1431,8 @@ class Database:
                     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('show_debug_info', ?)", ("1" if upd_settings.show_debug_info else "0",))
                 if upd_settings.show_price_scale is not None:
                     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('show_price_scale', ?)", ("1" if upd_settings.show_price_scale else "0",))
+                if upd_settings.history_limit is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('history_limit', ?)", (str(max(10, min(500, int(upd_settings.history_limit)))),))
                 settings_updated = True
 
             for st in validated_stores:

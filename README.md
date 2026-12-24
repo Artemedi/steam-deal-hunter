@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.3.2-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.3.2" />
+    <img src="https://img.shields.io/badge/release-v0.3.3-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.3.3" />
   </a>
   <img src="https://img.shields.io/badge/Python-3.11%2B-45b899?style=flat-square&labelColor=0c1117" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/FastAPI-SQLite%20WAL-38b2d0?style=flat-square&labelColor=0c1117" alt="FastAPI + SQLite" />

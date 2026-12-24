@@ -54,6 +54,7 @@
     default_search_mode: 'account_only',
     show_debug_info: false,
     show_price_scale: true,
+    history_limit: 50,
   });
   let accounts = $state([]);
   let stores = $state([]);
@@ -130,6 +131,7 @@
   let setDefSearch = $state('account_only');
   let setShowDebugInfo = $state(false);
   let setShowPriceScale = $state(true);
+  let setHistoryLimit = $state(50);
   let setSteamKey = $state('');
   let loadedModels = $state([]);
   let loadingModels = $state(false);
@@ -312,7 +314,22 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast = null;
-    }, 3600);
+    }, tone === 'err' ? 5000 : 3600);
+  }
+
+  function getLlmFallbackToastMessage(sr) {
+    if (!sr) return null;
+    const eff = String(sr.effective_matcher || '');
+    if (eff.includes('fallback')) {
+      return 'Нет доступа к LLM — использован локальный фильтр';
+    }
+    if (sr.notice && sr.matcher_mode !== 'deterministic' && eff === 'deterministic') {
+      return 'LLM не настроена — использован локальный фильтр';
+    }
+    if (sr.notice) {
+      return 'Нет доступа к LLM — использован локальный фильтр';
+    }
+    return null;
   }
 
   function syncSettingsForm(s) {
@@ -326,6 +343,7 @@
     setDefSearch = s.default_search_mode || 'account_only';
     setShowDebugInfo = Boolean(s.show_debug_info);
     setShowPriceScale = s.show_price_scale !== false;
+    setHistoryLimit = s.history_limit ?? 50;
     setApiKey = '';
     setSteamKey = '';
   }
@@ -414,12 +432,16 @@
       });
       if (seq !== searchSeq) return;
       searchResult = res;
+      const llmErr = getLlmFallbackToastMessage(res);
+      if (llmErr) {
+        showToast(llmErr, 'err');
+      }
       if (res.account_offers?.length) resultTab = 'account';
       else if (res.other_region_offers?.length) resultTab = 'other';
       else if (res.steam_regional?.length) resultTab = 'steam';
       else resultTab = 'account';
       try {
-        history = await api('/api/history?limit=20');
+        history = await api('/api/history');
       } catch {
         // Non-fatal history refresh
       }
@@ -587,12 +609,16 @@
     }
   }
 
-  async function checkSingleWishlist(item, mode = null, signal = undefined) {
+  async function checkSingleWishlist(item, mode = null, signal = undefined, opts = {}) {
     try {
       const q = mode ? `?matcher_mode=${encodeURIComponent(mode)}` : '';
       const res = await api(`/api/wishlist/${item.id}/check${q}`, { method: 'POST', signal });
       if (res.item) {
         wishlist = wishlist.map((w) => (w.id === item.id ? res.item : w));
+      }
+      if (!opts.silentLlmToast && res?.search) {
+        const llmErr = getLlmFallbackToastMessage(res.search);
+        if (llmErr) showToast(llmErr, 'err');
       }
       return res;
     } catch (err) {
@@ -621,22 +647,37 @@
     wlAbortController = ctrl;
     const mode = fastDeterministic ? 'deterministic' : settings.default_matcher_mode;
     let checkedOk = 0;
+    let llmErrMsg = null;
 
     try {
       for (const item of targets) {
         if (wlStopRequested || ctrl.signal.aborted) break;
         if (!wishlist.some((w) => w.id === item.id)) continue;
-        const ok = await checkSingleWishlist(item, mode, ctrl.signal);
+        const res = await checkSingleWishlist(item, mode, ctrl.signal, { silentLlmToast: true });
         if (wlStopRequested || ctrl.signal.aborted) break;
         wlBatchDone += 1;
-        if (ok) checkedOk += 1;
+        if (res) {
+          checkedOk += 1;
+          if (!fastDeterministic && !llmErrMsg && res.search) {
+            const errMsg = getLlmFallbackToastMessage(res.search);
+            if (errMsg) {
+              llmErrMsg = errMsg;
+              showToast(errMsg, 'err');
+            }
+          }
+        }
       }
       try {
-        history = await api('/api/history?limit=20');
+        history = await api('/api/history');
       } catch {
         // Ignore non-fatal history refresh error
       }
-      showToast(wlStopRequested ? `Остановлено (проверено: ${checkedOk})` : `Проверено игр: ${checkedOk}`);
+      const summaryPrefix = wlStopRequested ? `Остановлено (проверено: ${checkedOk})` : `Проверено игр: ${checkedOk}`;
+      if (llmErrMsg) {
+        showToast(`${summaryPrefix} · ${llmErrMsg}`, 'err');
+      } else {
+        showToast(summaryPrefix);
+      }
     } finally {
       wlBatchRunning = false;
       wlAbortController = null;
@@ -844,6 +885,7 @@
         default_search_mode: setDefSearch,
         show_debug_info: Boolean(setShowDebugInfo),
         show_price_scale: Boolean(setShowPriceScale),
+        history_limit: Math.max(10, Math.min(500, Math.round(Number(setHistoryLimit) || 50))),
         clear_api_key: clearLlmKey,
         clear_steam_api_key: clearSteam,
       };
@@ -854,6 +896,11 @@
       searchMode = settings.default_search_mode;
       matcherMode = settings.default_matcher_mode;
       syncSettingsForm(settings);
+      try {
+        history = await api('/api/history');
+      } catch {
+        // Non-fatal history refresh
+      }
       showToast('Настройки ИИ и Steam API сохранены');
     } catch (err) {
       showToast(err.message, 'err');
@@ -902,6 +949,11 @@
       }
       if (Array.isArray(res.accounts)) accounts = res.accounts;
       if (Array.isArray(res.stores)) stores = res.stores;
+      try {
+        history = await api('/api/history');
+      } catch {
+        // Non-fatal history refresh
+      }
       showToast(
         `Импорт завершён: площадок ${res.stores_imported}, аккаунтов ${res.accounts_imported}` +
           (res.keys_imported ? ', ключи загружены' : ', без ключей'),
@@ -1078,14 +1130,17 @@
   <!-- Toast Notification -->
   {#if toast}
     <div
-      class="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold flex items-center gap-2"
-      style="background: var(--surface); border: 1px solid {toast.tone === 'err' ? 'var(--rose)' : 'var(--accent)'}; color: var(--fg)"
+      class="fixed bottom-5 right-5 z-50 max-w-sm px-4 py-2.5 rounded-xl shadow-xl text-xs font-semibold flex items-center gap-2.5"
+      style={toast.tone === 'err'
+        ? 'background: color-mix(in srgb, var(--rose) 16%, var(--surface)); border: 1px solid var(--rose); color: var(--rose)'
+        : 'background: var(--surface); border: 1px solid var(--accent); color: var(--fg)'}
+      role={toast.tone === 'err' ? 'alert' : 'status'}
     >
       <span
-        class="w-2 h-2 rounded-full"
+        class="w-2 h-2 rounded-full shrink-0"
         style="background: {toast.tone === 'err' ? 'var(--rose)' : 'var(--ok)'}"
       ></span>
-      <span>{toast.msg}</span>
+      <span class="leading-snug">{toast.msg}</span>
     </div>
   {/if}
 
@@ -1273,12 +1328,6 @@
               {#if searchResult.steam_app_id}
                 <span class="font-mono" style="color: var(--muted)">AppID #{searchResult.steam_app_id}</span>
               {/if}
-            </div>
-          {/if}
-
-          {#if searchResult.notice}
-            <div class="ed-card ed-card-amber p-3 text-xs" style="color: var(--amber)">
-              ℹ {searchResult.notice}
             </div>
           {/if}
 
@@ -1536,7 +1585,7 @@
                   </span>
                 {/each}
               </div>
-              <span class="px-2 py-1" style="color: var(--muted)">
+              <span class="px-2 py-1" style="color: var(--muted)" title={searchResult.notice || ''}>
                 Σ {Math.round(searchResult.latency_total_ms)} мс · {searchResult.effective_matcher}
               </span>
             </div>
@@ -2509,6 +2558,20 @@
                   class="ed-input font-mono text-xs"
                   bind:value={setFallbacks}
                   placeholder="google/gemma-3-27b-it:free, meta-llama/llama-3.3-70b-instruct:free"
+                />
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">
+                  Хранить записей в журнале проверок <span class="font-mono">(10–500)</span>
+                </span>
+                <input
+                  type="number"
+                  min="10"
+                  max="500"
+                  step="10"
+                  class="ed-input font-mono text-xs tabular"
+                  bind:value={setHistoryLimit}
                 />
               </label>
 
