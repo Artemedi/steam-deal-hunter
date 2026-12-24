@@ -13,13 +13,13 @@
     onReset = () => {},
   } = $props();
 
-  let activeSlot = $state(null); // null | 'bg' | 'accent' | 'ok' | 'amber'
+  let activeSlot = $state(null); // null | 'bg' | 'accent' | 'ok' | 'bad'
 
   const SLOTS = [
     { id: 'bg', label: 'Фон', desc: 'Базовый тон окна и карточек' },
-    { id: 'accent', label: 'Акцент', desc: 'Кнопки, вкладки и фокус' },
-    { id: 'ok', label: 'Выгода', desc: 'Скидки и лучшая цена' },
-    { id: 'amber', label: 'Эталон', desc: 'Эталон Steam и Deluxe-издания' },
+    { id: 'accent', label: 'Акцент', desc: 'Кнопки, База Steam и Deluxe' },
+    { id: 'ok', label: 'Выгода', desc: 'Выгодные цены и свой регион (+)' },
+    { id: 'bad', label: 'Минус', desc: 'Переплата и чужой регион (−)' },
   ];
 
   let swatchesForSlot = $derived(
@@ -34,7 +34,7 @@
       palette.bg?.toLowerCase() !== def.bg.toLowerCase() ||
       palette.accent?.toLowerCase() !== def.accent.toLowerCase() ||
       palette.ok?.toLowerCase() !== def.ok.toLowerCase() ||
-      palette.amber?.toLowerCase() !== def.amber.toLowerCase()
+      palette.bad?.toLowerCase() !== def.bad.toLowerCase()
     );
   });
 

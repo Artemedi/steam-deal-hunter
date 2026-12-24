@@ -121,7 +121,8 @@ STRIP_NOISE_RE = re.compile(
     r"\b(?:steam|gift|key|cd[\s-]?key|pc|пк|гифт|ключ\w*|подарок|подарком|росси\w*|рф|ру|снг|ru|cis|global|ww|row|"
     r"казахстан\w*|kz|украин\w*|ua|турци\w*|tr|аргентин\w*|ar|сша|us|usa|европ\w*|eu|"
     r"только|only|для|for|кроме|без|excl(?:uding)?|активаци\w*|регион\w*|лицензи\w*|"
-    r"region\s*free|автодоставка|авто|auto|мгновенно|моментально|быстро|бонус|bonus|"
+    r"region\s*free|автодоставка|авто|auto|autodelivery|мгновенно|моментально|быстро|бонус|bonus|"
+    r"экшен\w*|приключени\w*|стратеги\w*|ролев\w*|симулятор\w*|хоррор\w*|шутер\w*|выбор|карт\w*|0%|"
     r"выбор\s+издания|select\s+edition|edition|издание|deluxe|ultimate|gold|royal|complete|"
     r"goty|game\s+of\s+the\s+year|definitive|super\s+citizen|standard|стандартное|remake|"
     r"remastered|4[\s-]?pack|все\s+страны|любой\s+регион|без\s+комиссии|официально|предзаказ)\b",
@@ -273,7 +274,7 @@ def has_sequel_mismatch(query: str, title: str) -> bool:
 
 _PREFIX_MARKETING_LATIN = {
     "buy", "new", "hot", "top", "sale", "promo", "vip", "pro", "best", "cheap",
-    "official", "original", "instant", "fast", "auto", "delivery", "eu", "ru", "us",
+    "official", "original", "instant", "fast", "auto", "autodelivery", "delivery", "eu", "ru", "us",
     "uk", "kz", "ua", "tr", "cis", "ww", "row", "global", "steam", "pc", "key", "gift",
 }
 

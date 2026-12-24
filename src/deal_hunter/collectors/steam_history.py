@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
+
+import httpx
+
+from deal_hunter.collectors.base import DEFAULT_HEADERS
+from deal_hunter.collectors.steam_profile import region_to_steam_cc
+from deal_hunter.fx import FxConverter
+from deal_hunter.models import SteamHistoricalLow, SteamRegionalPrice
+
+if TYPE_CHECKING:
+    from deal_hunter.db import Database
+
+AUGMENTED_STEAM_URL = "https://api.augmentedsteam.com/prices/v2"
+CACHE_TTL_SEC = 43200.0  # 12 hours
+RECENT_SALE_DAYS = 180
+
+
+def _parse_iso_dt(raw: str | None) -> datetime | None:
+    if not raw or not isinstance(raw, str):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _build_historical_low(
+    app_id: int,
+    entry: dict[str, Any],
+    acc_steam_row: SteamRegionalPrice | None,
+    fx: FxConverter,
+    rates: dict[str, float],
+) -> SteamHistoricalLow | None:
+    lowest = entry.get("lowest") if isinstance(entry, dict) else None
+    current = entry.get("current") if isinstance(entry, dict) else None
+    if not isinstance(lowest, dict):
+        return None
+
+    low_price_obj = lowest.get("price") or {}
+    low_reg_obj = lowest.get("regular") or {}
+    cur_reg_obj = (current.get("regular") or {}) if isinstance(current, dict) else {}
+
+    try:
+        low_amount = float(low_price_obj.get("amount")) if low_price_obj.get("amount") is not None else None
+    except (TypeError, ValueError):
+        low_amount = None
+    if low_amount is None or low_amount < 0:
+        return None
+
+    low_curr = str(low_price_obj.get("currency") or "USD").upper()
+    try:
+        low_reg = float(low_reg_obj.get("amount")) if low_reg_obj.get("amount") is not None else None
+    except (TypeError, ValueError):
+        low_reg = None
+    try:
+        cur_reg = float(cur_reg_obj.get("amount")) if cur_reg_obj.get("amount") is not None else None
+    except (TypeError, ValueError):
+        cur_reg = None
+    try:
+        low_cut = abs(int(round(float(lowest.get("cut"))))) if lowest.get("cut") is not None else None
+    except (TypeError, ValueError):
+        low_cut = None
+
+    recorded_raw = lowest.get("timestamp")
+    recorded_dt = _parse_iso_dt(str(recorded_raw)) if recorded_raw else None
+    recorded_iso = recorded_dt.isoformat() if recorded_dt else None
+    days_ago = (datetime.now(timezone.utc) - recorded_dt).days if recorded_dt else None
+
+    regular_price_increased = bool(
+        low_reg is not None and cur_reg is not None and cur_reg > 0 and low_reg < cur_reg * 0.95
+    )
+
+    acc_available = bool(acc_steam_row and acc_steam_row.available and acc_steam_row.price_rub is not None)
+    acc_regular_rub: float | None = None
+    if acc_available and acc_steam_row is not None:
+        reg_native = acc_steam_row.original_native_price or acc_steam_row.native_price
+        if reg_native is not None:
+            acc_regular_rub = fx.to_rub(reg_native, acc_steam_row.currency, rates)
+
+    low_rub: float | None = None
+    if acc_regular_rub is not None and acc_regular_rub > 0:
+        if not regular_price_increased and low_cut is not None:
+            low_rub = round(acc_regular_rub * (1.0 - low_cut / 100.0), 1)
+        elif regular_price_increased and cur_reg and cur_reg > 0:
+            low_rub = round(acc_regular_rub * (low_amount / cur_reg), 1)
+
+    if low_rub is None:
+        low_rub = fx.to_rub(low_amount, low_curr, rates)
+    if low_rub is None:
+        return None
+
+    low_rub = round(float(low_rub), 1)
+    cur_rub = float(acc_steam_row.price_rub) if acc_available and acc_steam_row and acc_steam_row.price_rub is not None else None
+    cur_cut = abs(int(acc_steam_row.discount_percent or 0)) if acc_steam_row else 0
+
+    hint_code = "near_low"
+    hint_label = "Ниже текущей цены Steam — сравните на SteamDB"
+    if regular_price_increased and low_cut is not None and low_cut <= cur_cut:
+        hint_code = "base_price_increased"
+        hint_label = "Базовая цена выросла — старой цены не ждать"
+    elif cur_rub is not None and cur_rub <= low_rub + 2.0:
+        hint_code = "at_low"
+        hint_label = "Сейчас минимальная цена в Steam"
+    elif low_cut is not None and low_cut > cur_cut:
+        if days_ago is not None and days_ago < RECENT_SALE_DAYS:
+            hint_code = "wait_recent_sale"
+            hint_label = f"Скидка −{low_cut}% была недавно — стоит подождать"
+        else:
+            hint_code = "old_record_check_steamdb"
+            hint_label = f"Рекорд −{low_cut}% был давно — проверьте график SteamDB"
+
+    return SteamHistoricalLow(
+        price_rub=low_rub,
+        native_price=low_amount,
+        native_currency=low_curr,
+        discount_percent=-low_cut if low_cut is not None else None,
+        recorded_at=recorded_iso,
+        regular_price_increased=regular_price_increased,
+        hint_code=hint_code,  # type: ignore[arg-type]
+        hint_label=hint_label,
+        steamdb_url=f"https://steamdb.info/app/{int(app_id)}/",
+        source="augmented_steam",
+    )
+
+
+async def fetch_steam_historical_low(
+    app_id: int,
+    account_region: str,
+    acc_steam_row: SteamRegionalPrice | None,
+    fx: FxConverter,
+    rates: dict[str, float],
+    db: Database | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    timeout: float = 4.5,
+) -> SteamHistoricalLow | None:
+    if not app_id:
+        return None
+    cc = region_to_steam_cc(account_region)
+    entry: dict[str, Any] | None = None
+
+    if db is not None and transport is None:
+        cached = db.get_steam_history_cache(int(app_id), cc, max_age_sec=CACHE_TTL_SEC)
+        if cached is not None:
+            entry = cached
+
+    if entry is None:
+        try:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                headers={**DEFAULT_HEADERS, "Content-Type": "application/json", "Accept": "application/json"},
+                transport=transport,
+            ) as client:
+                resp = await client.post(
+                    AUGMENTED_STEAM_URL,
+                    json={"country": cc, "apps": [int(app_id)], "shops": [61], "voucher": False},
+                )
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+            prices_map = data.get("prices") if isinstance(data, dict) else None
+            if not isinstance(prices_map, dict):
+                return None
+            raw_entry = prices_map.get(f"app/{int(app_id)}")
+            if not isinstance(raw_entry, dict):
+                return None
+            entry = raw_entry
+            if db is not None and transport is None:
+                db.set_steam_history_cache(int(app_id), cc, entry)
+        except Exception:
+            return None
+
+    return _build_historical_low(int(app_id), entry, acc_steam_row, fx, rates)

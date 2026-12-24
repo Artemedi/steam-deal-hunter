@@ -149,6 +149,8 @@ class AppSettingsPublic(BaseModel):
     edition_delta_pct: int = 15
     default_matcher_mode: MatcherMode = "hybrid_all"
     default_search_mode: SearchMode = "account_only"
+    show_debug_info: bool = False
+    show_price_scale: bool = True
 
 
 class AppSettingsUpdate(BaseModel):
@@ -164,6 +166,8 @@ class AppSettingsUpdate(BaseModel):
     edition_delta_pct: int | None = None
     default_matcher_mode: MatcherMode | None = None
     default_search_mode: SearchMode | None = None
+    show_debug_info: bool | None = None
+    show_price_scale: bool | None = None
 
 
 class WishlistItem(BaseModel):
@@ -176,6 +180,8 @@ class WishlistItem(BaseModel):
     last_best_price_rub: float | None = None
     prev_best_price_rub: float | None = None
     last_best_store: str = ""
+    last_best_seller: str = ""
+    last_best_delivery: str = ""
     last_best_url: str = ""
     last_best_region: str = ""
     last_steam_price_rub: float | None = None
@@ -223,11 +229,32 @@ class SteamRegionalPrice(BaseModel):
         return _clean_external_url(v)
 
 
+class SteamHistoricalLow(BaseModel):
+    price_rub: float
+    native_price: float | None = None
+    native_currency: str = "RUB"
+    discount_percent: int | None = None
+    recorded_at: str | None = None
+    regular_price_increased: bool = False
+    hint_code: Literal[
+        "at_low",
+        "wait_recent_sale",
+        "old_record_check_steamdb",
+        "base_price_increased",
+        "near_low",
+    ] = "near_low"
+    hint_label: str = ""
+    steamdb_url: str = ""
+    source: str = "augmented_steam"
+
+
 class SteamBaseline(BaseModel):
     region: str
     available_in_account_region: bool = False
     account_region_price: SteamRegionalPrice | None = None
     cheapest_steam_price: SteamRegionalPrice | None = None
+    regular_price_rub: float | None = None
+    best_discount_vs_steam_regular_pct: float | None = None
     best_third_party_price_rub: float | None = None
     best_third_party_store: str = ""
     best_third_party_url: str = ""
@@ -252,6 +279,7 @@ class SearchResponse(BaseModel):
     steam_app_id: int | None = None
     owned_on_accounts: list[OwnedOnAccount] = Field(default_factory=list)
     steam_baseline: SteamBaseline | None = None
+    steam_historical_low: SteamHistoricalLow | None = None
     account: SteamAccount
     search_mode: SearchMode
     matcher_mode: str

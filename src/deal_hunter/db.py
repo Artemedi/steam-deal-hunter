@@ -266,6 +266,13 @@ class Database:
                     response_json TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS steam_price_history_cache (
+                    app_id INTEGER NOT NULL,
+                    country TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY (app_id, country)
+                );
                 """
             )
             # Soft-migrate existing databases
@@ -278,6 +285,8 @@ class Database:
             _ensure_col("steam_accounts", "library_synced_at", "TEXT")
             _ensure_col("wishlist", "steam_app_id", "INTEGER")
             _ensure_col("wishlist", "source", "TEXT NOT NULL DEFAULT 'manual'")
+            _ensure_col("wishlist", "last_best_seller", "TEXT NOT NULL DEFAULT ''")
+            _ensure_col("wishlist", "last_best_delivery", "TEXT NOT NULL DEFAULT ''")
             _ensure_col("wishlist", "last_steam_price_rub", "REAL")
             _ensure_col("wishlist", "last_steam_discount_pct", "INTEGER")
 
@@ -346,6 +355,8 @@ class Database:
                 "edition_delta_pct": "15",
                 "default_matcher_mode": "hybrid_all",
                 "default_search_mode": "account_only",
+                "show_debug_info": "0",
+                "show_price_scale": "1",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -377,6 +388,8 @@ class Database:
             "edition_delta_pct": delta_pct,
             "default_matcher_mode": data.get("default_matcher_mode", "hybrid_all"),
             "default_search_mode": data.get("default_search_mode", "account_only"),
+            "show_debug_info": data.get("show_debug_info", "0") == "1",
+            "show_price_scale": data.get("show_price_scale", "1") == "1",
         }
 
     def get_public_settings(self) -> AppSettingsPublic:
@@ -394,6 +407,8 @@ class Database:
             edition_delta_pct=raw["edition_delta_pct"],
             default_matcher_mode=raw["default_matcher_mode"],
             default_search_mode=raw["default_search_mode"],
+            show_debug_info=raw["show_debug_info"],
+            show_price_scale=raw["show_price_scale"],
         )
 
     @staticmethod
@@ -473,6 +488,16 @@ class Database:
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('default_search_mode', ?)",
                     (upd.default_search_mode,),
+                )
+            if upd.show_debug_info is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('show_debug_info', ?)",
+                    ("1" if upd.show_debug_info else "0",),
+                )
+            if upd.show_price_scale is not None:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('show_price_scale', ?)",
+                    ("1" if upd.show_price_scale else "0",),
                 )
             conn.commit()
         return self.get_public_settings()
@@ -808,6 +833,8 @@ class Database:
             last_best_price_rub=row["last_best_price_rub"],
             prev_best_price_rub=row["prev_best_price_rub"],
             last_best_store=row["last_best_store"],
+            last_best_seller=row["last_best_seller"] if "last_best_seller" in keys else "",
+            last_best_delivery=row["last_best_delivery"] if "last_best_delivery" in keys else "",
             last_best_url=row["last_best_url"],
             last_best_region=row["last_best_region"],
             last_steam_price_rub=row["last_steam_price_rub"] if "last_steam_price_rub" in keys else None,
@@ -923,6 +950,8 @@ class Database:
                     steam_app_id=COALESCE(?, steam_app_id),
                     last_best_price_rub=COALESCE(?, last_best_price_rub),
                     last_best_store=CASE WHEN ?!='' THEN ? ELSE last_best_store END,
+                    last_best_seller=CASE WHEN ?!='' THEN ? ELSE last_best_seller END,
+                    last_best_delivery=CASE WHEN ?!='' THEN ? ELSE last_best_delivery END,
                     last_best_url=CASE WHEN ?!='' THEN ? ELSE last_best_url END,
                     last_best_region=CASE WHEN ?!='' THEN ? ELSE last_best_region END,
                     last_steam_price_rub=COALESCE(?, last_steam_price_rub),
@@ -937,6 +966,10 @@ class Database:
                         item.last_best_price_rub,
                         item.last_best_store,
                         item.last_best_store,
+                        item.last_best_seller,
+                        item.last_best_seller,
+                        item.last_best_delivery,
+                        item.last_best_delivery,
                         item.last_best_url,
                         item.last_best_url,
                         item.last_best_region,
@@ -955,8 +988,9 @@ class Database:
                     """
                     INSERT INTO wishlist
                     (query, account_id, steam_app_id, source, target_price_rub, last_best_price_rub, prev_best_price_rub,
-                     last_best_store, last_best_url, last_best_region, last_steam_price_rub, last_steam_discount_pct, last_checked_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     last_best_store, last_best_seller, last_best_delivery, last_best_url, last_best_region,
+                     last_steam_price_rub, last_steam_discount_pct, last_checked_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.query.strip(),
@@ -967,6 +1001,8 @@ class Database:
                         item.last_best_price_rub,
                         item.prev_best_price_rub,
                         item.last_best_store,
+                        item.last_best_seller,
+                        item.last_best_delivery,
                         item.last_best_url,
                         item.last_best_region,
                         item.last_steam_price_rub,
@@ -1054,6 +1090,8 @@ class Database:
         steam_price_rub: float | None = None,
         steam_discount_pct: int | None = None,
         steam_app_id: int | None = None,
+        seller: str = "",
+        delivery: str = "",
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock, self._connect() as conn:
@@ -1065,6 +1103,7 @@ class Database:
                 """
                 UPDATE wishlist
                 SET prev_best_price_rub=?, last_best_price_rub=?, last_best_store=?,
+                    last_best_seller=?, last_best_delivery=?,
                     last_best_url=?, last_best_region=?,
                     last_steam_price_rub=COALESCE(?, last_steam_price_rub),
                     last_steam_discount_pct=COALESCE(?, last_steam_discount_pct),
@@ -1072,7 +1111,51 @@ class Database:
                     last_checked_at=?
                 WHERE id=?
                 """,
-                (prev, best_price, store, url, region, steam_price_rub, steam_discount_pct, steam_app_id, now, item_id),
+                (
+                    prev,
+                    best_price,
+                    store,
+                    seller,
+                    delivery,
+                    url,
+                    region,
+                    steam_price_rub,
+                    steam_discount_pct,
+                    steam_app_id,
+                    now,
+                    item_id,
+                ),
+            )
+            conn.commit()
+
+    # ---------- Steam Price History Cache ----------
+    def get_steam_history_cache(self, app_id: int, country: str, max_age_sec: float = 43200.0) -> dict[str, Any] | None:
+        now_ts = datetime.now(timezone.utc).timestamp()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json, updated_at FROM steam_price_history_cache WHERE app_id = ? AND country = ?",
+                (int(app_id), str(country).upper()),
+            ).fetchone()
+            if not row:
+                return None
+            if (now_ts - float(row["updated_at"])) > max_age_sec:
+                return None
+            try:
+                data = json.loads(row["payload_json"])
+                return data if isinstance(data, dict) else None
+            except Exception:
+                return None
+
+    def set_steam_history_cache(self, app_id: int, country: str, payload: dict[str, Any]) -> None:
+        now_ts = datetime.now(timezone.utc).timestamp()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO steam_price_history_cache
+                (app_id, country, payload_json, updated_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (int(app_id), str(country).upper(), json.dumps(payload, ensure_ascii=False), now_ts),
             )
             conn.commit()
 
@@ -1152,6 +1235,8 @@ class Database:
             "edition_delta_pct": raw["edition_delta_pct"],
             "default_matcher_mode": raw["default_matcher_mode"],
             "default_search_mode": raw["default_search_mode"],
+            "show_debug_info": raw["show_debug_info"],
+            "show_price_scale": raw["show_price_scale"],
         }
         if include_keys:
             settings_out["api_key"] = raw["api_key"]
@@ -1204,6 +1289,8 @@ class Database:
                 "edition_delta_pct",
                 "default_matcher_mode",
                 "default_search_mode",
+                "show_debug_info",
+                "show_price_scale",
             ):
                 if field in raw_settings and raw_settings[field] is not None:
                     upd_kwargs[field] = raw_settings[field]

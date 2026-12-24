@@ -18,6 +18,7 @@ from deal_hunter.collectors.custom_store import (
     parse_custom_json,
 )
 from deal_hunter.collectors.page_reader import read_store_page
+from deal_hunter.collectors.steam_history import fetch_steam_historical_low
 from deal_hunter.collectors.steam_profile import (
     SteamProfileError,
     fetch_owned_games,
@@ -271,6 +272,12 @@ class DealHunterService:
         custom_region_set = expand_custom_regions(req.custom_regions)
         allowed_tiers = ("standard", "expanded", "dlc") if is_dlc_query else ("standard", "expanded")
 
+        # Resolve Steam AppID & account-region Steam availability first so aggregator offers can be region-sanitized
+        acc_cc = region_to_steam_cc(active_account.region)
+        available_steam = [r for r in steam_regional if r.available and r.price_rub is not None]
+        acc_steam_row = next((r for r in available_steam if r.region.upper() == acc_cc), None)
+        steam_unavailable_for_account = bool(steam_regional) and acc_steam_row is None
+
         for o in all_combined:
             v = verdict_map.get(o.offer_id) or OfferVerdict(
                 offer_id=o.offer_id,
@@ -281,6 +288,18 @@ class DealHunterService:
                 filter_stage="deterministic",
                 reason="unclassified",
             )
+            # If the game is NOT sold in the active Steam region (e.g. Returnal in RU),
+            # do not blindly label generic aggregator listings (iWillPlay) as activatable on RU accounts.
+            if (
+                steam_unavailable_for_account
+                and o.source == "iwillplay"
+                and v.is_valid_steam_game
+                and v.region_tag in ("RU_CIS", "GLOBAL")
+                and not re.search(r"\b(?:рф|росси[яию]|ru\s*only|только\s*рф)\b", f"{o.title} {o.description}".lower())
+            ):
+                v.region_tag = "CIS_NO_RU"
+                v.reason = "aggregator_unconfirmed_region"
+
             v.matched_accounts = find_matching_accounts(accounts, v, allow_dlc=is_dlc_query, offer=o)
             compat = is_offer_compatible_with_account(active_account, v, allow_dlc=is_dlc_query, offer=o)
             v.is_compatible_with_account = compat
@@ -291,23 +310,23 @@ class DealHunterService:
             elif compat:
                 account_offers.append(eo)
             else:
-                if req.search_mode == "compare_all":
-                    other_region_offers.append(eo)
-                elif req.search_mode == "custom_regions" and (
-                    v.region_tag in custom_region_set
-                    or str((o.raw_meta or {}).get("steam_official_region") or "").upper() in custom_region_set
-                ):
-                    other_region_offers.append(eo)
+                if req.search_mode == "custom_regions":
+                    if (
+                        v.region_tag in custom_region_set
+                        or str((o.raw_meta or {}).get("steam_official_region") or "").upper() in custom_region_set
+                    ):
+                        other_region_offers.append(eo)
+                    else:
+                        rejected_offers.append(eo)
                 else:
-                    rejected_offers.append(eo)
+                    # Always populate valid other-region listings in the "Другие регионы" tab
+                    # (account_only still hides the other-region Hero card above).
+                    other_region_offers.append(eo)
 
         account_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
         other_region_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
+        rejected_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
 
-        # Resolve Steam AppID (prefer account region first)
-        acc_cc = region_to_steam_cc(active_account.region)
-        available_steam = [r for r in steam_regional if r.available and r.price_rub is not None]
-        acc_steam_row = next((r for r in available_steam if r.region.upper() == acc_cc), None)
         steam_app_id: int | None = (
             (acc_steam_row.app_id if acc_steam_row and acc_steam_row.app_id else None)
             or next((r.app_id for r in steam_regional if r.app_id), None)
@@ -318,6 +337,18 @@ class DealHunterService:
                 None,
             )
         owned_on_accounts = self.db.find_owned_accounts(steam_app_id, query)
+
+        # Fetch historical low from Augmented Steam (cached in SQLite for 12h, fails softly)
+        steam_historical_low = None
+        if steam_app_id is not None:
+            steam_historical_low = await fetch_steam_historical_low(
+                app_id=steam_app_id,
+                account_region=active_account.region,
+                acc_steam_row=acc_steam_row,
+                fx=self.fx,
+                rates=rates,
+                db=self.db,
+            )
 
         cheapest_steam_row = (
             min(available_steam, key=lambda r: float(r.price_rub if r.price_rub is not None else 1e12))
@@ -382,6 +413,16 @@ class DealHunterService:
         if steam_regional or best_third_party:
             s_rub: float | None = None
             s_pct: float | None = None
+            reg_rub: float | None = None
+            best_vs_reg_pct: float | None = None
+            if acc_steam_row and acc_steam_row.price_rub is not None:
+                if acc_steam_row.original_native_price and acc_steam_row.original_native_price > (acc_steam_row.native_price or 0):
+                    reg_rub = self.fx.to_rub(acc_steam_row.original_native_price, acc_steam_row.currency, rates)
+                else:
+                    reg_rub = float(acc_steam_row.price_rub)
+                if reg_rub and best_third_party and best_third_party.offer.price_rub is not None:
+                    best_vs_reg_pct = round((1.0 - float(best_third_party.offer.price_rub) / float(reg_rub)) * 100.0, 1)
+
             if acc_steam_row and acc_steam_row.price_rub is not None and best_third_party and best_third_party.offer.price_rub is not None:
                 st_p = float(acc_steam_row.price_rub)
                 diff = st_p - float(best_third_party.offer.price_rub)
@@ -397,6 +438,8 @@ class DealHunterService:
                 available_in_account_region=acc_steam_row is not None,
                 account_region_price=acc_steam_row,
                 cheapest_steam_price=cheapest_steam_row,
+                regular_price_rub=round(float(reg_rub), 1) if reg_rub is not None else None,
+                best_discount_vs_steam_regular_pct=best_vs_reg_pct,
                 best_third_party_price_rub=best_third_party.offer.price_rub if best_third_party else None,
                 best_third_party_store=best_third_party.offer.source_name if best_third_party else "",
                 best_third_party_url=best_third_party.offer.url if best_third_party else "",
@@ -463,6 +506,7 @@ class DealHunterService:
             steam_app_id=steam_app_id,
             owned_on_accounts=owned_on_accounts,
             steam_baseline=steam_baseline,
+            steam_historical_low=steam_historical_low,
             account=active_account,
             search_mode=req.search_mode,
             matcher_mode=req.matcher_mode,

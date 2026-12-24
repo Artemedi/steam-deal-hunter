@@ -5,28 +5,28 @@ export const DEFAULT_PALETTES = {
     bg: '#0c1117',
     accent: '#38b2d0',
     ok: '#45b899',
-    amber: '#dfa64b',
+    bad: '#dc6d7e',
   },
   light: {
     bg: '#f2f5f8',
     accent: '#0b7aa0',
     ok: '#0f765c',
-    amber: '#9e5f0b',
+    bad: '#b32646',
   },
 };
 
 export const HARMONY_PRESETS = {
   dark: [
-    { id: 'slate_cyan', label: 'Сланец', fullLabel: 'Сланцевый циан (по умолчанию)', colors: { bg: '#0c1117', accent: '#38b2d0', ok: '#45b899', amber: '#dfa64b' } },
-    { id: 'warm_obsidian', label: 'Обсидиан', fullLabel: 'Тёплый обсидиан и янтарь', colors: { bg: '#100e0d', accent: '#d9913b', ok: '#4caf88', amber: '#e0b05c' } },
-    { id: 'nordic_sage', label: 'Шалфей', fullLabel: 'Северный шалфей', colors: { bg: '#0d1312', accent: '#52b79a', ok: '#68c28a', amber: '#d6a456' } },
-    { id: 'graphite_indigo', label: 'Индиго', fullLabel: 'Графит и индиго', colors: { bg: '#0e1018', accent: '#758bfd', ok: '#48b89f', amber: '#dda44e' } },
+    { id: 'slate_cyan', label: 'Сланец', fullLabel: 'Сланцевый циан (по умолчанию)', colors: { bg: '#0c1117', accent: '#38b2d0', ok: '#45b899', bad: '#dc6d7e' } },
+    { id: 'warm_obsidian', label: 'Обсидиан', fullLabel: 'Тёплый обсидиан и янтарь', colors: { bg: '#100e0d', accent: '#d9913b', ok: '#4caf88', bad: '#d97268' } },
+    { id: 'nordic_sage', label: 'Шалфей', fullLabel: 'Северный шалфей', colors: { bg: '#0d1312', accent: '#52b79a', ok: '#68c28a', bad: '#d47482' } },
+    { id: 'graphite_indigo', label: 'Индиго', fullLabel: 'Графит и индиго', colors: { bg: '#0e1018', accent: '#758bfd', ok: '#48b89f', bad: '#df7288' } },
   ],
   light: [
-    { id: 'paper_cyan', label: 'Бумага', fullLabel: 'Холодная бумага (по умолчанию)', colors: { bg: '#f2f5f8', accent: '#0b7aa0', ok: '#0f765c', amber: '#9e5f0b' } },
-    { id: 'warm_ivory', label: 'Пергамент', fullLabel: 'Тёплый пергамент', colors: { bg: '#f5f1ea', accent: '#b45b18', ok: '#167458', amber: '#9a5b0a' } },
-    { id: 'mist_sage', label: 'Шалфей', fullLabel: 'Утренний шалфей', colors: { bg: '#eff4f2', accent: '#177965', ok: '#147a54', amber: '#9c6210' } },
-    { id: 'soft_indigo', label: 'Индиго', fullLabel: 'Светлый индиго', colors: { bg: '#f1f2f8', accent: '#4554b8', ok: '#0f7662', amber: '#9e5f0b' } },
+    { id: 'paper_cyan', label: 'Бумага', fullLabel: 'Холодная бумага (по умолчанию)', colors: { bg: '#f2f5f8', accent: '#0b7aa0', ok: '#0f765c', bad: '#b32646' } },
+    { id: 'warm_ivory', label: 'Пергамент', fullLabel: 'Тёплый пергамент', colors: { bg: '#f5f1ea', accent: '#b45b18', ok: '#167458', bad: '#b13838' } },
+    { id: 'mist_sage', label: 'Шалфей', fullLabel: 'Утренний шалфей', colors: { bg: '#eff4f2', accent: '#177965', ok: '#147a54', bad: '#ae314d' } },
+    { id: 'soft_indigo', label: 'Индиго', fullLabel: 'Светлый индиго', colors: { bg: '#f1f2f8', accent: '#4554b8', ok: '#0f7662', bad: '#b52f55' } },
   ],
 };
 
@@ -45,9 +45,9 @@ export const CURATED_SWATCHES = {
       '#45b899', '#3caea3', '#52b788', '#68b86c', '#7db356', '#4aa3b8',
       '#58b09c', '#63c29f', '#48a880', '#70b882', '#3d9e8c', '#5ca8d0',
     ],
-    amber: [
-      '#dfa64b', '#d9913b', '#d4824c', '#c9975b', '#d6b254', '#c9a66b',
-      '#e09f5a', '#cc8850', '#c97a63', '#b89858', '#d4a373', '#c88d55',
+    bad: [
+      '#dc6d7e', '#e07a7a', '#d97268', '#d46a84', '#cf6e6e', '#d6785e',
+      '#e28290', '#cc6373', '#d87e88', '#c96b63', '#df7288', '#cd6a78',
     ],
   },
   light: {
@@ -63,9 +63,9 @@ export const CURATED_SWATCHES = {
       '#0f765c', '#0e7c7b', '#167a4e', '#26783a', '#146c54', '#0b7285',
       '#1a7f64', '#1f7a58', '#2b7a4b', '#11695c', '#187570', '#1c6d8c',
     ],
-    amber: [
-      '#9e5f0b', '#a65414', '#9c4a1a', '#8c5a18', '#8f6510', '#7d5820',
-      '#ad5c16', '#994e24', '#9e4738', '#85601a', '#8c5428', '#945218',
+    bad: [
+      '#b32646', '#b13838', '#a83232', '#ae314d', '#b52f55', '#a63a30',
+      '#9e2b42', '#b83f4f', '#9c3248', '#b04238', '#9f2a3e', '#ad2d4a',
     ],
   },
 };
@@ -186,7 +186,8 @@ export function loadSavedPalette(theme = 'dark') {
       bg: /^#[0-9a-f]{6}$/i.test(parsed?.bg || '') ? parsed.bg : fallback.bg,
       accent: /^#[0-9a-f]{6}$/i.test(parsed?.accent || '') ? parsed.accent : fallback.accent,
       ok: /^#[0-9a-f]{6}$/i.test(parsed?.ok || '') ? parsed.ok : fallback.ok,
-      amber: /^#[0-9a-f]{6}$/i.test(parsed?.amber || '') ? parsed.amber : fallback.amber,
+      // Backward compatibility: older saved palettes had 'amber' instead of 'bad'
+      bad: /^#[0-9a-f]{6}$/i.test(parsed?.bad || '') ? parsed.bad : fallback.bad,
     };
   } catch {
     return fallback;
@@ -222,13 +223,13 @@ export function applyPaletteToDocument(palette, theme = 'dark') {
   root.style.setProperty('--accent-hover', accHover);
   root.style.setProperty('--accent-ink', accInk);
   root.style.setProperty('--accent-soft', rgbaStr(p.accent, theme === 'dark' ? 0.14 : 0.11));
-  root.style.setProperty('--accent-bd', rgbaStr(p.accent, theme === 'dark' ? 0.35 : 0.30));
+  root.style.setProperty('--accent-bd', rgbaStr(p.accent, theme === 'dark' ? 0.36 : 0.30));
 
   root.style.setProperty('--ok', p.ok);
   root.style.setProperty('--ok-soft', rgbaStr(p.ok, theme === 'dark' ? 0.14 : 0.10));
-  root.style.setProperty('--ok-bd', rgbaStr(p.ok, theme === 'dark' ? 0.33 : 0.28));
+  root.style.setProperty('--ok-bd', rgbaStr(p.ok, theme === 'dark' ? 0.34 : 0.28));
 
-  root.style.setProperty('--amber', p.amber);
-  root.style.setProperty('--amber-soft', rgbaStr(p.amber, theme === 'dark' ? 0.14 : 0.10));
-  root.style.setProperty('--amber-bd', rgbaStr(p.amber, theme === 'dark' ? 0.33 : 0.28));
+  root.style.setProperty('--rose', p.bad);
+  root.style.setProperty('--rose-soft', rgbaStr(p.bad, theme === 'dark' ? 0.14 : 0.10));
+  root.style.setProperty('--rose-bd', rgbaStr(p.bad, theme === 'dark' ? 0.34 : 0.28));
 }

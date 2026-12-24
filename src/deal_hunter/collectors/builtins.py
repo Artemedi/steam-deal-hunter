@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from urllib.parse import quote, quote_plus, urlencode, urljoin
@@ -15,6 +16,9 @@ from deal_hunter.collectors.base import (
 )
 from deal_hunter.matchers.rules import canonicalize_search_query
 from deal_hunter.models import Offer, StoreConfig, StoreRunMeta
+
+DIGISELLER_ELASTIC_URL = "https://api.digiseller.com/api/cataloguer/front/products"
+DIGISELLER_PRODUCT_URL = "https://api.digiseller.com/api/products/{product_id}/data"
 
 
 def _slug_platform_hint(href: str, img_src: str) -> str | None:
@@ -42,23 +46,279 @@ def _slug_platform_hint(href: str, img_src: str) -> str | None:
     return None
 
 
-async def collect_plati(query: str, store: StoreConfig, timeout: float = 15.0) -> tuple[list[Offer], StoreRunMeta]:
+def _pick_localized(val: object, preferred: str = "ru-RU") -> str:
+    if isinstance(val, str):
+        return val.strip()
+    if isinstance(val, list):
+        for loc in (preferred, "en-US"):
+            for entry in val:
+                if isinstance(entry, dict) and str(entry.get("locale", "")).lower() == loc.lower():
+                    txt = str(entry.get("value") or "").strip()
+                    if txt:
+                        return txt
+        for entry in val:
+            if isinstance(entry, dict):
+                txt = str(entry.get("value") or "").strip()
+                if txt:
+                    return txt
+    return ""
+
+
+def _strip_html(raw: str) -> str:
+    if not raw:
+        return ""
+    if "<" not in raw:
+        return re.sub(r"\s+", " ", raw).strip()
+    return re.sub(r"\s+", " ", BeautifulSoup(raw, "lxml").get_text(" ", strip=True)).strip()
+
+
+def _plati_match_rank(search_term: str, title: str, en_title: str = "") -> tuple[int, int, float]:
+    """Prioritize exact token matches over Digiseller morphological stemming noise
+    (e.g. 'Returnal' before 'Alice Madness Returns' / 'Shadowrun Returns')."""
+    q_tokens = [t for t in re.findall(r"[a-zа-яё0-9]+", search_term.lower()) if t and t != "the"]
+    hay = f"{title} {en_title}".lower()
+    h_tokens = set(re.findall(r"[a-zа-яё0-9]+", hay))
+    if not q_tokens:
+        return (1, 1, 0.0)
+    all_exact = all(qt in h_tokens for qt in q_tokens)
+    phrase_hit = " ".join(q_tokens) in " ".join(re.findall(r"[a-zа-яё0-9]+", hay))
+    is_gift = 0 if re.search(r"\b(?:gift|гифт|подарок)\b", hay) else 1
+    return (0 if all_exact else (1 if phrase_hit else 2), is_gift, 0.0)
+
+
+def _apply_digiseller_region_options(
+    offer: Offer,
+    product: dict,
+) -> tuple[bool, str | None]:
+    """Inspect Digiseller product detail JSON: return (is_available, updated_note)."""
+    if product.get("is_available") in (0, False, "0"):
+        return False, "unavailable"
+
+    info_text = _strip_html(str(product.get("info") or ""))
+    add_info = _strip_html(str(product.get("add_info") or ""))
+    combined_desc = " ".join(p for p in (info_text, add_info) if p).strip()
+    if combined_desc:
+        offer.description = combined_desc[:1400]
+
+    options = product.get("options")
+    if not isinstance(options, list):
+        return True, None
+
+    notes: list[str] = []
+    for opt in options:
+        if not isinstance(opt, dict):
+            continue
+        label = str(opt.get("label") or "").lower()
+        if not any(k in label for k in ("регион", "region", "страна", "выберите вариант", "издание")):
+            continue
+        variants = opt.get("variants")
+        if not isinstance(variants, list):
+            continue
+        vis = [v for v in variants if isinstance(v, dict) and v.get("visible", 1) != 0]
+        if not vis:
+            continue
+        if any(k in label for k in ("регион", "region", "страна", "выберите вариант")):
+            var_texts = [str(v.get("text") or "").strip() for v in vis if v.get("text")]
+            default_var = next((v for v in vis if v.get("default") in (1, True, "1")), vis[0])
+            def_text = str(default_var.get("text") or "").lower()
+            ru_var = next(
+                (v for v in vis if re.search(r"\b(?:россия|рф|russia|\bru\b)\b", str(v.get("text") or "").lower())),
+                None,
+            )
+            if ru_var is not None:
+                is_def_ru = re.search(r"\b(?:россия|рф|russia|\bru\b)\b", def_text) is not None
+                if not is_def_ru and offer.price_rub is not None:
+                    try:
+                        mod_val = float(ru_var.get("modify_value") or 0.0)
+                        mod_sign = str(ru_var.get("modify") or "+").strip()
+                        mod_type = str(ru_var.get("modify_type") or "").strip().upper()
+                        if mod_val > 0 and mod_type in ("", "RUB", "RUR"):
+                            offer.price_rub = round(offer.price_rub + (mod_val if mod_sign != "-" else -mod_val), 2)
+                            offer.native_price = offer.price_rub
+                            notes.append(f"Цена скорректирована под вариант РФ ({mod_sign}{mod_val:.0f} ₽).")
+                    except (TypeError, ValueError):
+                        pass
+                notes.append(f"Варианты региона: {', '.join(var_texts[:6])}.")
+            elif var_texts:
+                notes.append(f"Варианты региона (без РФ): {', '.join(var_texts[:6])}.")
+    if notes:
+        offer.description = f"{' '.join(notes)} {offer.description}".strip()[:1400]
+    return True, " ".join(notes) if notes else None
+
+
+async def collect_plati(
+    query: str,
+    store: StoreConfig,
+    timeout: float = 15.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[list[Offer], StoreRunMeta]:
     started = time.perf_counter()
     search_term = canonicalize_search_query(query)
-    params = urlencode(
-        {
-            "query": search_term,
-            "pagesize": store.limit,
-            "pagenum": 1,
-            "visibleOnly": "true",
-            "response": "json",
-        }
-    )
     headers = {**DEFAULT_HEADERS, "Accept": "application/json"}
     last_err: str | None = None
     last_status: int | None = None
 
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers, transport=transport) as client:
+        # 1. Primary path: modern Digiseller Elastic API (parallel Keys/All + Gifts slices)
+        raw_candidates: dict[str, dict] = {}
+        elastic_ok = False
+        elastic_antibot: StoreRunMeta | None = None
+
+        async def _elastic_fetch(term: str) -> tuple[int, list[dict], str | None]:
+            try:
+                resp = await client.get(
+                    DIGISELLER_ELASTIC_URL,
+                    params={
+                        "ownerId": "plati",
+                        "productName": term,
+                        "currency": "RUB",
+                        "sortBy": "popular",
+                        "getProductsRecursive": "true",
+                        "lang": "ru-RU",
+                        "page": 1,
+                        "count": max(20, min(40, store.limit * 2)),
+                    },
+                )
+                if resp.status_code != 200:
+                    marker = detect_antibot_challenge(resp.status_code, resp.text)
+                    return resp.status_code, [], marker
+                payload = resp.json()
+                items = ((payload.get("content") or {}).get("items") or []) if isinstance(payload, dict) else []
+                return 200, items if isinstance(items, list) else [], None
+            except Exception as exc:
+                return 0, [], f"{type(exc).__name__}: {exc}"
+
+        gift_term = search_term if re.search(r"\bgift\b", search_term, re.I) else f"{search_term} Steam Gift"
+        steam_term = search_term if re.search(r"\bsteam\b", search_term, re.I) else f"{search_term} Steam"
+        res_slices = await asyncio.gather(_elastic_fetch(steam_term), _elastic_fetch(gift_term))
+
+        for status_code, items, err_msg in res_slices:
+            if status_code == 200:
+                elastic_ok = True
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    pid = str(it.get("product_id") or "").strip()
+                    if pid and pid not in raw_candidates:
+                        raw_candidates[pid] = it
+            elif err_msg and status_code in (401, 403, 429, 503):
+                elastic_antibot = StoreRunMeta(
+                    store_id=store.id,
+                    store_name=store.name,
+                    kind=store.kind,
+                    status="blocked_antibot",
+                    http_status=status_code,
+                    latency_ms=round((time.perf_counter() - started) * 1000, 1),
+                    error_detail=err_msg,
+                )
+            elif err_msg:
+                last_err = err_msg
+                last_status = status_code or last_status
+
+        offers: list[Offer] = []
+        if elastic_ok and raw_candidates:
+            parsed_pool: list[tuple[tuple[int, int, float], Offer]] = []
+            for pid, it in raw_candidates.items():
+                name_ru = _pick_localized(it.get("name"), "ru-RU")
+                name_en = _pick_localized(it.get("name"), "en-US")
+                name = name_ru or name_en
+                if not name:
+                    continue
+                price_raw = it.get("price")
+                try:
+                    price_rub = round(float(price_raw), 2) if price_raw is not None else None
+                except (TypeError, ValueError):
+                    price_rub = None
+                try:
+                    s_rating = float(it["seller_rating"]) if it.get("seller_rating") not in (None, "") else None
+                except (TypeError, ValueError):
+                    s_rating = None
+                try:
+                    n_sold = int(float(it["total_sales"])) if it.get("total_sales") not in (None, "") else None
+                except (TypeError, ValueError):
+                    n_sold = None
+                name_url = str(it.get("name_url") or "").strip().strip("/")
+                url = f"https://plati.market/itm/{name_url}/{pid}" if name_url else f"https://plati.market/itm/{pid}"
+                rank = _plati_match_rank(search_term, name_ru, name_en)
+                price_sort = float(price_rub) if price_rub is not None else 1e12
+                parsed_pool.append(
+                    (
+                        (rank[0], rank[1], price_sort),
+                        Offer(
+                            offer_id=f"{store.id}:{pid}",
+                            query=query,
+                            source=store.id,
+                            source_name=store.name,
+                            title=name,
+                            description="",
+                            price_rub=price_rub,
+                            native_price=price_rub,
+                            native_currency="RUB",
+                            url=url,
+                            seller=it.get("seller_name"),
+                            seller_rating=s_rating,
+                            num_sold=n_sold,
+                            raw_meta={"digiseller_id": pid, "name_en": name_en[:160]},
+                        ),
+                    )
+                )
+
+            # Prioritize exact-title matches, then gifts/keys by ascending price
+            parsed_pool.sort(key=lambda x: x[0])
+            offers = [o for _, o in parsed_pool[: store.limit]]
+
+            # 2. Quick parallel enrichment for up to top 6 exact-matching items (options/availability/RU price)
+            enrich_targets = [
+                o for r, o in parsed_pool[: store.limit]
+                if r[0] == 0 and (o.raw_meta or {}).get("digiseller_id")
+            ][:6]
+            if enrich_targets:
+                async def _enrich(off: Offer) -> tuple[str, bool]:
+                    pid = str((off.raw_meta or {}).get("digiseller_id") or "")
+                    try:
+                        rp = await client.get(
+                            DIGISELLER_PRODUCT_URL.format(product_id=pid),
+                            params={"currency": "RUR"},
+                            timeout=4.0,
+                        )
+                        if rp.status_code != 200:
+                            return off.offer_id, True
+                        prod = (rp.json() or {}).get("product")
+                        if not isinstance(prod, dict):
+                            return off.offer_id, True
+                        avail, _ = _apply_digiseller_region_options(off, prod)
+                        return off.offer_id, avail
+                    except Exception:
+                        return off.offer_id, True
+
+                enrich_results = await asyncio.gather(*(_enrich(o) for o in enrich_targets))
+                unavailable_ids = {oid for oid, ok in enrich_results if not ok}
+                if unavailable_ids:
+                    offers = [o for o in offers if o.offer_id not in unavailable_ids]
+
+            return offers, StoreRunMeta(
+                store_id=store.id,
+                store_name=store.name,
+                kind=store.kind,
+                status="ok" if offers else "empty",
+                http_status=200,
+                latency_ms=round((time.perf_counter() - started) * 1000, 1),
+                offers_count=len(offers),
+            )
+
+        if elastic_antibot is not None and not elastic_ok:
+            return [], elastic_antibot
+
+        # 3. Fallback: legacy plati.io / plati.market search.ashx endpoint
+        params = urlencode(
+            {
+                "query": search_term,
+                "pagesize": max(20, store.limit),
+                "pagenum": 1,
+                "visibleOnly": "true",
+                "response": "json",
+            }
+        )
         for base in ("https://plati.io/api/search.ashx", "https://plati.market/api/search.ashx"):
             try:
                 resp = await client.get(f"{base}?{params}")
@@ -79,10 +339,11 @@ async def collect_plati(query: str, store: StoreConfig, timeout: float = 15.0) -
                     continue
 
                 items = resp.json().get("items") or []
-                offers: list[Offer] = []
-                for item in items[: store.limit]:
+                fallback_pool: list[tuple[tuple[int, int, float], Offer]] = []
+                for item in items:
                     item_id = item.get("id")
                     name = (item.get("name") or item.get("name_eng") or "").strip()
+                    name_en = (item.get("name_eng") or "").strip()
                     desc = (item.get("description") or item.get("description_eng") or "").strip()
                     price_raw = item.get("price_rur")
                     try:
@@ -97,23 +358,30 @@ async def collect_plati(query: str, store: StoreConfig, timeout: float = 15.0) -
                         n_sold = int(float(item["numsold"])) if item.get("numsold") not in (None, "") else None
                     except (TypeError, ValueError):
                         n_sold = None
-                    offers.append(
-                        Offer(
-                            offer_id=f"{store.id}:{item_id}",
-                            query=query,
-                            source=store.id,
-                            source_name=store.name,
-                            title=name,
-                            description=desc[:1400],
-                            price_rub=price_rub,
-                            native_price=price_rub,
-                            native_currency="RUB",
-                            url=item.get("url") or f"https://plati.market/itm/{item_id}",
-                            seller=item.get("seller_name"),
-                            seller_rating=s_rating,
-                            num_sold=n_sold,
+                    rank = _plati_match_rank(search_term, name, name_en)
+                    price_sort = float(price_rub) if price_rub is not None else 1e12
+                    fallback_pool.append(
+                        (
+                            (rank[0], rank[1], price_sort),
+                            Offer(
+                                offer_id=f"{store.id}:{item_id}",
+                                query=query,
+                                source=store.id,
+                                source_name=store.name,
+                                title=name,
+                                description=desc[:1400],
+                                price_rub=price_rub,
+                                native_price=price_rub,
+                                native_currency="RUB",
+                                url=item.get("url") or f"https://plati.market/itm/{item_id}",
+                                seller=item.get("seller_name"),
+                                seller_rating=s_rating,
+                                num_sold=n_sold,
+                            ),
                         )
                     )
+                fallback_pool.sort(key=lambda x: x[0])
+                offers = [o for _, o in fallback_pool[: store.limit]]
                 return offers, StoreRunMeta(
                     store_id=store.id,
                     store_name=store.name,

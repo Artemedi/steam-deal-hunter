@@ -51,6 +51,8 @@
     edition_delta_pct: 15,
     default_matcher_mode: 'hybrid_all',
     default_search_mode: 'account_only',
+    show_debug_info: false,
+    show_price_scale: true,
   });
   let accounts = $state([]);
   let stores = $state([]);
@@ -109,6 +111,7 @@
   };
   let accForm = $state({ ...EMPTY_ACC });
   let accBusyId = $state(null);
+  let accNameError = $state('');
 
   // Store Modal State
   let storeModalOpen = $state(false);
@@ -124,6 +127,8 @@
   let setDeltaPct = $state(15);
   let setDefMatcher = $state('hybrid_all');
   let setDefSearch = $state('account_only');
+  let setShowDebugInfo = $state(false);
+  let setShowPriceScale = $state(true);
   let setSteamKey = $state('');
   let loadedModels = $state([]);
   let loadingModels = $state(false);
@@ -151,13 +156,31 @@
       : fxRates
   );
 
+  let heroSavings = $derived.by(() => {
+    const sb = searchResult?.steam_baseline;
+    if (!sb || sb.savings_vs_steam_rub == null || sb.savings_vs_steam_pct == null) return null;
+    return {
+      sRub: Math.round(sb.savings_vs_steam_rub),
+      sPct: Math.round(sb.savings_vs_steam_pct),
+    };
+  });
+
+  let heroDeluxe = $derived(searchResult?.best_expanded ? deluxeDeltaInfo(searchResult) : null);
+
+  // Sidebar collapsible "Ящик стола" (collapsed by default)
+  let sidebarDrawerOpen = $state(localStorage.getItem('sdh_sidebar_drawer') === '1');
+  function toggleSidebarDrawer() {
+    sidebarDrawerOpen = !sidebarDrawerOpen;
+    localStorage.setItem('sdh_sidebar_drawer', sidebarDrawerOpen ? '1' : '0');
+  }
+
   // Dynamic count of non-empty hero verdict cards so there are NEVER empty dead boxes in the center
   let verdictGridColsClass = $derived.by(() => {
     if (!searchResult) return 'md:grid-cols-2';
     let count = 1; // Card 1: Best offer for active account
     if (searchResult.steam_baseline) count += 1; // Card 2: Official Steam Baseline
     if (searchResult.best_expanded) count += 1; // Card 3: Deluxe/GOTY (only if present!)
-    if (searchResult.best_other_region) count += 1; // Card 4: Best other region (only if present!)
+    if (searchResult.search_mode !== 'account_only' && searchResult.best_other_region) count += 1; // Card 4
     if (count >= 4) return 'sm:grid-cols-2 xl:grid-cols-4';
     if (count === 3) return 'md:grid-cols-3';
     return 'md:grid-cols-2';
@@ -200,7 +223,12 @@
       }
       return (b.id || 0) - (a.id || 0);
     });
-    return list;
+    return list.map((it) => ({
+      ...it,
+      _sav: wishlistSavings(it),
+      _regOk: isWlRegionCompat(it),
+      _delta: wishlistDelta(it),
+    }));
   });
 
   function wishlistAccountName(accId) {
@@ -295,6 +323,8 @@
     setDeltaPct = s.edition_delta_pct ?? 15;
     setDefMatcher = s.default_matcher_mode || 'hybrid_all';
     setDefSearch = s.default_search_mode || 'account_only';
+    setShowDebugInfo = Boolean(s.show_debug_info);
+    setShowPriceScale = s.show_price_scale !== false;
     setApiKey = '';
     setSteamKey = '';
   }
@@ -422,6 +452,41 @@
     }
   }
 
+  function isWlRegionCompat(item) {
+    const r = (item?.last_best_region || '').toUpperCase();
+    if (!r) return null;
+    const acc = item?.account_id ? accounts.find((a) => a.id === item.account_id) : activeAccount;
+    const accReg = (acc?.region || 'RU').toUpperCase();
+    if (accReg === 'GLOBAL' || r === 'GLOBAL') return true;
+    const map = {
+      RU: ['RU_CIS', 'RU_ONLY', 'GLOBAL'],
+      KZ: ['RU_CIS', 'CIS_NO_RU', 'KZ_ONLY', 'GLOBAL'],
+      UA: ['RU_CIS', 'CIS_NO_RU', 'UA_ONLY', 'GLOBAL'],
+      CIS: ['RU_CIS', 'CIS_NO_RU', 'KZ_ONLY', 'GLOBAL'],
+      TR: ['TR_ONLY', 'GLOBAL'],
+    };
+    return (map[accReg] || ['GLOBAL']).includes(r);
+  }
+
+  function deriveNameFromSteamUrl(url, region) {
+    const s = (url || '').trim();
+    if (!s) return '';
+    const mId = s.match(/steamcommunity\.com\/id\/([^/?#]+)/i);
+    if (mId && mId[1]) return `${mId[1]} (${region || 'RU'})`;
+    const mProf = s.match(/steamcommunity\.com\/profiles\/(\d+)/i);
+    if (mProf && mProf[1]) return `Steam ${mProf[1].slice(-4)} (${region || 'RU'})`;
+    if (/^\d{17}$/.test(s)) return `Steam ${s.slice(-4)} (${region || 'RU'})`;
+    return '';
+  }
+
+  function deluxeDeltaInfo(sr) {
+    if (!sr?.best_expanded?.offer?.price_rub || !sr?.best_standard?.offer?.price_rub) return null;
+    const dRub = Math.round(sr.best_expanded.offer.price_rub - sr.best_standard.offer.price_rub);
+    const dPct = Math.round(((sr.best_expanded.offer.price_rub - sr.best_standard.offer.price_rub) / sr.best_standard.offer.price_rub) * 100);
+    const isGood = sr.recommended_edition?.verdict?.edition_tier === 'expanded' || dPct <= (sr.edition_delta_pct ?? 15);
+    return { dRub, dPct, isGood };
+  }
+
   async function addCurrentSearchToWishlist() {
     if (!searchResult?.query) return;
     const cands = [searchResult.best_standard, searchResult.best_expanded].filter(
@@ -441,6 +506,8 @@
           source: 'manual',
           last_best_price_rub: best?.offer?.price_rub ?? null,
           last_best_store: best?.offer?.source_name || '',
+          last_best_seller: best?.offer?.seller || '',
+          last_best_delivery: best?.verdict?.delivery_type || '',
           last_best_url: best?.offer?.url || '',
           last_best_region: best?.verdict?.region_tag || '',
           last_steam_price_rub: accSteam?.price_rub ?? null,
@@ -592,17 +659,25 @@
 
   // ---------- Account Actions ----------
   function editAccount(acc) {
+    accNameError = '';
     accForm = { ...EMPTY_ACC, ...acc };
   }
 
   function resetAccForm() {
+    accNameError = '';
     accForm = { ...EMPTY_ACC };
   }
 
   async function saveAccount() {
+    accNameError = '';
     if (!accForm.name.trim()) {
-      showToast('Введите название аккаунта', 'err');
-      return;
+      const autoName = deriveNameFromSteamUrl(accForm.steam_profile_url, accForm.region);
+      if (autoName) {
+        accForm.name = autoName;
+      } else {
+        accNameError = 'Укажите название профиля (или вставьте ссылку на Steam для автозаполнения).';
+        return;
+      }
     }
     try {
       if (accForm.id) {
@@ -763,6 +838,8 @@
         edition_delta_pct: Number(setDeltaPct),
         default_matcher_mode: setDefMatcher,
         default_search_mode: setDefSearch,
+        show_debug_info: Boolean(setShowDebugInfo),
+        show_price_scale: Boolean(setShowPriceScale),
         clear_api_key: clearLlmKey,
         clear_steam_api_key: clearSteam,
       };
@@ -917,67 +994,78 @@
       </nav>
     </div>
 
-    <!-- Sidebar Bottom Telemetry, Palette Customizer & Multi-Currency FX Dock -->
-    <div class="hidden lg:flex flex-col gap-2.5 pt-3.5" style="border-top: 1px solid var(--border)">
-      <!-- Live 4-Square Color Palette Customizer -->
-      <PaletteCustomizer
-        {theme}
-        palette={activePalette}
-        onChange={updateThemePalette}
-        onReset={resetThemePalette}
-      />
+    <!-- Sidebar Bottom: Clean Collapsed Drawer ("Ящик стола") + Theme Toggle -->
+    <div class="hidden lg:flex flex-col gap-2 pt-3" style="border-top: 1px solid var(--border)">
+      {#if sidebarDrawerOpen}
+        <div class="flex flex-col gap-2.5 pb-1">
+          <PaletteCustomizer
+            {theme}
+            palette={activePalette}
+            onChange={updateThemePalette}
+            onReset={resetThemePalette}
+          />
 
-      <button
-        type="button"
-        class="ed-btn w-full !justify-between text-xs"
-        onclick={() => (cmdOpen = true)}
-      >
-        <span>Командная палитра</span>
-        <span class="font-mono text-[11px]" style="color: var(--accent-text)">Ctrl+K</span>
-      </button>
-
-      <div class="p-2.5 rounded-lg flex flex-col gap-1.5 text-xs" style="background: var(--surface); border: 1px solid var(--border)">
-        <div class="flex items-center justify-between gap-2">
-          <span style="color: var(--muted)">ИИ-фильтр:</span>
           <button
             type="button"
-            class="font-mono text-[11px] flex items-center gap-1.5 cursor-pointer max-w-[130px]"
-            onclick={() => navigateTo('settings')}
+            class="ed-btn w-full !justify-between text-xs"
+            onclick={() => (cmdOpen = true)}
           >
-            <span
-              class="w-2 h-2 rounded-full shrink-0"
-              style="background: {llmReady ? 'var(--ok)' : 'var(--amber)'}"
-            ></span>
-            <span class="truncate">{settings.api_provider}</span>
+            <span>Командная палитра</span>
+            <span class="font-mono text-[11px]" style="color: var(--accent-text)">Ctrl+K</span>
           </button>
-        </div>
 
-        {#if activeAccount}
-          <div class="flex items-center justify-between gap-2 text-[11px]">
-            <span style="color: var(--muted)">Профиль:</span>
-            <span class="font-semibold truncate max-w-[130px]" style="color: var(--accent-text)">
-              {activeAccount.name} ({activeAccount.region})
-            </span>
+          <div class="p-2.5 rounded-lg flex flex-col gap-1.5 text-xs" style="background: var(--surface); border: 1px solid var(--border)">
+            <div class="flex items-center justify-between gap-2">
+              <span style="color: var(--muted)">ИИ-фильтр:</span>
+              <button
+                type="button"
+                class="font-mono text-[11px] flex items-center gap-1.5 cursor-pointer max-w-[130px]"
+                onclick={() => navigateTo('settings')}
+              >
+                <span
+                  class="w-2 h-2 rounded-full shrink-0"
+                  style="background: {llmReady ? 'var(--ok)' : 'var(--amber)'}"
+                ></span>
+                <span class="truncate">{settings.api_provider}</span>
+              </button>
+            </div>
+
+            {#if activeAccount}
+              <div class="flex items-center justify-between gap-2 text-[11px]">
+                <span style="color: var(--muted)">Профиль:</span>
+                <span class="font-semibold truncate max-w-[130px]" style="color: var(--accent-text)">
+                  {activeAccount.name} ({activeAccount.region})
+                </span>
+              </div>
+            {/if}
+
+            <FxWidget
+              fxRates={effectiveSearchFx}
+              fxSource={searchResult?.fx_rates_source || fxSource}
+              {activeAccount}
+              {searchResult}
+            />
           </div>
-        {/if}
+        </div>
+      {/if}
 
-        <!-- Context-Aware Switchable Multi-Currency FX Rates + Mini Converter -->
-        <FxWidget
-          fxRates={effectiveSearchFx}
-          fxSource={searchResult?.fx_rates_source || fxSource}
-          {activeAccount}
-          {searchResult}
-        />
-      </div>
-
-      <div class="flex items-center justify-between gap-2">
-        <span class="font-mono text-[11px]" style="color: var(--muted)">/ поиск · 1–5 вкладки</span>
+      <div class="flex items-center justify-between gap-1.5">
         <button
           type="button"
-          class="ed-btn !py-1 !px-2.5 text-xs"
-          onclick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          class="ed-btn !py-1.5 !px-2.5 text-[11.5px] flex-1 !justify-between"
+          onclick={toggleSidebarDrawer}
+          title="Открыть или свернуть палитру, курсы ЦБ и командную палитру"
         >
-          {theme === 'dark' ? '☀ Светлая' : '☾ Тёмная'}
+          <span class="truncate">⚙ Палитра и курсы</span>
+          <span class="font-mono text-[10px]">{sidebarDrawerOpen ? '▴' : '▾'}</span>
+        </button>
+        <button
+          type="button"
+          class="ed-btn !py-1.5 !px-2.5 text-xs shrink-0"
+          onclick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          title="Переключить тему"
+        >
+          {theme === 'dark' ? '☀' : '☾'}
         </button>
       </div>
     </div>
@@ -1194,20 +1282,50 @@
           <div class="grid grid-cols-1 {verdictGridColsClass} gap-3.5">
             <!-- Card 1: Best Offer for Active Account -->
             <div class="ed-card ed-card-cyan p-4 flex flex-col justify-between gap-3">
-              <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
                 <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--accent-text)">
                   ЛУЧШАЯ ЦЕНА ({searchResult.account?.region})
                 </span>
-                {#if searchResult.steam_baseline?.verdict === 'cheaper_on_stores' && searchResult.steam_baseline?.savings_vs_steam_pct}
-                  <span class="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded" style="background: var(--ok-soft); color: var(--ok)">
-                    −{Math.round(searchResult.steam_baseline.savings_vs_steam_pct)}% к Steam
+                {#if heroSavings && heroSavings.sRub > 1}
+                  <span
+                    class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
+                    style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
+                  >
+                    −{heroSavings.sRub.toLocaleString('ru-RU')} ₽ (−{heroSavings.sPct}% к Steam)
+                  </span>
+                {:else if heroSavings && heroSavings.sRub < -1}
+                  <span
+                    class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
+                    style="background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);"
+                  >
+                    +{Math.abs(heroSavings.sRub).toLocaleString('ru-RU')} ₽ (+{Math.abs(heroSavings.sPct)}% к Steam)
                   </span>
                 {/if}
               </div>
 
               {#if searchResult.best_standard}
                 <div class="flex flex-col gap-0.5">
-                  <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_standard.offer.price_rub)}</div>
+                  <div class="flex flex-wrap items-baseline gap-2">
+                    <div
+                      class="text-2xl font-extrabold font-mono tabular"
+                      style={searchResult.steam_baseline?.verdict === 'cheaper_on_stores'
+                        ? 'color: var(--ok)'
+                        : searchResult.steam_baseline?.verdict === 'cheaper_in_steam'
+                          ? 'color: var(--rose)'
+                          : ''}
+                    >
+                      {fmtRub(searchResult.best_standard.offer.price_rub)}
+                    </div>
+                    {#if searchResult.steam_baseline?.best_discount_vs_steam_regular_pct && searchResult.steam_baseline.best_discount_vs_steam_regular_pct > 0}
+                      <span
+                        class="text-xs font-mono font-bold px-2 py-0.5 rounded-full"
+                        style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
+                        title="Общая скидка относительно полной цены Steam без акции"
+                      >
+                        −{searchResult.steam_baseline.best_discount_vs_steam_regular_pct.toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%
+                      </span>
+                    {/if}
+                  </div>
                   <div class="text-xs font-semibold truncate">{searchResult.best_standard.offer.source_name}</div>
                   <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_standard.offer.title}>
                     {searchResult.best_standard.offer.title}
@@ -1230,24 +1348,34 @@
               {/if}
             </div>
 
-            <!-- Card 2: Official Steam Baseline Card (Equal-height hero card + Wishlist action) -->
+            <!-- Card 2: Official Steam Baseline Card (Matching discount pill next to price!) -->
             {#if searchResult.steam_baseline}
               <div class="ed-card p-4 flex flex-col justify-between gap-3">
                 <div class="flex items-center justify-between gap-2">
-                  <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--amber)">
-                    ОФИЦИАЛЬНЫЙ STEAM ({searchResult.steam_baseline.region})
+                  <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--accent-text)">
+                    БАЗА STEAM ({searchResult.steam_baseline.region})
                   </span>
-                  {#if searchResult.steam_baseline.account_region_price?.discount_percent}
-                    <span class="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded" style="background: var(--ok-soft); color: var(--ok)">
-                      −{Math.abs(searchResult.steam_baseline.account_region_price.discount_percent)}%
+                  {#if searchResult.steam_baseline.account_region_price?.discount_percent && searchResult.steam_baseline.regular_price_rub}
+                    <span class="text-[11px] font-mono line-through" style="color: var(--muted)">
+                      {fmtRub(searchResult.steam_baseline.regular_price_rub)}
                     </span>
                   {/if}
                 </div>
 
                 {#if searchResult.steam_baseline.account_region_price?.available && searchResult.steam_baseline.account_region_price?.price_rub !== null}
                   <div class="flex flex-col gap-0.5">
-                    <div class="text-2xl font-extrabold font-mono tabular">
-                      {fmtRub(searchResult.steam_baseline.account_region_price.price_rub)}
+                    <div class="flex flex-wrap items-baseline gap-2">
+                      <div class="text-2xl font-extrabold font-mono tabular" style="color: var(--accent-text)">
+                        {fmtRub(searchResult.steam_baseline.account_region_price.price_rub)}
+                      </div>
+                      {#if searchResult.steam_baseline.account_region_price.discount_percent}
+                        <span
+                          class="text-xs font-mono font-bold px-2 py-0.5 rounded-full"
+                          style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
+                        >
+                          −{Math.abs(searchResult.steam_baseline.account_region_price.discount_percent)}%
+                        </span>
+                      {/if}
                     </div>
                     {#if searchResult.steam_baseline.account_region_price.currency !== 'RUB'}
                       <div class="text-[11px] font-mono tabular" style="color: var(--muted)">
@@ -1261,14 +1389,8 @@
                         )}
                       </div>
                     {/if}
-                    <div class="text-xs leading-snug mt-0.5">
-                      {#if searchResult.steam_baseline.verdict === 'cheaper_on_stores'}
-                        На ключах экономия <strong class="font-mono" style="color: var(--ok)">{fmtRub(searchResult.steam_baseline.savings_vs_steam_rub)}</strong>
-                      {:else if searchResult.steam_baseline.verdict === 'cheaper_in_steam'}
-                        <span style="color: var(--amber)">В Steam сейчас выгоднее напрямую</span>
-                      {:else}
-                        <span style="color: var(--muted)">Официальная витрина региона</span>
-                      {/if}
+                    <div class="text-xs mt-0.5" style="color: var(--muted)">
+                      Официальный магазин Steam
                     </div>
                   </div>
                 {:else}
@@ -1300,24 +1422,34 @@
               </div>
             {/if}
 
-            <!-- Card 3: Deluxe / GOTY (Rendered ONLY when expanded editions exist — no empty center box!) -->
+            <!-- Card 3: Deluxe / GOTY with color-coded diff vs best standard -->
             {#if searchResult.best_expanded}
-              <div class="ed-card ed-card-amber p-4 flex flex-col justify-between gap-3">
-                <div class="flex items-center justify-between gap-1">
-                  <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--amber)">
+              <div
+                class="ed-card p-4 flex flex-col justify-between gap-3"
+                style="border-color: {heroDeluxe?.isGood ? 'var(--ok-bd)' : 'var(--rose-bd)'}"
+              >
+                <div class="flex items-center justify-between gap-1 flex-wrap">
+                  <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--accent-text)">
                     DELUXE / GOTY
                   </span>
-                  {#if searchResult.recommended_edition?.verdict?.edition_tier === 'expanded'}
+                  {#if heroDeluxe}
                     <span
-                      class="text-[10px] font-bold px-1.5 py-0.5 rounded"
-                      style="background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-bd)"
+                      class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
+                      style={heroDeluxe.isGood
+                        ? 'background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);'
+                        : 'background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);'}
                     >
-                      РЕКОМЕНДУЕМ
+                      {heroDeluxe.dRub >= 0 ? `+${heroDeluxe.dRub.toLocaleString('ru-RU')} ₽ (+${heroDeluxe.dPct}%)` : `−${Math.abs(heroDeluxe.dRub).toLocaleString('ru-RU')} ₽ (${heroDeluxe.dPct}%)`}
                     </span>
                   {/if}
                 </div>
                 <div class="flex flex-col gap-0.5">
-                  <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_expanded.offer.price_rub)}</div>
+                  <div
+                    class="text-2xl font-extrabold font-mono tabular"
+                    style="color: {heroDeluxe?.isGood ? 'var(--ok)' : 'var(--rose)'}"
+                  >
+                    {fmtRub(searchResult.best_expanded.offer.price_rub)}
+                  </div>
                   <div class="text-xs font-semibold truncate">{searchResult.best_expanded.offer.source_name}</div>
                   <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_expanded.offer.title}>
                     {searchResult.best_expanded.offer.title}
@@ -1336,8 +1468,8 @@
               </div>
             {/if}
 
-            <!-- Card 4: Best Other Region Arbitrage (Rendered ONLY when other-region offers exist) -->
-            {#if searchResult.best_other_region}
+            <!-- Card 4: Best Other Region Arbitrage (hidden in account_only mode) -->
+            {#if searchResult.search_mode !== 'account_only' && searchResult.best_other_region}
               <div class="ed-card ed-card-ok p-4 flex flex-col justify-between gap-3">
                 <div class="flex items-center justify-between gap-1">
                   <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--ok)">
@@ -1381,37 +1513,41 @@
             {/if}
           </div>
 
-          <!-- Store Run Telemetry Strip -->
-          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
-            <div class="flex flex-wrap items-center gap-1.5">
-              {#each searchResult.store_runs || [] as sr (sr.store_id)}
-                <span
-                  class="px-2 py-1 rounded-md flex items-center gap-1.5"
-                  style="background: var(--surface); border: 1px solid var(--border)"
-                  title={sr.error_detail || sr.status}
-                >
+          <!-- Store Run Telemetry Strip (Point 9: completely absent when show_debug_info is false) -->
+          {#if settings.show_debug_info}
+            <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+              <div class="flex flex-wrap items-center gap-1.5">
+                {#each searchResult.store_runs || [] as sr (sr.store_id)}
                   <span
-                    class="w-1.5 h-1.5 rounded-full"
-                    style="background: {sr.status === 'ok' ? 'var(--ok)' : sr.status === 'empty' ? 'var(--muted)' : 'var(--amber)'}"
-                  ></span>
-                  <span>{sr.store_name}: {sr.offers_count}</span>
-                  <span style="color: var(--muted)">({Math.round(sr.latency_ms)}мс)</span>
-                </span>
-              {/each}
+                    class="px-2 py-1 rounded-md flex items-center gap-1.5"
+                    style="background: var(--surface); border: 1px solid var(--border)"
+                    title={sr.error_detail || sr.status}
+                  >
+                    <span
+                      class="w-1.5 h-1.5 rounded-full"
+                      style="background: {sr.status === 'ok' ? 'var(--ok)' : sr.status === 'empty' ? 'var(--muted)' : 'var(--rose)'}"
+                    ></span>
+                    <span>{sr.store_name}: {sr.offers_count}</span>
+                    <span style="color: var(--muted)">({Math.round(sr.latency_ms)}мс)</span>
+                  </span>
+                {/each}
+              </div>
+              <span class="px-2 py-1" style="color: var(--muted)">
+                Σ {Math.round(searchResult.latency_total_ms)} мс · {searchResult.effective_matcher}
+              </span>
             </div>
-            <span class="px-2 py-1" style="color: var(--muted)">
-              Σ {Math.round(searchResult.latency_total_ms)} мс · {searchResult.effective_matcher}
-            </span>
-          </div>
+          {/if}
 
-          <!-- FULL-WIDTH SELF-EXPLANATORY 2-COLUMN PRICE SCALE -->
-          <PriceRadar
-            {searchResult}
-            fxRates={effectiveSearchFx}
-            onSelectTab={(t) => {
-              resultTab = t;
-            }}
-          />
+          <!-- SINGLE-COLUMN DUAL-HALF SEGMENTED PRICE SCALE (toggleable in Settings) -->
+          {#if settings.show_price_scale}
+            <PriceRadar
+              {searchResult}
+              fxRates={effectiveSearchFx}
+              onSelectTab={(t) => {
+                resultTab = t;
+              }}
+            />
+          {/if}
 
           <!-- EDITORIAL OFFERS TABLE SECTION -->
           <section class="ed-card p-4 sm:p-5 flex flex-col gap-3.5">
@@ -1445,6 +1581,9 @@
               accountRegion={searchResult.account?.region || 'RU'}
               fxRates={effectiveSearchFx}
               fxSource={searchResult.fx_rates_source || fxSource}
+              showDebug={Boolean(settings.show_debug_info)}
+              steamHistoricalLow={searchResult.steam_historical_low}
+              steamBaseline={searchResult.steam_baseline}
             />
           </section>
         {:else}
@@ -1622,13 +1761,15 @@
               </div>
             {:else}
               <div class="overflow-x-auto">
-                <table class="w-full min-w-[600px] table-fixed border-collapse text-xs">
+                <table class="w-full min-w-[740px] table-fixed border-collapse text-xs">
                   <colgroup>
                     <col />
-                    <col class="w-[104px]" />
-                    <col class="w-[132px]" />
-                    <col class="w-[116px]" />
+                    <col class="w-[140px]" />
+                    <col class="w-[96px]" />
+                    <col class="w-[138px]" />
+                    <col class="w-[94px]" />
                     <col class="w-[92px]" />
+                    <col class="w-[88px]" />
                   </colgroup>
                   <thead>
                     <tr style="border-bottom: 1px solid var(--border); color: var(--muted)">
@@ -1637,23 +1778,29 @@
                           Игра{wlSort === 'name_asc' ? ' ↑' : ''}
                         </button>
                       </th>
+                      <th class="py-2 px-2 text-left font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        Магазин / Прод.
+                      </th>
+                      <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('best')}>
+                          Цена ₽{wlSort === 'best_asc' ? ' ↑' : ''}
+                        </button>
+                      </th>
+                      <th class="py-2 px-2 text-left font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('savings')}>
+                          vs Steam{wlSort === 'savings_pct_desc' ? ' %↓' : wlSort === 'savings_desc' ? ' ₽↓' : ''}
+                        </button>
+                      </th>
                       <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('steam')}>
                           Steam ₽{wlSort === 'steam_asc' ? ' ↑' : ''}
                         </button>
                       </th>
-                      <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
-                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('best')}>
-                          Лучшая ₽{wlSort === 'best_asc' ? ' ↑' : ''}
-                        </button>
-                      </th>
-                      <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
-                        <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('savings')}>
-                          vs Steam{wlSort === 'savings_pct_desc' ? ' %↓' : wlSort === 'savings_desc' ? ' ₽↓' : ''}
-                        </button>
+                      <th class="py-2 px-2 text-left font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
+                        Регион
                       </th>
                       <th class="py-2 pl-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
-                        Действия
+                        Лот
                       </th>
                     </tr>
                   </thead>
@@ -1674,39 +1821,30 @@
                             >
                               {item.query}
                             </button>
-                            {#if item.source === 'steam_wishlist'}
-                              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono shrink-0" style="background: var(--surface-3); color: var(--accent-text)">
-                                Steam
-                              </span>
-                            {/if}
                             {#if item.owned_on_accounts?.length}
-                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0" style="background: var(--accent-soft); color: var(--accent-text)">
+                              <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0" style="background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-bd);">
                                 ✓ Есть
                               </span>
                             {/if}
                             {#if item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub}
-                              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0" style="background: var(--ok-soft); color: var(--ok)">
+                              <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0" style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);">
                                 ЦЕЛЬ
                               </span>
                             {/if}
                           </div>
                           {#if wishlistMetaParts(item)}
-                            <div class="text-[11px] font-mono tabular mt-0.5 truncate" style="color: var(--muted)">
+                            <div class="text-[10.5px] font-mono tabular mt-0.5 truncate" style="color: var(--muted)">
                               {wishlistMetaParts(item)}
                             </div>
                           {/if}
                         </td>
 
-                        <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
-                          {#if item.last_steam_price_rub}
-                            <div class="text-[13px] font-semibold leading-tight" style="color: var(--fg)">
-                              {fmtRub(item.last_steam_price_rub)}
-                            </div>
-                            {#if item.last_steam_discount_pct}
-                              <div class="mt-0.5">
-                                <span class="px-1.5 py-0.5 rounded text-[10px] font-bold" style="background: var(--ok-soft); color: var(--ok)">
-                                  −{Math.abs(item.last_steam_discount_pct)}%
-                                </span>
+                        <td class="py-2.5 px-2 align-middle">
+                          {#if item.last_best_store}
+                            <div class="font-medium truncate" title={item.last_best_store}>{item.last_best_store}</div>
+                            {#if item.last_best_seller}
+                              <div class="text-[10.5px] truncate" style="color: var(--muted)" title={item.last_best_seller}>
+                                {item.last_best_seller}
                               </div>
                             {/if}
                           {:else}
@@ -1716,16 +1854,15 @@
 
                         <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
                           {#if item.last_best_price_rub != null}
-                            <div class="text-[13px] font-extrabold leading-tight" style="color: var(--ok)">
+                            <div
+                              class="text-[13px] font-extrabold leading-tight"
+                              style={item._sav && item._sav.diffRub > 1 ? 'color: var(--rose)' : 'color: var(--ok)'}
+                            >
                               {fmtRub(item.last_best_price_rub)}
                             </div>
-                            {#if item.last_best_store}
-                              <div
-                                class="text-[10.5px] font-sans truncate mt-0.5"
-                                style="color: var(--muted)"
-                                title="{item.last_best_store}{item.last_best_region ? ` · ${REGION_LABELS[item.last_best_region] || item.last_best_region}` : ''}"
-                              >
-                                {item.last_best_store}
+                            {#if item._delta !== null && item._delta !== 0}
+                              <div class="text-[10px] mt-0.5" style="color: {item._delta < 0 ? 'var(--ok)' : 'var(--rose)'}">
+                                Δ {item._delta > 0 ? `+${item._delta}` : item._delta} ₽
                               </div>
                             {/if}
                           {:else}
@@ -1733,33 +1870,65 @@
                           {/if}
                         </td>
 
-                        <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
-                          {#if wishlistSavings(item)}
-                            {#if wishlistSavings(item).diffRub < -1}
-                              <div class="px-1.5 py-0.5 rounded text-[11px] font-bold inline-block leading-tight" style="background: var(--ok-soft); color: var(--ok)">
-                                −{Math.abs(wishlistSavings(item).diffRub).toLocaleString('ru-RU')} ₽
-                                <span class="opacity-80">({wishlistSavings(item).diffPct}%)</span>
-                              </div>
-                            {:else if wishlistSavings(item).diffRub > 1}
-                              <div class="px-1.5 py-0.5 rounded text-[11px] font-bold inline-block leading-tight" style="background: var(--rose-soft, rgba(244,63,94,0.14)); color: var(--rose)">
-                                +{wishlistSavings(item).diffRub.toLocaleString('ru-RU')} ₽
-                                <span class="opacity-80">(+{wishlistSavings(item).diffPct}%)</span>
-                              </div>
+                        <td class="py-2.5 px-2 align-middle font-mono tabular">
+                          {#if item._sav}
+                            {#if item._sav.diffRub < -1}
+                              <span
+                                class="px-2 py-0.5 rounded-full text-[10.5px] font-bold inline-block leading-tight"
+                                style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
+                              >
+                                −{Math.abs(item._sav.diffRub).toLocaleString('ru-RU')} ₽ ({item._sav.diffPct}%)
+                              </span>
+                            {:else if item._sav.diffRub > 1}
+                              <span
+                                class="px-2 py-0.5 rounded-full text-[10.5px] font-bold inline-block leading-tight"
+                                style="background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);"
+                              >
+                                +{item._sav.diffRub.toLocaleString('ru-RU')} ₽ (+{item._sav.diffPct}%)
+                              </span>
                             {:else}
-                              <span class="px-1.5 py-0.5 rounded text-[11px] inline-block" style="background: var(--surface-3); color: var(--muted)">
+                              <span
+                                class="px-2 py-0.5 rounded-full text-[10px] inline-block"
+                                style="background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-bd);"
+                              >
                                 ≈ Steam
                               </span>
                             {/if}
                           {:else}
                             <span style="color: var(--muted)">—</span>
                           {/if}
-                          {#if wishlistDelta(item) !== null && wishlistDelta(item) !== 0}
-                            <div
-                              class="text-[10.5px] mt-0.5"
-                              style="color: {wishlistDelta(item) < 0 ? 'var(--ok)' : 'var(--rose)'}"
-                            >
-                              Δ {wishlistDelta(item) > 0 ? `+${wishlistDelta(item)}` : wishlistDelta(item)} ₽
+                        </td>
+
+                        <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
+                          {#if item.last_steam_price_rub}
+                            <div class="text-[12.5px] font-semibold leading-tight" style="color: var(--accent-text)">
+                              {fmtRub(item.last_steam_price_rub)}
                             </div>
+                            {#if item.last_steam_discount_pct}
+                              <span class="px-1.5 py-0.2 rounded-full text-[10px] font-bold inline-block mt-0.5" style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);">
+                                −{Math.abs(item.last_steam_discount_pct)}%
+                              </span>
+                            {/if}
+                          {:else}
+                            <span style="color: var(--muted)">—</span>
+                          {/if}
+                        </td>
+
+                        <td class="py-2.5 px-2 align-middle">
+                          {#if item.last_best_region}
+                            <span
+                              class="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold inline-block truncate max-w-full"
+                              style={item._regOk === true
+                                ? 'background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);'
+                                : item._regOk === false
+                                  ? 'background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);'
+                                  : 'background: var(--surface-3); color: var(--muted);'}
+                              title={REGION_LABELS[item.last_best_region] || item.last_best_region}
+                            >
+                              {REGION_LABELS[item.last_best_region] || item.last_best_region}
+                            </span>
+                          {:else}
+                            <span style="color: var(--muted)">—</span>
                           {/if}
                         </td>
 
@@ -1852,12 +2021,17 @@
       {#if activeView === 'accounts'}
         <header class="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div class="ed-kicker">03 // ПРОФИЛИ STEAM</div>
+            <div class="ed-kicker">03 // ПРОФИЛИ РЕГИОНОВ STEAM (ЛОКАЛЬНО)</div>
             <h1 class="text-xl sm:text-2xl font-bold tracking-tight mt-0.5">
-              Аккаунты, регионы и синхронизация библиотек
+              Профили регионов и синхронизация библиотек
             </h1>
+            <p class="text-xs mt-1" style="color: var(--muted)">
+              Хранятся только локально в приложении — для фильтрации ключей по региону и чтения вашего публичного вишлиста/библиотеки Steam. В самом Steam ничего не регистрируется.
+            </p>
           </div>
-          <button type="button" class="ed-btn text-xs" onclick={resetAccForm}>+ Новый аккаунт</button>
+          {#if accForm.id}
+            <button type="button" class="ed-btn text-xs" onclick={resetAccForm}>← Новый профиль</button>
+          {/if}
         </header>
 
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
@@ -1940,16 +2114,25 @@
           <section class="xl:col-span-5 ed-card p-4 sm:p-5 flex flex-col gap-3 self-start">
             <div>
               <div class="ed-kicker">
-                {accForm.id ? 'РЕДАКТИРОВАНИЕ ПРОФИЛЯ' : 'СОЗДАНИЕ ПРОФИЛЯ'}
+                {accForm.id ? 'РЕДАКТИРОВАНИЕ ПРОФИЛЯ' : 'ЛОКАЛЬНЫЙ ПРОФИЛЬ В ПРИЛОЖЕНИИ'}
               </div>
               <h2 class="text-base font-bold mt-0.5">
-                {accForm.id ? accForm.name : 'Добавить аккаунт Steam'}
+                {accForm.id ? accForm.name : 'Добавить профиль региона Steam'}
               </h2>
             </div>
 
             <label class="flex flex-col gap-1 text-xs">
-              <span style="color: var(--muted)">Название аккаунта</span>
-              <input class="ed-input" bind:value={accForm.name} placeholder="Например: Основной РФ / Казахстан" />
+              <span style="color: var(--muted)">Название профиля</span>
+              <input
+                class="ed-input"
+                style={accNameError ? 'border-color: var(--rose)' : ''}
+                bind:value={accForm.name}
+                oninput={() => (accNameError = '')}
+                placeholder="Например: Основной РФ / Казахстан"
+              />
+              {#if accNameError}
+                <span class="text-[11px]" style="color: var(--rose)">{accNameError}</span>
+              {/if}
             </label>
 
             <div class="grid grid-cols-2 gap-2.5">
@@ -1977,8 +2160,17 @@
               <input
                 class="ed-input font-mono text-xs"
                 bind:value={accForm.steam_profile_url}
+                oninput={() => {
+                  if (!accForm.name.trim()) {
+                    const guessed = deriveNameFromSteamUrl(accForm.steam_profile_url, accForm.region);
+                    if (guessed) accNameError = '';
+                  }
+                }}
                 placeholder="https://steamcommunity.com/id/... или 76561198..."
               />
+              <span class="text-[10.5px]" style="color: var(--muted)">
+                Если оставить название пустым, оно заполнится автоматически из ссылки на Steam.
+              </span>
             </label>
 
             <div class="flex flex-wrap items-center gap-4 text-xs py-1">
@@ -1992,7 +2184,7 @@
               </label>
               <label class="inline-flex items-center gap-1.5 cursor-pointer" title="Выбирается автоматически при открытии программы и в поиске">
                 <input type="checkbox" bind:checked={accForm.is_default} />
-                <span>Аккаунт по умолчанию</span>
+                <span>По умолчанию</span>
               </label>
             </div>
 
@@ -2003,10 +2195,10 @@
 
             <div class="flex items-center gap-2 pt-1">
               <button type="button" class="ed-btn ed-btn-primary flex-1" onclick={saveAccount}>
-                {accForm.id ? 'Сохранить изменения' : '+ Создать аккаунт'}
+                {accForm.id ? 'Сохранить изменения' : 'Сохранить профиль'}
               </button>
               {#if accForm.id}
-                <button type="button" class="ed-btn" onclick={resetAccForm}>Сброс</button>
+                <button type="button" class="ed-btn" onclick={resetAccForm}>Отмена</button>
               {/if}
             </div>
           </section>
@@ -2307,6 +2499,17 @@
                   placeholder="google/gemma-3-27b-it:free, meta-llama/llama-3.3-70b-instruct:free"
                 />
               </label>
+
+              <div class="flex flex-col gap-2 pt-1 border-t" style="border-color: var(--border)">
+                <label class="inline-flex items-center gap-2 text-xs cursor-pointer">
+                  <input type="checkbox" bind:checked={setShowDebugInfo} />
+                  <span>Показывать отладочную информацию (тайминги, <code>filter_stage</code>, причины)</span>
+                </label>
+                <label class="inline-flex items-center gap-2 text-xs cursor-pointer">
+                  <input type="checkbox" bind:checked={setShowPriceScale} />
+                  <span>Показывать сегментную шкалу цен над таблицей</span>
+                </label>
+              </div>
 
               <button
                 type="button"

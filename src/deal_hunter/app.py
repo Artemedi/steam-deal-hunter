@@ -485,6 +485,8 @@ def create_app(
             steam_price_rub=acc_steam.price_rub if acc_steam else None,
             steam_discount_pct=acc_steam.discount_percent if acc_steam else None,
             steam_app_id=resp.steam_app_id,
+            seller=(best.offer.seller or "") if best else "",
+            delivery=best.verdict.delivery_type if best else "",
         )
         updated = db.get_wishlist_item(item_id)
         return {"item": updated.model_dump() if updated else None, "search": resp.model_dump()}

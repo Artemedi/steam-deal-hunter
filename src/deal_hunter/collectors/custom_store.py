@@ -126,15 +126,22 @@ def parse_custom_html(
             seen_urls.add(full_url)
 
         title = ""
+        title_el: Tag | None = None
         if store.title_selector:
-            tel = node.select_one(store.title_selector)
-            if tel:
-                # Prefer direct text before nested info blocks if present
-                title = tel.get_text(" ", strip=True)
-        if not title:
-            tel = node.select_one("h1, h2, h3, h4, h5, [class*='name'], [class*='title']")
-            if tel:
-                title = tel.get_text(" ", strip=True)
+            title_el = node.select_one(store.title_selector)
+        if title_el is None:
+            title_el = node.select_one("h1, h2, h3, h4, h5, [class*='name'], [class*='title']")
+        if title_el is not None:
+            # Strip nested info/genre/activation blocks (e.g. Steampay nests .catalog-item__info inside .catalog-item__name)
+            t_clone = BeautifulSoup(str(title_el), "lxml")
+            if store.desc_selector:
+                for nested in t_clone.select(store.desc_selector):
+                    nested.decompose()
+            for nested in t_clone.select("[class*='info'], [class*='genre'], [class*='activation']"):
+                nested.decompose()
+            title = t_clone.get_text(" ", strip=True)
+            if not title:
+                title = title_el.get_text(" ", strip=True)
         if not title and link:
             title = link.get_text(" ", strip=True)
         title = re.sub(r"\s+", " ", title).strip()
@@ -164,7 +171,10 @@ def parse_custom_html(
         desc = ""
         if store.desc_selector:
             del_el = node.select_one(store.desc_selector)
-            desc = del_el.get_text(" ", strip=True) if del_el else ""
+            if del_el:
+                d_imgs = [img.get("alt", "").strip() for img in del_el.select("img[alt]") if img.get("alt", "").strip()]
+                d_text = del_el.get_text(" ", strip=True)
+                desc = " · ".join([p for p in (*d_imgs[:3], d_text) if p])
         if not desc:
             imgs = [img.get("alt", "") for img in node.select("img[alt]") if img.get("alt")]
             desc_parts = [p for p in imgs if p and p != title]
