@@ -26,15 +26,18 @@ if not defined PYCMD (
     exit /b 1
 )
 
-if exist ".venv\Scripts\python.exe" goto run_app
+if exist ".venv\.installed" goto run_app
 
-echo Creating virtual environment in .venv...
-%PYCMD% -m venv .venv
-if errorlevel 1 goto fail
+if not exist ".venv\Scripts\python.exe" (
+    echo Creating virtual environment in .venv...
+    %PYCMD% -m venv .venv
+    if errorlevel 1 goto fail
+)
 echo Installing dependencies...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 ".venv\Scripts\python.exe" -m pip install -e .
 if errorlevel 1 goto fail
+type nul > ".venv\.installed"
 
 :run_app
 ".venv\Scripts\python.exe" run.py --host 127.0.0.1 --port 8765 --open %*

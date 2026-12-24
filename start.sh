@@ -14,12 +14,15 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
-if [ ! -x ".venv/bin/python" ]; then
-  echo "Creating virtual environment (.venv)..."
-  python3 -m venv .venv
+if [ ! -f ".venv/.installed" ]; then
+  if [ ! -x ".venv/bin/python" ]; then
+    echo "Creating virtual environment (.venv)..."
+    python3 -m venv .venv
+  fi
   echo "Installing dependencies..."
   .venv/bin/python -m pip install --upgrade pip
   .venv/bin/python -m pip install -e .
+  touch .venv/.installed
 fi
 
 exec .venv/bin/python run.py --host 127.0.0.1 --port 8765 --open "$@"

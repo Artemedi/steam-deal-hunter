@@ -11,7 +11,7 @@
   let selectedCode = $state('USD');
   let showCalc = $state(false);
   let calcAmount = $state('100');
-  let lastSyncedAccId = null;
+  let lastSyncKey = '';
 
   // Collect currencies relevant to active account + current search regional prices + common currencies
   let currencyCodes = $derived.by(() => {
@@ -36,16 +36,18 @@
     return ordered.slice(0, 6);
   });
 
-  // Automatically switch displayed currency when user switches Steam account to a non-RUB region (e.g. KZ -> KZT, UA -> UAH)
+  // Automatically switch displayed currency when user switches or edits active Steam account,
+  // or once FX rates arrive asynchronously.
   $effect(() => {
     const accId = activeAccount?.id ?? null;
-    if (accId !== lastSyncedAccId) {
-      lastSyncedAccId = accId;
-      const accCurr = (
-        activeAccount?.currency && activeAccount.currency !== 'RUB'
-          ? activeAccount.currency
-          : REGION_TO_CURRENCY[activeAccount?.region] || ''
-      ).toUpperCase();
+    const accCurr = (
+      activeAccount?.currency && activeAccount.currency !== 'RUB'
+        ? activeAccount.currency
+        : REGION_TO_CURRENCY[activeAccount?.region] || ''
+    ).toUpperCase();
+    const syncKey = `${accId}:${accCurr}:${Boolean(fxRates?.[accCurr])}:${Boolean(fxRates?.USD)}`;
+    if (syncKey !== lastSyncKey) {
+      lastSyncKey = syncKey;
       if (accCurr && accCurr !== 'RUB' && fxRates?.[accCurr]) {
         selectedCode = accCurr;
       } else if (!fxRates?.[selectedCode]) {

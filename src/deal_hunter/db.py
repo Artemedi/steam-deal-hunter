@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from deal_hunter.collectors.page_reader import UnsafeStoreUrlError, validate_public_http_url
 from deal_hunter.collectors.steam_profile import normalize_game_title
 from deal_hunter.models import (
     AppSettingsPublic,
@@ -170,7 +171,7 @@ class Database:
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA busy_timeout = 5000;")
+            conn.execute("PRAGMA busy_timeout = 15000;")
             conn.execute("PRAGMA foreign_keys = ON;")
             yield conn
         except Exception:
@@ -243,6 +244,8 @@ class Database:
                     last_best_price_rub REAL,
                     prev_best_price_rub REAL,
                     last_best_store TEXT NOT NULL DEFAULT '',
+                    last_best_seller TEXT NOT NULL DEFAULT '',
+                    last_best_delivery TEXT NOT NULL DEFAULT '',
                     last_best_url TEXT NOT NULL DEFAULT '',
                     last_best_region TEXT NOT NULL DEFAULT '',
                     last_steam_price_rub REAL,
@@ -429,6 +432,9 @@ class Database:
                     raise ValueError("Base URL должен начинаться с http:// или https:// и содержать имя хоста.")
                 if parsed_base.fragment or parsed_base.query or parsed_base.username or parsed_base.password:
                     raise ValueError("Base URL не должен содержать query-параметры, #-фрагмент или user:pass@.")
+                host_l = (parsed_base.hostname or "").lower()
+                if host_l not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
+                    validate_public_http_url(candidate_base, resolve_dns=False)
                 new_base = candidate_base
                 conn.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('api_base_url', ?)",
@@ -1106,7 +1112,7 @@ class Database:
                     last_best_seller=?, last_best_delivery=?,
                     last_best_url=?, last_best_region=?,
                     last_steam_price_rub=COALESCE(?, last_steam_price_rub),
-                    last_steam_discount_pct=COALESCE(?, last_steam_discount_pct),
+                    last_steam_discount_pct=CASE WHEN ? IS NOT NULL THEN ? ELSE last_steam_discount_pct END,
                     steam_app_id=COALESCE(?, steam_app_id),
                     last_checked_at=?
                 WHERE id=?
@@ -1119,6 +1125,7 @@ class Database:
                     delivery,
                     url,
                     region,
+                    steam_price_rub,
                     steam_price_rub,
                     steam_discount_pct,
                     steam_app_id,
@@ -1157,6 +1164,7 @@ class Database:
                 """,
                 (int(app_id), str(country).upper(), json.dumps(payload, ensure_ascii=False), now_ts),
             )
+            conn.execute("DELETE FROM steam_price_history_cache WHERE updated_at < ?", (now_ts - 86400.0,))
             conn.commit()
 
     def delete_wishlist(self, item_id: int) -> bool:
@@ -1197,6 +1205,9 @@ class Database:
                     json.dumps(resp.model_dump(), ensure_ascii=False),
                     resp.created_at,
                 ),
+            )
+            conn.execute(
+                "DELETE FROM search_history WHERE id NOT IN (SELECT id FROM search_history ORDER BY id DESC LIMIT 200)"
             )
             conn.commit()
             return int(cur.lastrowid)
@@ -1272,13 +1283,13 @@ class Database:
         if not any(k in payload for k in ("settings", "accounts", "stores")):
             raise ValueError("В файле не найдены разделы settings, accounts или stores.")
 
-        settings_updated = False
+        # 1. Pre-validate EVERYTHING before opening a single atomic SQLite transaction
+        upd_settings: AppSettingsUpdate | None = None
         keys_imported = False
-        accounts_imported = 0
-        stores_imported = 0
-
         raw_settings = payload.get("settings")
-        if isinstance(raw_settings, dict):
+        if raw_settings is not None:
+            if not isinstance(raw_settings, dict):
+                raise ValueError("Раздел settings должен быть объектом.")
             upd_kwargs: dict[str, Any] = {}
             for field in (
                 "api_provider",
@@ -1302,38 +1313,181 @@ class Database:
                     upd_kwargs["steam_api_key"] = raw_settings["steam_api_key"].strip()
                     keys_imported = True
             if upd_kwargs:
-                self.update_settings(AppSettingsUpdate(**upd_kwargs))
-                settings_updated = True
+                upd_settings = AppSettingsUpdate(**upd_kwargs)
+                if upd_settings.api_base_url is not None and upd_settings.api_base_url.strip():
+                    cand = upd_settings.api_base_url.strip().rstrip("/")
+                    pb = urlparse(cand)
+                    if pb.scheme.lower() not in ("http", "https") or not pb.hostname:
+                        raise ValueError("Base URL должен начинаться с http:// или https:// и содержать имя хоста.")
+                    if pb.fragment or pb.query or pb.username or pb.password:
+                        raise ValueError("Base URL не должен содержать query-параметры, #-фрагмент или user:pass@.")
+                    if (pb.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
+                        validate_public_http_url(cand, resolve_dns=False)
 
+        validated_stores: list[StoreConfig] = []
         raw_stores = payload.get("stores")
-        if isinstance(raw_stores, list):
+        if raw_stores is not None:
+            if not isinstance(raw_stores, list):
+                raise ValueError("Раздел stores должен быть списком.")
+            if len(raw_stores) > 50:
+                raise ValueError("Слишком много площадок в файле конфигурации (макс. 50).")
             for st_raw in raw_stores:
                 if not isinstance(st_raw, dict):
-                    continue
+                    raise ValueError("Каждая площадка должна быть объектом.")
                 st = StoreConfig.model_validate(st_raw)
-                existing = self.get_store(st.id)
-                if existing and existing.is_builtin:
+                st_id = st.id.strip()
+                if not st_id or not st.name.strip():
+                    raise ValueError("Каждая площадка должна содержать непустые id и name.")
+                st.id = st_id
+                existing_st = self.get_store(st.id)
+                if existing_st and existing_st.is_builtin:
                     st.is_builtin = True
-                    st.kind = existing.kind
-                elif not existing:
+                    st.kind = existing_st.kind
+                else:
                     st.is_builtin = False
-                self.upsert_store(st)
+                    if st.kind not in ("custom_html", "custom_json"):
+                        raise ValueError(f"Для пользовательской площадки '{st.id}' допустим только custom_html или custom_json.")
+                    if not st.url_template.strip():
+                        raise ValueError(f"Для площадки '{st.id}' отсутствует url_template.")
+                    validate_public_http_url(st.url_template.replace("{query}", "Terraria"), resolve_dns=False)
+                validated_stores.append(st)
+
+        validated_accounts: list[SteamAccount] = []
+        raw_accounts = payload.get("accounts")
+        if raw_accounts is not None:
+            if not isinstance(raw_accounts, list):
+                raise ValueError("Раздел accounts должен быть списком.")
+            if len(raw_accounts) > 30:
+                raise ValueError("Слишком много аккаунтов в файле конфигурации (макс. 30).")
+            for acc_raw in raw_accounts:
+                if not isinstance(acc_raw, dict):
+                    raise ValueError("Каждый аккаунт должен быть объектом.")
+                acc = SteamAccount.model_validate({k: v for k, v in acc_raw.items() if k != "id"})
+                if not acc.name.strip():
+                    raise ValueError("Название аккаунта не может быть пустым.")
+                validated_accounts.append(acc)
+
+        # 2. Apply everything atomically inside ONE SQLite transaction
+        settings_updated = False
+        accounts_imported = 0
+        stores_imported = 0
+
+        with self._lock, self._connect() as conn:
+            if upd_settings is not None:
+                cur_base_row = conn.execute("SELECT value FROM settings WHERE key = 'api_base_url'").fetchone()
+                cur_base = str(cur_base_row["value"]).strip() if cur_base_row else "https://openrouter.ai/api/v1"
+                new_base: str | None = None
+                if upd_settings.api_base_url is not None and upd_settings.api_base_url.strip():
+                    new_base = upd_settings.api_base_url.strip().rstrip("/")
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_base_url', ?)", (new_base,))
+                has_new_key = bool(upd_settings.api_key is not None and upd_settings.api_key.strip())
+                origin_changed = new_base is not None and self._url_origin(new_base) != self._url_origin(cur_base)
+                if upd_settings.clear_api_key or (origin_changed and not has_new_key):
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_key', '')")
+                elif has_new_key:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_key', ?)", (upd_settings.api_key.strip(),))  # type: ignore[union-attr]
+                if upd_settings.api_provider is not None and upd_settings.api_provider.strip():
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_provider', ?)", (upd_settings.api_provider.strip(),))
+                if upd_settings.clear_steam_api_key:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('steam_api_key', '')")
+                elif upd_settings.steam_api_key is not None and upd_settings.steam_api_key.strip():
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('steam_api_key', ?)", (upd_settings.steam_api_key.strip(),))
+                if upd_settings.model is not None and upd_settings.model.strip():
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('model', ?)", (upd_settings.model.strip(),))
+                if upd_settings.fallback_models is not None:
+                    clean = [m.strip() for m in upd_settings.fallback_models if m.strip()]
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('fallback_models', ?)", (json.dumps(clean),))
+                if upd_settings.free_only is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('free_only', ?)", ("1" if upd_settings.free_only else "0",))
+                if upd_settings.edition_delta_pct is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('edition_delta_pct', ?)", (str(max(0, min(100, int(upd_settings.edition_delta_pct)))),))
+                if upd_settings.default_matcher_mode is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('default_matcher_mode', ?)", (upd_settings.default_matcher_mode,))
+                if upd_settings.default_search_mode is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('default_search_mode', ?)", (upd_settings.default_search_mode,))
+                if upd_settings.show_debug_info is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('show_debug_info', ?)", ("1" if upd_settings.show_debug_info else "0",))
+                if upd_settings.show_price_scale is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('show_price_scale', ?)", ("1" if upd_settings.show_price_scale else "0",))
+                settings_updated = True
+
+            for st in validated_stores:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO stores
+                    (id, name, kind, enabled, is_builtin, url_template, default_currency, limit_count,
+                     card_selector, title_selector, price_selector, link_selector, desc_selector,
+                     items_path, title_field, price_field, url_field, desc_field, notes)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        st.id,
+                        st.name.strip(),
+                        st.kind,
+                        1 if st.enabled else 0,
+                        1 if st.is_builtin else 0,
+                        st.url_template.strip(),
+                        st.default_currency,
+                        max(1, min(30, int(st.limit))),
+                        st.card_selector.strip(),
+                        st.title_selector.strip(),
+                        st.price_selector.strip(),
+                        st.link_selector.strip(),
+                        st.desc_selector.strip(),
+                        st.items_path.strip(),
+                        st.title_field.strip(),
+                        st.price_field.strip(),
+                        st.url_field.strip(),
+                        st.desc_field.strip(),
+                        st.notes.strip(),
+                    ),
+                )
                 stores_imported += 1
 
-        raw_accounts = payload.get("accounts")
-        if isinstance(raw_accounts, list):
-            existing_by_name = {a.name.strip().lower(): a for a in self.list_accounts()}
-            for acc_raw in raw_accounts:
-                if not isinstance(acc_raw, dict) or not str(acc_raw.get("name", "")).strip():
-                    continue
-                acc = SteamAccount.model_validate({k: v for k, v in acc_raw.items() if k != "id"})
-                prev = existing_by_name.get(acc.name.strip().lower())
-                if prev and prev.id is not None:
-                    self.update_account(prev.id, acc)
-                else:
-                    created = self.create_account(acc)
-                    existing_by_name[created.name.strip().lower()] = created
-                accounts_imported += 1
+            if validated_accounts:
+                existing_rows = conn.execute("SELECT id, name, steam_profile_url FROM steam_accounts").fetchall()
+                existing_by_name = {str(r["name"]).strip().lower(): r for r in existing_rows}
+                for acc in validated_accounts:
+                    if acc.is_default:
+                        conn.execute("UPDATE steam_accounts SET is_default = 0")
+                    prev = existing_by_name.get(acc.name.strip().lower())
+                    if prev is not None:
+                        aid = int(prev["id"])
+                        new_url = acc.steam_profile_url.strip()
+                        if new_url != str(prev["steam_profile_url"] or "").strip():
+                            conn.execute(
+                                """
+                                UPDATE steam_accounts
+                                SET name=?, region=?, currency=?, allow_gifts=?, allow_keys=?,
+                                    steam_profile_url=?, steam_id64='', library_synced_at=NULL, notes=?, is_default=?
+                                WHERE id=?
+                                """,
+                                (acc.name.strip(), acc.region, acc.currency, 1 if acc.allow_gifts else 0, 1 if acc.allow_keys else 0, new_url, acc.notes.strip(), 1 if acc.is_default else 0, aid),
+                            )
+                            conn.execute("DELETE FROM account_owned_games WHERE account_id = ?", (aid,))
+                        else:
+                            conn.execute(
+                                """
+                                UPDATE steam_accounts
+                                SET name=?, region=?, currency=?, allow_gifts=?, allow_keys=?,
+                                    steam_profile_url=?, notes=?, is_default=?
+                                WHERE id=?
+                                """,
+                                (acc.name.strip(), acc.region, acc.currency, 1 if acc.allow_gifts else 0, 1 if acc.allow_keys else 0, new_url, acc.notes.strip(), 1 if acc.is_default else 0, aid),
+                            )
+                    else:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO steam_accounts
+                            (name, region, currency, allow_gifts, allow_keys, steam_profile_url, notes, is_default)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (acc.name.strip(), acc.region, acc.currency, 1 if acc.allow_gifts else 0, 1 if acc.allow_keys else 0, acc.steam_profile_url.strip(), acc.notes.strip(), 1 if acc.is_default else 0),
+                        )
+                        existing_by_name[acc.name.strip().lower()] = {"id": int(cur.lastrowid), "name": acc.name.strip(), "steam_profile_url": acc.steam_profile_url.strip()}
+                    accounts_imported += 1
+
+            conn.commit()
 
         return {
             "ok": True,

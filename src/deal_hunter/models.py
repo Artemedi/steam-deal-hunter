@@ -247,6 +247,11 @@ class SteamHistoricalLow(BaseModel):
     steamdb_url: str = ""
     source: str = "augmented_steam"
 
+    @field_validator("steamdb_url", mode="before")
+    @classmethod
+    def _validate_steamdb_url(cls, v: Any) -> str:
+        return _clean_external_url(v)
+
 
 class SteamBaseline(BaseModel):
     region: str
@@ -261,6 +266,11 @@ class SteamBaseline(BaseModel):
     savings_vs_steam_rub: float | None = None
     savings_vs_steam_pct: float | None = None
     verdict: Literal["cheaper_on_stores", "cheaper_in_steam", "steam_unavailable", "no_store_offers"] = "no_store_offers"
+
+    @field_validator("best_third_party_url", mode="before")
+    @classmethod
+    def _validate_best_tp_url(cls, v: Any) -> str:
+        return _clean_external_url(v)
 
 
 class SearchRequest(BaseModel):

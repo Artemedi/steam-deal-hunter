@@ -121,7 +121,7 @@ async def test_owned_matching_baseline_comparison_and_wishlist_import(tmp_path: 
     app = create_app(db_path=tmp_path / "test.db", fx_converter=fx)
     transport = httpx.ASGITransport(app=app)
 
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         accounts = (await client.get("/api/accounts")).json()
         ru_acc = next(a for a in accounts if a["region"] == "RU")
 

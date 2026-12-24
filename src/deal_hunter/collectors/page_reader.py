@@ -40,6 +40,7 @@ def _check_ip_obj(
     if isinstance(ip_obj, ipaddress.IPv6Address):
         if ip_obj.ipv4_mapped is not None:
             _check_ip_obj(ip_obj.ipv4_mapped, allow_vpn_fake_ip=allow_vpn_fake_ip)
+            return
         if ip_obj.sixtofour is not None:
             _check_ip_obj(ip_obj.sixtofour, allow_vpn_fake_ip=False)
         if ip_obj.teredo is not None:

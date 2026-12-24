@@ -33,7 +33,7 @@ async def test_security_host_csrf_and_api_key_origin_isolation(tmp_path: Path):
 
     or_client = OpenRouterClient(transport=httpx.MockTransport(spy))
     app = create_app(db_path=tmp_path / "sec.db", openrouter_client=or_client)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"X-SDH-Client": "1"}) as c:
         await c.put(
             "/api/settings",
             json={"api_key": "sk-or-v1-TOPSECRET9999", "api_base_url": "https://openrouter.ai/api/v1"},
@@ -77,7 +77,7 @@ async def test_security_host_csrf_and_api_key_origin_isolation(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_store_slug_cyrillic_and_builtin_protection(tmp_path: Path):
     app = create_app(db_path=tmp_path / "stores.db")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"X-SDH-Client": "1"}) as c:
         r1 = await c.post(
             "/api/stores",
             json={"id": "", "name": "Бука", "kind": "custom_html", "url_template": "https://buka.example/?q={query}"},
@@ -305,7 +305,7 @@ async def test_sqlite_batch_wishlist_account_deletion_and_custom_regions(tmp_pat
             return kz_offer, StoreRunMeta(store_id="igrovoy_rt", store_name="IG", kind="builtin_igrovoy_rt", status="ok", offers_count=1), []
         return [], StoreRunMeta(store_id=st.id, store_name=st.name, kind=st.kind, status="empty"), []
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"X-SDH-Client": "1"}) as c:
         with patch.object(app.state.service, "_run_store", side_effect=fake_store), patch.object(
             app.state.service.fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))
         ):

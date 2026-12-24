@@ -48,8 +48,8 @@ ACCOUNT_REGION_TO_CC: dict[str, str] = {
 }
 
 BONUS_FOOTER_RE = re.compile(
-    r"(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*(?:случайн\w*|random|рандом\w*).*$",
-    re.I | re.S,
+    r"(?:^|\n)\s*(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*(?:случайн\w*|random|рандом\w*)[^\n]*$",
+    re.I,
 )
 
 NON_STEAM_TITLE_RE = re.compile(
@@ -122,7 +122,7 @@ STRIP_NOISE_RE = re.compile(
     r"казахстан\w*|kz|украин\w*|ua|турци\w*|tr|аргентин\w*|ar|сша|us|usa|европ\w*|eu|"
     r"только|only|для|for|кроме|без|excl(?:uding)?|активаци\w*|регион\w*|лицензи\w*|"
     r"region\s*free|автодоставка|авто|auto|autodelivery|мгновенно|моментально|быстро|бонус|bonus|"
-    r"экшен\w*|приключени\w*|стратеги\w*|ролев\w*|симулятор\w*|хоррор\w*|шутер\w*|выбор|карт\w*|0%|"
+    r"экшен\w*|приключени\w*|стратеги\w*|ролев\w*|хоррор\w*|шутер\w*|выбор|"
     r"выбор\s+издания|select\s+edition|edition|издание|deluxe|ultimate|gold|royal|complete|"
     r"goty|game\s+of\s+the\s+year|definitive|super\s+citizen|standard|стандартное|remake|"
     r"remastered|4[\s-]?pack|все\s+страны|любой\s+регион|без\s+комиссии|официально|предзаказ)\b",
@@ -229,7 +229,8 @@ def _normalize(text: str) -> str:
 
 
 def _core(text: str) -> str:
-    s = STRIP_NOISE_RE.sub(" ", _normalize(text))
+    s = re.sub(r"(?<!\w)0%", " ", _normalize(text))
+    s = STRIP_NOISE_RE.sub(" ", s)
     s = re.sub(r"\b4\s*pack\b", " ", s)
     return " ".join(s.split())
 
@@ -293,8 +294,15 @@ def has_title_mismatch(query: str, title: str) -> str | None:
     t_set = set(t_tokens)
 
     # 1. Exact singular/plural word form check for ASCII words >= 4 chars
+    # Skip tokens that originally came from a possessive "'s" (e.g. "Baldur's" -> "baldurs")
+    possessive_norms = {
+        re.sub(r"[’‘`']s\b", "s", tok.lower())
+        for tok in re.findall(r"[A-Za-z]+[’‘`']s\b", query or "")
+    }
     for qt in q_tokens:
         if len(qt) < 4 or not qt.isascii() or not qt.isalpha():
+            continue
+        if qt in possessive_norms:
             continue
         if qt in t_set:
             continue
@@ -525,7 +533,7 @@ def evaluate_offer_deterministic(
             reason=f"wrong_platform:{body_non.group(0)[:30]}",
         )
 
-    if ACCOUNT_BODY_RE.search(clean_desc):
+    if ACCOUNT_BODY_RE.search(offer.description or "") or ACCOUNT_BODY_RE.search(clean_desc):
         return OfferVerdict(
             offer_id=offer.offer_id,
             is_valid_steam_game=False,

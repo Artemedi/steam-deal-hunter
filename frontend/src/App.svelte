@@ -10,6 +10,7 @@
     safeExternalUrl,
     PROVIDER_PRESETS,
     REGION_LABELS,
+    REGION_TO_CURRENCY,
     CUSTOM_REGION_TAGS,
     QUICK_GAMES,
   } from './lib/api.js';
@@ -365,7 +366,7 @@
       }
       const tag = document.activeElement?.tagName?.toLowerCase();
       const inInput = tag === 'input' || tag === 'textarea' || tag === 'select';
-      if (inInput || cmdOpen || storeModalOpen) return;
+      if (inInput || cmdOpen || storeModalOpen || e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -709,6 +710,9 @@
       }
       if (wlAccountFilter === String(acc.id)) {
         wlAccountFilter = 'all';
+      }
+      if (accForm.id === acc.id) {
+        resetAccForm();
       }
       showToast('Аккаунт удалён');
     } catch (err) {
@@ -1426,7 +1430,7 @@
             {#if searchResult.best_expanded}
               <div
                 class="ed-card p-4 flex flex-col justify-between gap-3"
-                style="border-color: {heroDeluxe?.isGood ? 'var(--ok-bd)' : 'var(--rose-bd)'}"
+                style="border-color: {heroDeluxe ? (heroDeluxe.isGood ? 'var(--ok-bd)' : 'var(--rose-bd)') : 'var(--accent-bd)'}"
               >
                 <div class="flex items-center justify-between gap-1 flex-wrap">
                   <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--accent-text)">
@@ -1446,7 +1450,7 @@
                 <div class="flex flex-col gap-0.5">
                   <div
                     class="text-2xl font-extrabold font-mono tabular"
-                    style="color: {heroDeluxe?.isGood ? 'var(--ok)' : 'var(--rose)'}"
+                    style="color: {heroDeluxe ? (heroDeluxe.isGood ? 'var(--ok)' : 'var(--rose)') : 'var(--accent-text)'}"
                   >
                     {fmtRub(searchResult.best_expanded.offer.price_rub)}
                   </div>
@@ -1683,7 +1687,7 @@
           <div class="wl-slide-stage">
             <div class="wl-slide-track {wlShowHistory ? 'show-history' : ''}">
               <!-- PANE 1: FULL-WIDTH WISHLIST TABLE -->
-              <section class="wl-slide-pane wl-pane-wishlist p-4 sm:p-5 flex flex-col gap-4">
+              <section class="wl-slide-pane wl-pane-wishlist p-4 sm:p-5 flex flex-col gap-4" inert={wlShowHistory}>
             <div class="p-3 rounded-lg flex flex-wrap items-center gap-2" style="background: var(--surface-2)">
               <input
                 class="ed-input flex-1 min-w-[180px]"
@@ -1956,7 +1960,7 @@
           </section>
 
               <!-- PANE 2: FULL-WIDTH SEARCH HISTORY LOG -->
-              <section class="wl-slide-pane wl-pane-history p-4 sm:p-5 flex flex-col gap-3">
+              <section class="wl-slide-pane wl-pane-history p-4 sm:p-5 flex flex-col gap-3" inert={!wlShowHistory}>
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div class="ed-kicker">ЖУРНАЛ ЗАПРОСОВ</div>
@@ -2138,7 +2142,15 @@
             <div class="grid grid-cols-2 gap-2.5">
               <label class="flex flex-col gap-1 text-xs">
                 <span style="color: var(--muted)">Регион магазина Steam</span>
-                <select class="ed-input" bind:value={accForm.region}>
+                <select
+                  class="ed-input"
+                  bind:value={accForm.region}
+                  onchange={() => {
+                    if (REGION_TO_CURRENCY[accForm.region]) {
+                      accForm.currency = REGION_TO_CURRENCY[accForm.region];
+                    }
+                  }}
+                >
                   {#each ['RU', 'KZ', 'UA', 'CIS', 'TR', 'AR', 'US', 'EU', 'GLOBAL'] as r (r)}
                     <option value={r}>{r} — {REGION_LABELS[r] || r}</option>
                   {/each}
@@ -2543,7 +2555,7 @@
               <button
                 type="button"
                 class="ed-btn text-xs"
-                style="border-color: var(--warn-bd, rgba(245,158,11,0.35)); color: var(--warn, #fbbf24)"
+                style="border-color: var(--amber-bd); color: var(--amber)"
                 disabled={exportingConfig}
                 onclick={() => exportConfigFile(true)}
               >

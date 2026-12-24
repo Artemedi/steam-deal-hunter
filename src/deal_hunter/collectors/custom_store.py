@@ -132,14 +132,19 @@ def parse_custom_html(
         if title_el is None:
             title_el = node.select_one("h1, h2, h3, h4, h5, [class*='name'], [class*='title']")
         if title_el is not None:
-            # Strip nested info/genre/activation blocks (e.g. Steampay nests .catalog-item__info inside .catalog-item__name)
+            # Strip nested info/genre/activation descendants (e.g. Steampay nests .catalog-item__info inside .catalog-item__name)
             t_clone = BeautifulSoup(str(title_el), "lxml")
-            if store.desc_selector:
-                for nested in t_clone.select(store.desc_selector):
-                    nested.decompose()
-            for nested in t_clone.select("[class*='info'], [class*='genre'], [class*='activation']"):
-                nested.decompose()
-            title = t_clone.get_text(" ", strip=True)
+            root_el = t_clone.body.find(recursive=False) if t_clone.body else None
+            if root_el is not None:
+                if store.desc_selector:
+                    for nested in root_el.select(store.desc_selector):
+                        if nested is not root_el:
+                            nested.decompose()
+                else:
+                    for nested in root_el.select("[class*='genre'], [class*='activation']"):
+                        if nested is not root_el:
+                            nested.decompose()
+                title = root_el.get_text(" ", strip=True)
             if not title:
                 title = title_el.get_text(" ", strip=True)
         if not title and link:

@@ -136,7 +136,7 @@ def parse_price_and_currency(text: str | None, default_currency: str = "RUB") ->
 def parse_discount(text: str | None) -> int | None:
     if not text:
         return None
-    m = re.search(r"-\s*(\d{1,3})\s*%", text)
+    m = re.search(r"[-−–]\s*(\d{1,3})\s*%", text)
     if not m:
         return None
     pct = abs(int(m.group(1)))

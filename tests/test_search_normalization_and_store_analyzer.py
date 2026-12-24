@@ -241,7 +241,7 @@ async def test_api_stores_analyze_with_llm_and_self_healing(tmp_path: Path):
     </body></html>
     """
 
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         await client.put("/api/settings", json={"api_key": "sk-or-test-key"})
 
         resp = await client.post(

@@ -17,7 +17,7 @@ from deal_hunter.models import Offer, SteamRegionalPrice, StoreConfig, StoreRunM
 async def test_settings_masks_key_and_enforces_free_only(tmp_path: Path):
     app = create_app(db_path=tmp_path / "test.db")
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         r0 = await client.get("/api/bootstrap")
         assert r0.status_code == 200
         boot = r0.json()
@@ -46,7 +46,7 @@ async def test_settings_masks_key_and_enforces_free_only(tmp_path: Path):
 async def test_accounts_and_custom_stores_crud(tmp_path: Path):
     app = create_app(db_path=tmp_path / "test.db")
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         # Create account
         ra = await client.post(
             "/api/accounts",
@@ -116,7 +116,7 @@ async def test_multi_region_search_with_mocked_openrouter_and_wishlist(tmp_path:
         return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
 
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         await client.put("/api/settings", json={"api_key": "sk-or-test-key", "edition_delta_pct": 15})
         with patch.object(app.state.service, "_run_store", side_effect=fake_run_store), patch.object(
             fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0, "KZT": 0.18}, "cbr"))
@@ -171,7 +171,7 @@ async def test_custom_openai_compatible_provider_and_local_ollama(tmp_path: Path
     or_client = OpenRouterClient(transport=httpx.MockTransport(handler))
     app = create_app(db_path=tmp_path / "test.db", openrouter_client=or_client)
     transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         # Save custom aggregator provider (free_only=True should NOT block non-:free model on non-OpenRouter URL)
         rs = await client.put(
             "/api/settings",
@@ -210,7 +210,7 @@ async def test_custom_openai_compatible_provider_and_local_ollama(tmp_path: Path
 @pytest.mark.asyncio
 async def test_settings_export_with_and_without_keys_and_import(tmp_path: Path):
     app1 = create_app(db_path=tmp_path / "src.db")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app1), base_url="http://test") as c1:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app1), base_url="http://test", headers={"X-SDH-Client": "1"}) as c1:
         await c1.put(
             "/api/settings",
             json={
@@ -259,7 +259,7 @@ async def test_settings_export_with_and_without_keys_and_import(tmp_path: Path):
 
     # Import WITH keys into a fresh DB
     app2 = create_app(db_path=tmp_path / "dst.db")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2), base_url="http://test") as c2:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2), base_url="http://test", headers={"X-SDH-Client": "1"}) as c2:
         r_imp = await c2.post("/api/settings/import", json={"config": cfg_with_keys, "import_keys": True})
         assert r_imp.status_code == 200
         res = r_imp.json()
@@ -326,7 +326,7 @@ async def test_lone_price_anomaly_excluded_but_confirmed_deep_discount_kept(tmp_
             return lone_plati, StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=2), []
         return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         with patch.object(app.state.service, "_run_store", side_effect=fake_run_lone), patch.object(
             fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))
         ):
@@ -351,7 +351,7 @@ async def test_lone_price_anomaly_excluded_but_confirmed_deep_discount_kept(tmp_
             return confirmed_plati, StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=2), []
         return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers={"X-SDH-Client": "1"}) as client:
         with patch.object(app.state.service, "_run_store", side_effect=fake_run_confirmed), patch.object(
             fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))
         ):

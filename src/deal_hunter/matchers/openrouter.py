@@ -166,6 +166,16 @@ def _extract_json_obj(text: str) -> dict[str, Any]:
     return parsed
 
 
+def _coerce_bool(v: Any) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return v == 1
+    if isinstance(v, str):
+        return v.strip().lower() in ("true", "1", "yes")
+    return False
+
+
 def _coerce_tier(v: Any) -> EditionTier:
     s = str(v or "other").strip().lower()
     return s if s in ("standard", "expanded", "dlc", "other") else "other"  # type: ignore[return-value]
@@ -346,7 +356,7 @@ class OpenRouterClient:
                         "status_code": resp.status_code,
                         "latency_ms": latency_ms,
                         "key_info": key_info,
-                        "error": f"HTTP {resp.status_code}: {resp.text[:260]}",
+                        "error": f"HTTP {resp.status_code}",
                     }
                 data = resp.json()
                 raw_text = self._extract_raw_text(data)
@@ -539,7 +549,7 @@ class OpenRouterClient:
                             continue
                         verdicts[real_oid] = OfferVerdict(
                             offer_id=real_oid,
-                            is_valid_steam_game=bool(item.get("is_valid_steam_game", False)),
+                            is_valid_steam_game=_coerce_bool(item.get("is_valid_steam_game", False)),
                             edition_tier=_coerce_tier(item.get("edition_tier")),
                             delivery_type=_coerce_delivery(item.get("delivery_type")),
                             region_tag=_coerce_region(item.get("region_tag")),

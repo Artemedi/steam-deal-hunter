@@ -103,8 +103,10 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => { if (open && e.key === 'Escape') { e.preventDefault(); onClose(); } }} />
+
 {#if open}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
   <div
     class="fixed inset-0 z-50 flex items-start justify-center pt-16 px-4"
     style="background: rgba(6, 10, 15, 0.72); backdrop-filter: blur(6px)"

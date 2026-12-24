@@ -14,7 +14,7 @@ from deal_hunter.collectors.base import (
     parse_discount,
     parse_price_and_currency,
 )
-from deal_hunter.matchers.rules import canonicalize_search_query
+from deal_hunter.matchers.rules import canonicalize_search_query, hard_prefilter_offer
 from deal_hunter.models import Offer, StoreConfig, StoreRunMeta
 
 DIGISELLER_ELASTIC_URL = "https://api.digiseller.com/api/cataloguer/front/products"
@@ -86,6 +86,19 @@ def _plati_match_rank(search_term: str, title: str, en_title: str = "") -> tuple
     return (0 if all_exact else (1 if phrase_hit else 2), is_gift, 0.0)
 
 
+_RU_NEG_RE = re.compile(r"\b(?:кроме|без|не\s+для|excl(?:uding|\.)?|no)\s+(?:рф|ру|росси\w*|ru|russia)\b", re.I)
+_RU_POS_RE = re.compile(r"\b(?:росси\w*|рф|russia|ru)\b", re.I)
+
+
+def _is_ru_variant_text(text: str) -> bool:
+    t = (text or "").lower()
+    if not t:
+        return False
+    # Remove negated RU mentions ("Казахстан (кроме РФ)") before checking positive RU match ("Для России")
+    cleaned = _RU_NEG_RE.sub(" ", t)
+    return _RU_POS_RE.search(cleaned) is not None
+
+
 def _apply_digiseller_region_options(
     offer: Offer,
     product: dict,
@@ -120,22 +133,34 @@ def _apply_digiseller_region_options(
         if any(k in label for k in ("регион", "region", "страна", "выберите вариант")):
             var_texts = [str(v.get("text") or "").strip() for v in vis if v.get("text")]
             default_var = next((v for v in vis if v.get("default") in (1, True, "1")), vis[0])
-            def_text = str(default_var.get("text") or "").lower()
-            ru_var = next(
-                (v for v in vis if re.search(r"\b(?:россия|рф|russia|\bru\b)\b", str(v.get("text") or "").lower())),
-                None,
-            )
+            def_text = str(default_var.get("text") or "")
+            ru_var = next((v for v in vis if _is_ru_variant_text(str(v.get("text") or ""))), None)
             if ru_var is not None:
-                is_def_ru = re.search(r"\b(?:россия|рф|russia|\bru\b)\b", def_text) is not None
+                is_def_ru = _is_ru_variant_text(def_text)
                 if not is_def_ru and offer.price_rub is not None:
                     try:
-                        mod_val = float(ru_var.get("modify_value") or 0.0)
-                        mod_sign = str(ru_var.get("modify") or "+").strip()
+                        mod_val_raw = float(ru_var.get("modify_value") or 0.0)
+                        mod_sign_str = str(ru_var.get("modify") or "+").strip()
                         mod_type = str(ru_var.get("modify_type") or "").strip().upper()
-                        if mod_val > 0 and mod_type in ("", "RUB", "RUR"):
-                            offer.price_rub = round(offer.price_rub + (mod_val if mod_sign != "-" else -mod_val), 2)
-                            offer.native_price = offer.price_rub
-                            notes.append(f"Цена скорректирована под вариант РФ ({mod_sign}{mod_val:.0f} ₽).")
+                        is_neg = mod_sign_str.startswith("-") or mod_val_raw < 0
+                        abs_val = abs(mod_val_raw)
+                        if abs_val > 0:
+                            new_price: float | None = None
+                            if mod_type in ("", "RUB", "RUR"):
+                                delta = -abs_val if is_neg else abs_val
+                                new_price = round(float(offer.price_rub) + delta, 2)
+                                if new_price > 0:
+                                    sign_disp = "-" if is_neg else "+"
+                                    notes.append(f"Цена скорректирована под вариант РФ ({sign_disp}{abs_val:.0f} ₽).")
+                            elif mod_type == "%":
+                                factor = 1.0 + ((-abs_val if is_neg else abs_val) / 100.0)
+                                new_price = round(float(offer.price_rub) * factor, 2)
+                                if new_price > 0:
+                                    sign_disp = "-" if is_neg else "+"
+                                    notes.append(f"Цена скорректирована под вариант РФ ({sign_disp}{abs_val:.0f}%).")
+                            if new_price is not None and new_price > 0:
+                                offer.price_rub = new_price
+                                offer.native_price = new_price
                     except (TypeError, ValueError):
                         pass
                 notes.append(f"Варианты региона: {', '.join(var_texts[:6])}.")
@@ -199,7 +224,7 @@ async def collect_plati(
                     if not isinstance(it, dict):
                         continue
                     pid = str(it.get("product_id") or "").strip()
-                    if pid and pid not in raw_candidates:
+                    if pid and pid.isdigit() and pid not in raw_candidates:
                         raw_candidates[pid] = it
             elif err_msg and status_code in (401, 403, 429, 503):
                 elastic_antibot = StoreRunMeta(
@@ -237,7 +262,7 @@ async def collect_plati(
                     n_sold = int(float(it["total_sales"])) if it.get("total_sales") not in (None, "") else None
                 except (TypeError, ValueError):
                     n_sold = None
-                name_url = str(it.get("name_url") or "").strip().strip("/")
+                name_url = quote(str(it.get("name_url") or "").strip().strip("/"), safe="-_")
                 url = f"https://plati.market/itm/{name_url}/{pid}" if name_url else f"https://plati.market/itm/{pid}"
                 rank = _plati_match_rank(search_term, name_ru, name_en)
                 price_sort = float(price_rub) if price_rub is not None else 1e12
@@ -263,15 +288,25 @@ async def collect_plati(
                     )
                 )
 
-            # Prioritize exact-title matches, then gifts/keys by ascending price
+            # Prioritize exact-title matches passing hard prefilter so offline accounts/rentals
+            # never consume enrichment slots ahead of genuine gifts/keys.
             parsed_pool.sort(key=lambda x: x[0])
-            offers = [o for _, o in parsed_pool[: store.limit]]
+            clean_exact = [
+                (r, o) for r, o in parsed_pool
+                if r[0] == 0 and hard_prefilter_offer(query, o) is None
+            ]
+            remaining_noise = [
+                (r, o) for r, o in parsed_pool
+                if not (r[0] == 0 and hard_prefilter_offer(query, o) is None)
+            ]
+            ordered_pool = (clean_exact + remaining_noise)[: store.limit]
+            offers = [o for _, o in ordered_pool]
 
-            # 2. Quick parallel enrichment for up to top 6 exact-matching items (options/availability/RU price)
+            # 2. Quick parallel enrichment for up to top 8 prefilter-clean exact-matching items
             enrich_targets = [
-                o for r, o in parsed_pool[: store.limit]
-                if r[0] == 0 and (o.raw_meta or {}).get("digiseller_id")
-            ][:6]
+                o for r, o in clean_exact[:8]
+                if str((o.raw_meta or {}).get("digiseller_id") or "").isdigit()
+            ]
             if enrich_targets:
                 async def _enrich(off: Offer) -> tuple[str, bool]:
                     pid = str((off.raw_meta or {}).get("digiseller_id") or "")

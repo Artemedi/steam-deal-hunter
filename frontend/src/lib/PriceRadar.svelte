@@ -48,7 +48,7 @@
     const seenSources = new Set();
     for (const e of searchResult.account_offers || []) {
       const o = e?.offer;
-      if (!o || o.source === 'steam_official' || o.price_rub === null || o.price_rub === undefined) continue;
+      if (!o || o.source === 'steam_official' || e.price_anomaly || o.price_rub === null || o.price_rub === undefined) continue;
       if (seenSources.has(o.source)) continue;
       seenSources.add(o.source);
       const isDeluxe = e.verdict?.edition_tier === 'expanded';
@@ -73,7 +73,7 @@
     // Best third-party offer in another region (only when compare_all / custom_regions)
     if (!accountOnly) {
       const bestOther = (searchResult.other_region_offers || []).find(
-        (e) => e.offer?.source !== 'steam_official' && e.offer?.price_rub !== null && e.offer?.price_rub !== undefined
+        (e) => e.offer?.source !== 'steam_official' && !e.price_anomaly && e.offer?.price_rub !== null && e.offer?.price_rub !== undefined
       );
       if (bestOther) {
         const o = bestOther.offer;
@@ -178,7 +178,13 @@
             role="button"
             tabindex="0"
             onclick={() => onSelectTab(r.tab)}
-            onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && onSelectTab(r.tab)}
+            onkeydown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSelectTab(r.tab);
+              }
+            }}
           >
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs mb-2">
               <div class="flex items-center gap-2 min-w-0">

@@ -87,7 +87,9 @@ def _build_historical_low(
             acc_regular_rub = fx.to_rub(reg_native, acc_steam_row.currency, rates)
 
     low_rub: float | None = None
-    if acc_regular_rub is not None and acc_regular_rub > 0:
+    if acc_available and acc_steam_row is not None and low_curr == acc_steam_row.currency.upper() and not regular_price_increased:
+        low_rub = fx.to_rub(low_amount, low_curr, rates)
+    elif acc_regular_rub is not None and acc_regular_rub > 0:
         if not regular_price_increased and low_cut is not None:
             low_rub = round(acc_regular_rub * (1.0 - low_cut / 100.0), 1)
         elif regular_price_increased and cur_reg and cur_reg > 0:
@@ -104,7 +106,10 @@ def _build_historical_low(
 
     hint_code = "near_low"
     hint_label = "Ниже текущей цены Steam — сравните на SteamDB"
-    if regular_price_increased and low_cut is not None and low_cut <= cur_cut:
+    if not acc_available:
+        hint_code = "old_record_check_steamdb"
+        hint_label = "Нет в Steam вашего региона — ориентир по другим регионам / SteamDB"
+    elif regular_price_increased and low_cut is not None and low_cut <= cur_cut:
         hint_code = "base_price_increased"
         hint_label = "Базовая цена выросла — старой цены не ждать"
     elif cur_rub is not None and cur_rub <= low_rub + 2.0:
@@ -147,10 +152,13 @@ async def fetch_steam_historical_low(
     cc = region_to_steam_cc(account_region)
     entry: dict[str, Any] | None = None
 
-    if db is not None and transport is None:
+    stale_entry: dict[str, Any] | None = None
+    if db is not None:
         cached = db.get_steam_history_cache(int(app_id), cc, max_age_sec=CACHE_TTL_SEC)
         if cached is not None:
             entry = cached
+        else:
+            stale_entry = db.get_steam_history_cache(int(app_id), cc, max_age_sec=86400.0 * 14)
 
     if entry is None:
         try:
@@ -164,18 +172,20 @@ async def fetch_steam_historical_low(
                     json={"country": cc, "apps": [int(app_id)], "shops": [61], "voucher": False},
                 )
             if resp.status_code != 200:
-                return None
-            data = resp.json()
-            prices_map = data.get("prices") if isinstance(data, dict) else None
-            if not isinstance(prices_map, dict):
-                return None
-            raw_entry = prices_map.get(f"app/{int(app_id)}")
-            if not isinstance(raw_entry, dict):
-                return None
-            entry = raw_entry
-            if db is not None and transport is None:
-                db.set_steam_history_cache(int(app_id), cc, entry)
+                entry = stale_entry
+            else:
+                data = resp.json()
+                prices_map = data.get("prices") if isinstance(data, dict) else None
+                raw_entry = prices_map.get(f"app/{int(app_id)}") if isinstance(prices_map, dict) else None
+                if isinstance(raw_entry, dict):
+                    entry = raw_entry
+                    if db is not None:
+                        db.set_steam_history_cache(int(app_id), cc, entry)
+                else:
+                    entry = stale_entry
         except Exception:
-            return None
+            entry = stale_entry
+    if entry is None:
+        return None
 
     return _build_historical_low(int(app_id), entry, acc_steam_row, fx, rates)

@@ -131,13 +131,15 @@ def create_app(
     async def localhost_security_guard(request: Request, call_next):
         # 1. Host header validation against DNS Rebinding
         raw_host = (request.headers.get("host") or "").strip().lower()
-        if raw_host:
-            parsed_host = (urlparse(f"http://{raw_host}").hostname or "").lower().rstrip(".")
-            if "*" not in trusted_hosts and parsed_host not in trusted_hosts:
-                return JSONResponse(
-                    status_code=421,
-                    content={"detail": f"Недоверенный заголовок Host ('{parsed_host}'). Доступ отклонён (защита от DNS Rebinding)."},
-                )
+        if not raw_host and request.url.path.startswith("/api/"):
+            return JSONResponse(status_code=421, content={"detail": "Отсутствует заголовок Host."})
+        req_parsed_host = (urlparse(f"http://{raw_host}").hostname or "").lower().rstrip(".") if raw_host else ""
+        req_port = urlparse(f"http://{raw_host}").port if raw_host else None
+        if raw_host and "*" not in trusted_hosts and req_parsed_host not in trusted_hosts:
+            return JSONResponse(
+                status_code=421,
+                content={"detail": f"Недоверенный заголовок Host ('{req_parsed_host}'). Доступ отклонён (защита от DNS Rebinding)."},
+            )
 
         # 2. Cross-Origin / CSRF guard on /api/*
         if request.url.path.startswith("/api/"):
@@ -151,12 +153,27 @@ def create_app(
             if origin:
                 if origin.lower() == "null":
                     return JSONResponse(status_code=403, content={"detail": "Запрос с Origin: null заблокирован."})
-                origin_host = (urlparse(origin).hostname or "").lower().rstrip(".")
-                if "*" not in trusted_hosts and origin_host not in trusted_hosts:
+                po = urlparse(origin)
+                origin_host = (po.hostname or "").lower().rstrip(".")
+                origin_port = po.port
+                origin_scheme = po.scheme.lower()
+                if "*" not in trusted_hosts and (
+                    origin_host not in trusted_hosts
+                    or (raw_host and (origin_host != req_parsed_host or origin_port != req_port))
+                    or origin_scheme not in ("http", "https")
+                ):
                     return JSONResponse(
                         status_code=403,
-                        content={"detail": f"Запрос с внешнего Origin ('{origin_host}') заблокирован."},
+                        content={"detail": f"Запрос с внешнего Origin ('{origin}') заблокирован."},
                     )
+
+            is_mutating = request.method.upper() in ("POST", "PUT", "DELETE", "PATCH")
+            is_export = request.url.path == "/api/settings/export"
+            if (is_mutating or is_export) and request.headers.get("x-sdh-client") != "1":
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "Отсутствует обязательный защитный заголовок X-SDH-Client."},
+                )
 
         return await call_next(request)
 
@@ -245,8 +262,12 @@ def create_app(
             p = urlparse(eff_base)
             if p.scheme.lower() not in ("http", "https") or not p.hostname or p.fragment or p.query or p.username:
                 raise HTTPException(status_code=400, detail="Некорректный Base URL провайдера LLM.")
+            if p.hostname.lower() not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
+                validate_public_http_url(eff_base, resolve_dns=False)
         except HTTPException:
             raise
+        except (UnsafeStoreUrlError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         except Exception:
             raise HTTPException(status_code=400, detail="Некорректный Base URL провайдера LLM.")
 
@@ -275,6 +296,11 @@ def create_app(
         p = urlparse(base_url)
         if p.scheme.lower() not in ("http", "https") or not p.hostname or p.fragment or p.query or p.username:
             return {"ok": False, "error": "Некорректный Base URL провайдера LLM."}
+        if p.hostname.lower() not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
+            try:
+                validate_public_http_url(base_url, resolve_dns=False)
+            except (UnsafeStoreUrlError, ValueError) as exc:
+                return {"ok": False, "error": str(exc)}
         if req.api_key and req.api_key.strip():
             api_key = req.api_key.strip()
         elif _same_url_origin(base_url, raw["api_base_url"]):
@@ -298,6 +324,8 @@ def create_app(
 
     @app.put("/api/accounts/{account_id}")
     async def update_account(account_id: int, acc: SteamAccount):
+        if not acc.name.strip():
+            raise HTTPException(status_code=400, detail="Название аккаунта не может быть пустым.")
         updated = db.update_account(account_id, acc)
         if not updated:
             raise HTTPException(status_code=404, detail="Аккаунт не найден.")
@@ -380,7 +408,12 @@ def create_app(
         store.is_builtin = existing.is_builtin
         if existing.is_builtin:
             store.kind = existing.kind
-        elif store.kind in ("custom_html", "custom_json"):
+        else:
+            if store.kind not in ("custom_html", "custom_json"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Для пользовательской площадки допустимы только типы custom_html или custom_json.",
+                )
             if not store.url_template.strip():
                 raise HTTPException(status_code=400, detail="Для своей площадки нужен URL-шаблон поиска с {query}.")
             try:
@@ -471,6 +504,7 @@ def create_app(
                 account_id=target.account_id,
                 search_mode="compare_all",
                 matcher_mode=eff_matcher,
+                save_history=False,
             )
         )
         candidates = [x for x in (resp.best_standard, resp.best_expanded) if x and x.offer.price_rub is not None]
