@@ -136,6 +136,30 @@ class StoreConfig(BaseModel):
     notes: str = ""
 
 
+class LlmProfilePublic(BaseModel):
+    id: int
+    name: str
+    api_provider: str = "openrouter"
+    api_base_url: str = "https://openrouter.ai/api/v1"
+    has_api_key: bool = False
+    api_key_masked: str = ""
+    model: str = "nvidia/nemotron-3.5-super-vl:free"
+    fallback_models: list[str] = Field(default_factory=list)
+    free_only: bool = True
+    created_at: str = ""
+
+
+class LlmProfileCreate(BaseModel):
+    name: str
+    api_provider: str = "openrouter"
+    api_base_url: str = "https://openrouter.ai/api/v1"
+    api_key: str | None = None
+    use_current_key: bool = True
+    model: str = "nvidia/nemotron-3.5-super-vl:free"
+    fallback_models: list[str] = Field(default_factory=list)
+    free_only: bool = True
+
+
 class AppSettingsPublic(BaseModel):
     has_api_key: bool
     api_key_masked: str = ""
@@ -152,6 +176,7 @@ class AppSettingsPublic(BaseModel):
     show_debug_info: bool = False
     show_price_scale: bool = True
     history_limit: int = Field(default=50, ge=10, le=500)
+    wishlist_concurrency: int = Field(default=3, ge=1, le=8)
 
 
 class AppSettingsUpdate(BaseModel):
@@ -170,6 +195,7 @@ class AppSettingsUpdate(BaseModel):
     show_debug_info: bool | None = None
     show_price_scale: bool | None = None
     history_limit: int | None = Field(default=None, ge=10, le=500)
+    wishlist_concurrency: int | None = Field(default=None, ge=1, le=8)
 
 
 class WishlistItem(BaseModel):

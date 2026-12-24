@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import httpx
+
+logger = logging.getLogger("deal_hunter.steam_history")
 
 from deal_hunter.collectors.base import DEFAULT_HEADERS
 from deal_hunter.collectors.steam_profile import region_to_steam_cc
@@ -172,6 +175,13 @@ async def fetch_steam_historical_low(
                     json={"country": cc, "apps": [int(app_id)], "shops": [61], "voucher": False},
                 )
             if resp.status_code != 200:
+                logger.warning(
+                    "Augmented Steam API HTTP %s for app_id=%s cc=%s (using_stale=%s)",
+                    resp.status_code,
+                    app_id,
+                    cc,
+                    stale_entry is not None,
+                )
                 entry = stale_entry
             else:
                 data = resp.json()
@@ -181,9 +191,11 @@ async def fetch_steam_historical_low(
                     entry = raw_entry
                     if db is not None:
                         db.set_steam_history_cache(int(app_id), cc, entry)
+                    logger.debug("Augmented Steam cached app_id=%s cc=%s", app_id, cc)
                 else:
                     entry = stale_entry
-        except Exception:
+        except Exception as exc:
+            logger.warning("Augmented Steam request failed for app_id=%s cc=%s: %s", app_id, cc, exc)
             entry = stale_entry
     if entry is None:
         return None

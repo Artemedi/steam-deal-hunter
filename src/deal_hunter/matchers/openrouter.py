@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 import time
 from typing import Any
@@ -10,6 +11,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+
+logger = logging.getLogger("deal_hunter.llm")
 
 from deal_hunter.models import DeliveryType, EditionTier, Offer, OfferVerdict, RegionTag
 
@@ -514,21 +517,31 @@ class OpenRouterClient:
                     break
                 calls += 1
                 body = self._build_body(mid, user_payload, is_openrouter=is_or, norm_base=norm_base)
+                logger.debug(
+                    "LLM evaluate_offers request: base=%s model=%s offers=%d query=%r",
+                    norm_base,
+                    mid,
+                    len(offers),
+                    query,
+                )
                 try:
                     resp = await client.post(f"{norm_base}/chat/completions", json=body)
                     if resp.status_code == 400 and "response_format" in body:
+                        logger.debug("LLM %s returned 400 with response_format; retrying without it", mid)
                         body_no_rf = {k: v for k, v in body.items() if k != "response_format"}
                         resp = await client.post(f"{norm_base}/chat/completions", json=body_no_rf)
                     if resp.status_code == 429:
                         retries_429 += 1
                         models_used.append(mid)
                         last_err = f"429 rate limited on {mid}"
+                        logger.warning("LLM rate limited (429) on %s; trying fallback", mid)
                         await asyncio.sleep(0.5)
                         continue
                     if resp.status_code >= 400:
                         errors += 1
                         models_used.append(mid)
                         last_err = f"HTTP {resp.status_code} on {mid}: {resp.text[:180]}"
+                        logger.warning("LLM error: %s", last_err)
                         continue
 
                     data = resp.json()
@@ -567,7 +580,9 @@ class OpenRouterClient:
                     errors += 1
                     models_used.append(mid)
                     last_err = f"{type(exc).__name__} on {mid}: {exc}"
+                    logger.warning("LLM exception on %s: %s", mid, exc)
 
+        logger.error("LLM evaluate_offers failed across all models (%s): %s", models_used, last_err)
         return {}, {
             "calls": calls,
             "retries_429": retries_429,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from datetime import datetime, timezone
@@ -57,6 +58,8 @@ from deal_hunter.models import (
     StoreConfig,
     StoreRunMeta,
 )
+
+logger = logging.getLogger("deal_hunter.service")
 
 
 class DealHunterService:
@@ -130,11 +133,23 @@ class DealHunterService:
         else:
             selected_stores = [s for s in all_stores if s.enabled]
 
+        logger.info(
+            "Search start: query=%r canonical=%r account=%s(%s) mode=%s matcher=%s stores=%s",
+            display_query,
+            query,
+            active_account.name,
+            active_account.region,
+            req.search_mode,
+            req.matcher_mode,
+            [s.id for s in selected_stores],
+        )
+
         async def _run_store_bounded(st: StoreConfig):
             t0 = time.perf_counter()
             try:
                 return await asyncio.wait_for(self._run_store(query, st, rates), timeout=20.0)
             except asyncio.TimeoutError:
+                logger.warning("Store %s timed out (>20s) for query=%r", st.id, query)
                 return (
                     [],
                     StoreRunMeta(
@@ -158,6 +173,24 @@ class DealHunterService:
 
         for offers, meta, srows in results:
             store_runs.append(meta)
+            if meta.status in ("error", "blocked_antibot"):
+                logger.warning(
+                    "Store %s status=%s http=%s offers=%d latency=%.1fms detail=%s",
+                    meta.store_id,
+                    meta.status,
+                    meta.http_status,
+                    meta.offers_count,
+                    meta.latency_ms,
+                    meta.error_detail,
+                )
+            else:
+                logger.debug(
+                    "Store %s status=%s offers=%d latency=%.1fms",
+                    meta.store_id,
+                    meta.status,
+                    meta.offers_count,
+                    meta.latency_ms,
+                )
             if srows:
                 steam_regional.extend(srows)
             if meta.kind == "builtin_steam":
@@ -313,6 +346,11 @@ class DealHunterService:
                 notice = (
                     f"OpenRouter не вернул ответ ({llm_meta.get('error') or 'ошибка'}). "
                     "Выполнен автоматический fallback на локальный детерминированный фильтр."
+                )
+                logger.warning(
+                    "Search LLM fallback for query=%r: %s",
+                    query,
+                    llm_meta.get("error") or "unknown error",
                 )
                 effective_matcher = f"{effective_matcher}->deterministic_fallback"
                 for o in llm_candidates:
@@ -600,6 +638,16 @@ class DealHunterService:
 
         if req.save_history:
             response.search_id = self.db.save_search_history(response)
+        logger.info(
+            "Search done: query=%r matcher=%s acc_offers=%d other=%d rejected=%d best_std=%s total=%.1fms",
+            query,
+            effective_matcher,
+            len(account_offers),
+            len(other_region_offers),
+            len(rejected_offers),
+            f"{best_std.offer.price_rub} ({best_std.offer.source})" if best_std else None,
+            response.latency_total_ms,
+        )
         return response
 
     async def sync_account_library(self, account_id: int) -> dict:

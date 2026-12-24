@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -15,15 +17,19 @@ from deal_hunter.collectors.page_reader import UnsafeStoreUrlError, validate_pub
 from deal_hunter.collectors.steam_profile import SteamProfileError
 from deal_hunter.db import Database
 from deal_hunter.fx import FxConverter
+from deal_hunter.logging_setup import DailyDateFileHandler, setup_logging
 from deal_hunter.matchers.openrouter import OpenRouterClient
 from deal_hunter.models import (
     AppSettingsUpdate,
+    LlmProfileCreate,
     SearchRequest,
     SteamAccount,
     StoreConfig,
     WishlistItem,
 )
 from deal_hunter.service import DealHunterService
+
+logger = logging.getLogger("deal_hunter.app")
 
 IS_FROZEN = getattr(sys, "frozen", False)
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -105,12 +111,22 @@ def create_app(
     openrouter_client: OpenRouterClient | None = None,
     fx_converter: FxConverter | None = None,
     allowed_hosts: set[str] | None = None,
+    log_dir: Path | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Steam Deal Hunter", version="0.3.3")
+    if log_dir is not None:
+        setup_logging(log_dir=log_dir, attach_uvicorn=True)
+    elif db_path is None and not any(
+        isinstance(h, DailyDateFileHandler) for h in logging.getLogger("deal_hunter").handlers
+    ):
+        # Ensure reload worker processes also initialize daily file logging
+        setup_logging(attach_uvicorn=True)
+
+    app = FastAPI(title="Steam Deal Hunter", version="0.3.4")
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
     service = DealHunterService(db=db, openrouter=or_client, fx=fx)
+    logger.debug("App initialized (db=%s)", db.db_path)
 
     app.state.db = db
     app.state.service = service
@@ -129,13 +145,16 @@ def create_app(
 
     @app.middleware("http")
     async def localhost_security_guard(request: Request, call_next):
+        req_t0 = time.perf_counter()
         # 1. Host header validation against DNS Rebinding
         raw_host = (request.headers.get("host") or "").strip().lower()
         if not raw_host and request.url.path.startswith("/api/"):
+            logger.warning("Blocked %s %s: missing Host header", request.method, request.url.path)
             return JSONResponse(status_code=421, content={"detail": "Отсутствует заголовок Host."})
         req_parsed_host = (urlparse(f"http://{raw_host}").hostname or "").lower().rstrip(".") if raw_host else ""
         req_port = urlparse(f"http://{raw_host}").port if raw_host else None
         if raw_host and "*" not in trusted_hosts and req_parsed_host not in trusted_hosts:
+            logger.warning("Blocked %s %s: untrusted Host '%s'", request.method, request.url.path, req_parsed_host)
             return JSONResponse(
                 status_code=421,
                 content={"detail": f"Недоверенный заголовок Host ('{req_parsed_host}'). Доступ отклонён (защита от DNS Rebinding)."},
@@ -145,6 +164,7 @@ def create_app(
         if request.url.path.startswith("/api/"):
             sec_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
             if sec_site == "cross-site":
+                logger.warning("Blocked %s %s: Sec-Fetch-Site=cross-site", request.method, request.url.path)
                 return JSONResponse(
                     status_code=403,
                     content={"detail": "Межсайтовый запрос к локальному API заблокирован (Sec-Fetch-Site)."},
@@ -152,6 +172,7 @@ def create_app(
             origin = (request.headers.get("origin") or "").strip()
             if origin:
                 if origin.lower() == "null":
+                    logger.warning("Blocked %s %s: Origin=null", request.method, request.url.path)
                     return JSONResponse(status_code=403, content={"detail": "Запрос с Origin: null заблокирован."})
                 po = urlparse(origin)
                 origin_host = (po.hostname or "").lower().rstrip(".")
@@ -162,6 +183,7 @@ def create_app(
                     or (raw_host and (origin_host != req_parsed_host or origin_port != req_port))
                     or origin_scheme not in ("http", "https")
                 ):
+                    logger.warning("Blocked %s %s: external Origin '%s'", request.method, request.url.path, origin)
                     return JSONResponse(
                         status_code=403,
                         content={"detail": f"Запрос с внешнего Origin ('{origin}') заблокирован."},
@@ -170,12 +192,28 @@ def create_app(
             is_mutating = request.method.upper() in ("POST", "PUT", "DELETE", "PATCH")
             is_export = request.url.path == "/api/settings/export"
             if (is_mutating or is_export) and request.headers.get("x-sdh-client") != "1":
+                logger.warning("Blocked %s %s: missing X-SDH-Client header", request.method, request.url.path)
                 return JSONResponse(
                     status_code=403,
                     content={"detail": "Отсутствует обязательный защитный заголовок X-SDH-Client."},
                 )
 
-        return await call_next(request)
+        try:
+            response = await call_next(request)
+        except Exception:
+            elapsed_ms = (time.perf_counter() - req_t0) * 1000.0
+            logger.exception("Unhandled exception on %s %s (%.1f ms)", request.method, request.url.path, elapsed_ms)
+            raise
+
+        elapsed_ms = (time.perf_counter() - req_t0) * 1000.0
+        if request.url.path.startswith("/api/"):
+            if response.status_code >= 500:
+                logger.error("API %s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+            elif response.status_code >= 400:
+                logger.warning("API %s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+            else:
+                logger.debug("API %s %s -> %s (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+        return response
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR), check_dir=False), name="static")
 
@@ -195,6 +233,7 @@ def create_app(
             "stores": [s.model_dump() for s in db.list_stores()],
             "wishlist": [w.model_dump() for w in db.list_wishlist()],
             "history": [h.model_dump() for h in db.list_history()],
+            "llm_profiles": [p.model_dump() for p in db.list_llm_profiles()],
             "fx_rates": rates,
             "fx_source": fx_source,
         }
@@ -236,7 +275,37 @@ def create_app(
             "settings": db.get_public_settings().model_dump(),
             "accounts": [a.model_dump() for a in db.list_accounts()],
             "stores": [s.model_dump() for s in db.list_stores()],
+            "llm_profiles": [p.model_dump() for p in db.list_llm_profiles()],
         }
+
+    # ---------- LLM Profiles ----------
+    @app.get("/api/llm/profiles")
+    async def list_llm_profiles():
+        return [p.model_dump() for p in db.list_llm_profiles()]
+
+    @app.post("/api/llm/profiles")
+    async def save_llm_profile(prof: LlmProfileCreate):
+        try:
+            saved = db.save_llm_profile(prof)
+            logger.info("Saved LLM profile %r (provider=%s, model=%s)", saved.name, saved.api_provider, saved.model)
+            return saved.model_dump()
+        except (UnsafeStoreUrlError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/llm/profiles/{profile_id}/activate")
+    async def activate_llm_profile(profile_id: int):
+        updated = db.activate_llm_profile(profile_id)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Профиль LLM не найден.")
+        logger.info("Activated LLM profile id=%s (provider=%s, model=%s)", profile_id, updated.api_provider, updated.model)
+        return updated.model_dump()
+
+    @app.delete("/api/llm/profiles/{profile_id}")
+    async def delete_llm_profile(profile_id: int):
+        if not db.delete_llm_profile(profile_id):
+            raise HTTPException(status_code=404, detail="Профиль LLM не найден.")
+        logger.info("Deleted LLM profile id=%s", profile_id)
+        return {"ok": True}
 
     @app.get("/api/openrouter/models")
     async def list_openrouter_models(

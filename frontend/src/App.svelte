@@ -55,11 +55,13 @@
     show_debug_info: false,
     show_price_scale: true,
     history_limit: 50,
+    wishlist_concurrency: 3,
   });
   let accounts = $state([]);
   let stores = $state([]);
   let wishlist = $state([]);
   let history = $state([]);
+  let llmProfiles = $state([]);
   let fxRates = $state({});
   let fxSource = $state('fallback');
 
@@ -132,7 +134,10 @@
   let setShowDebugInfo = $state(false);
   let setShowPriceScale = $state(true);
   let setHistoryLimit = $state(50);
+  let setWishlistConcurrency = $state(3);
   let setSteamKey = $state('');
+  let newProfileName = $state('');
+  let savingProfile = $state(false);
   let loadedModels = $state([]);
   let loadingModels = $state(false);
   let testingLlm = $state(false);
@@ -344,6 +349,7 @@
     setShowDebugInfo = Boolean(s.show_debug_info);
     setShowPriceScale = s.show_price_scale !== false;
     setHistoryLimit = s.history_limit ?? 50;
+    setWishlistConcurrency = s.wishlist_concurrency ?? 3;
     setApiKey = '';
     setSteamKey = '';
   }
@@ -357,6 +363,7 @@
       stores = data.stores || [];
       wishlist = data.wishlist || [];
       history = data.history || [];
+      llmProfiles = data.llm_profiles || [];
       fxRates = data.fx_rates || {};
       fxSource = data.fx_source || 'fallback';
 
@@ -646,12 +653,17 @@
     const ctrl = new AbortController();
     wlAbortController = ctrl;
     const mode = fastDeterministic ? 'deterministic' : settings.default_matcher_mode;
+    const concurrency = Math.max(1, Math.min(8, Number(settings.wishlist_concurrency) || 1));
     let checkedOk = 0;
     let llmErrMsg = null;
+    let nextIdx = 0;
 
-    try {
-      for (const item of targets) {
+    async function worker() {
+      while (true) {
         if (wlStopRequested || ctrl.signal.aborted) break;
+        const idx = nextIdx++;
+        if (idx >= targets.length) break;
+        const item = targets[idx];
         if (!wishlist.some((w) => w.id === item.id)) continue;
         const res = await checkSingleWishlist(item, mode, ctrl.signal, { silentLlmToast: true });
         if (wlStopRequested || ctrl.signal.aborted) break;
@@ -667,6 +679,11 @@
           }
         }
       }
+    }
+
+    try {
+      const workerCount = Math.min(concurrency, targets.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
       try {
         history = await api('/api/history');
       } catch {
@@ -886,6 +903,7 @@
         show_debug_info: Boolean(setShowDebugInfo),
         show_price_scale: Boolean(setShowPriceScale),
         history_limit: Math.max(10, Math.min(500, Math.round(Number(setHistoryLimit) || 50))),
+        wishlist_concurrency: Math.max(1, Math.min(8, Math.round(Number(setWishlistConcurrency) || 3))),
         clear_api_key: clearLlmKey,
         clear_steam_api_key: clearSteam,
       };
@@ -906,6 +924,71 @@
       showToast(err.message, 'err');
     } finally {
       savingSettings = false;
+    }
+  }
+
+  function isLlmProfileActive(p) {
+    return (
+      p &&
+      p.api_provider === settings.api_provider &&
+      p.api_base_url === settings.api_base_url &&
+      p.model === settings.model
+    );
+  }
+
+  async function saveCurrentAsProfile() {
+    const name = newProfileName.trim();
+    if (!name) {
+      showToast('Введите название профиля LLM', 'err');
+      return;
+    }
+    savingProfile = true;
+    try {
+      const fallbacks = setFallbacks
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const saved = await api('/api/llm/profiles', {
+        method: 'POST',
+        body: {
+          name,
+          api_provider: setProvider,
+          api_base_url: setBaseUrl.trim(),
+          api_key: setApiKey.trim() || null,
+          use_current_key: true,
+          model: setModel.trim(),
+          fallback_models: fallbacks,
+          free_only: setProvider === 'openrouter' ? Boolean(setFreeOnly) : false,
+        },
+      });
+      llmProfiles = await api('/api/llm/profiles');
+      newProfileName = '';
+      showToast(`Профиль LLM «${saved.name}» сохранён`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      savingProfile = false;
+    }
+  }
+
+  async function activateLlmProfile(p) {
+    try {
+      settings = await api(`/api/llm/profiles/${p.id}/activate`, { method: 'POST' });
+      syncSettingsForm(settings);
+      llmTestReport = null;
+      showToast(`Активирован профиль LLM: «${p.name}»`);
+    } catch (err) {
+      showToast(err.message, 'err');
+    }
+  }
+
+  async function deleteLlmProfile(p) {
+    try {
+      await api(`/api/llm/profiles/${p.id}`, { method: 'DELETE' });
+      llmProfiles = llmProfiles.filter((x) => x.id !== p.id);
+      showToast(`Профиль «${p.name}» удалён`);
+    } catch (err) {
+      showToast(err.message, 'err');
     }
   }
 
@@ -949,6 +1032,7 @@
       }
       if (Array.isArray(res.accounts)) accounts = res.accounts;
       if (Array.isArray(res.stores)) stores = res.stores;
+      if (Array.isArray(res.llm_profiles)) llmProfiles = res.llm_profiles;
       try {
         history = await api('/api/history');
       } catch {
@@ -1691,7 +1775,7 @@
             </button>
             {#if wlBatchRunning}
               <span class="font-mono text-xs px-2.5 py-1.5 rounded-lg" style="background: var(--surface-2); color: var(--accent-text)">
-                Проверка: {wlBatchDone} / {wlBatchTotal}
+                Проверка: {wlBatchDone} / {wlBatchTotal}{#if (settings.wishlist_concurrency ?? 1) > 1} · ×{settings.wishlist_concurrency}{/if}
               </span>
               <button type="button" class="ed-btn ed-btn-rose text-xs" onclick={stopBatchWishlistCheck}>
                 ■ Остановить
@@ -2376,6 +2460,71 @@
               </p>
             </div>
 
+            <!-- Saved LLM Profiles -->
+            <div class="p-3 rounded-lg flex flex-col gap-2.5" style="background: var(--surface-2); border: 1px solid var(--border)">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-mono uppercase tracking-wider font-semibold" style="color: var(--accent-text)">
+                  Профили LLM ({llmProfiles.length})
+                </span>
+                <span class="text-[10.5px]" style="color: var(--muted)">
+                  Быстрое переключение провайдера, модели и ключа
+                </span>
+              </div>
+
+              {#if llmProfiles.length > 0}
+                <div class="flex flex-wrap gap-1.5">
+                  {#each llmProfiles as prof (prof.id)}
+                    <div
+                      class="inline-flex items-center gap-1 rounded-full pl-2.5 pr-1 py-1 text-xs"
+                      style={isLlmProfileActive(prof)
+                        ? 'background: var(--accent-soft); border: 1px solid var(--accent-bd); color: var(--accent-text)'
+                        : 'background: var(--surface); border: 1px solid var(--border); color: var(--fg)'}
+                    >
+                      <button
+                        type="button"
+                        class="flex items-center gap-1.5 cursor-pointer text-left"
+                        title={`${prof.api_provider} · ${prof.model}${prof.has_api_key ? ' · ключ сохранён' : ''}`}
+                        onclick={() => activateLlmProfile(prof)}
+                      >
+                        <span class="font-semibold">{prof.name}</span>
+                        <span class="font-mono text-[10px] opacity-75 max-w-[140px] truncate">{prof.model}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="w-5 h-5 rounded-full inline-flex items-center justify-center text-[10px] cursor-pointer hover:opacity-100 opacity-60"
+                        style="color: var(--rose)"
+                        title="Удалить профиль"
+                        onclick={() => deleteLlmProfile(prof)}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {:else}
+                <div class="text-[11px]" style="color: var(--muted)">
+                  Профили ещё не сохранены. Настройте провайдера ниже и сохраните его как профиль для переключения в 1 клик.
+                </div>
+              {/if}
+
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  class="ed-input flex-1 min-w-[180px] text-xs !py-1.5"
+                  bind:value={newProfileName}
+                  placeholder="Название профиля (напр. OpenRouter Free, Ollama 7B)..."
+                  onkeydown={(e) => e.key === 'Enter' && saveCurrentAsProfile()}
+                />
+                <button
+                  type="button"
+                  class="ed-btn ed-btn-soft !py-1.5 text-xs"
+                  disabled={savingProfile}
+                  onclick={saveCurrentAsProfile}
+                >
+                  {savingProfile ? 'Сохранение...' : '+ Сохранить профиль'}
+                </button>
+              </div>
+            </div>
+
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label class="flex flex-col gap-1 text-xs">
                 <span style="color: var(--muted)">Пресет провайдера</span>
@@ -2573,6 +2722,19 @@
                   class="ed-input font-mono text-xs tabular"
                   bind:value={setHistoryLimit}
                 />
+              </label>
+
+              <label class="flex flex-col gap-1 text-xs">
+                <span style="color: var(--muted)">
+                  Многопоточная проверка вишлиста:
+                  <strong class="font-mono" style="color: var(--accent-text)">
+                    {setWishlistConcurrency <= 1 ? '1 поток (по очереди)' : `×${setWishlistConcurrency} параллельно`}
+                  </strong>
+                </span>
+                <input type="range" min="1" max="8" step="1" bind:value={setWishlistConcurrency} />
+                <span class="text-[10.5px]" style="color: var(--muted)">
+                  1 — по очереди; 2–4 — оптимально; 5–8 — максимально быстро, но выше риск 429 на бесплатных LLM.
+                </span>
               </label>
 
               <div class="flex flex-col gap-2 pt-1 border-t" style="border-color: var(--border)">

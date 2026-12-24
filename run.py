@@ -20,6 +20,7 @@ if not getattr(sys, "frozen", False) and _SRC_DIR.exists() and str(_SRC_DIR) not
     sys.path.insert(0, str(_SRC_DIR))
 
 from deal_hunter.app import DEFAULT_DB_PATH, STATIC_DIR, create_app
+from deal_hunter.logging_setup import DEFAULT_LOG_DIR, close_file_logging, setup_logging
 
 
 async def _run_self_test(host: str, port: int) -> int:
@@ -32,38 +33,45 @@ async def _run_self_test(host: str, port: int) -> int:
 
     with tempfile.TemporaryDirectory(prefix="sdh_selftest_") as tmp_dir:
         tmp_db = Path(tmp_dir) / "selftest.db"
-        app = create_app(db_path=tmp_db, allowed_hosts={host})
-        cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
-        cfg.load()
+        tmp_log = Path(tmp_dir) / "log"
+        setup_logging(log_dir=tmp_log, attach_uvicorn=False)
+        try:
+            app = create_app(db_path=tmp_db, allowed_hosts={host})
+            cfg = uvicorn.Config(app, host=host, port=port, log_level="warning")
+            cfg.load()
 
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            r_index = await client.get("/")
-            if r_index.status_code != 200 or "Steam Deal Hunter" not in r_index.text:
-                raise RuntimeError(f"GET / failed: status={r_index.status_code}")
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r_index = await client.get("/")
+                if r_index.status_code != 200 or "Steam Deal Hunter" not in r_index.text:
+                    raise RuntimeError(f"GET / failed: status={r_index.status_code}")
 
-            # Verify Vite compiled JS/CSS assets referenced by index.html exist and return 200
-            asset_urls = re.findall(r"""(?:src|href)=["'](/static/[^"']+)["']""", r_index.text)
-            if not asset_urls:
-                raise RuntimeError("No /static/ assets referenced in index.html")
-            for asset_url in asset_urls:
-                r_asset = await client.get(asset_url)
-                if r_asset.status_code != 200 or not r_asset.content:
-                    raise RuntimeError(f"Static asset check failed for {asset_url}: status={r_asset.status_code}")
+                # Verify Vite compiled JS/CSS assets referenced by index.html exist and return 200
+                asset_urls = re.findall(r"""(?:src|href)=["'](/static/[^"']+)["']""", r_index.text)
+                if not asset_urls:
+                    raise RuntimeError("No /static/ assets referenced in index.html")
+                for asset_url in asset_urls:
+                    r_asset = await client.get(asset_url)
+                    if r_asset.status_code != 200 or not r_asset.content:
+                        raise RuntimeError(f"Static asset check failed for {asset_url}: status={r_asset.status_code}")
 
-            r_boot = await client.get("/api/bootstrap")
-            if r_boot.status_code != 200:
-                raise RuntimeError(f"GET /api/bootstrap failed: status={r_boot.status_code}")
-            boot = r_boot.json()
-            accounts = boot.get("accounts") or []
-            stores = boot.get("stores") or []
-            if len(accounts) < 3:
-                raise RuntimeError(f"Expected >= 3 seeded accounts, got {len(accounts)}")
-            if len(stores) < 6:
-                raise RuntimeError(f"Expected >= 6 seeded stores, got {len(stores)}")
+                r_boot = await client.get("/api/bootstrap")
+                if r_boot.status_code != 200:
+                    raise RuntimeError(f"GET /api/bootstrap failed: status={r_boot.status_code}")
+                boot = r_boot.json()
+                accounts = boot.get("accounts") or []
+                stores = boot.get("stores") or []
+                if len(accounts) < 3:
+                    raise RuntimeError(f"Expected >= 3 seeded accounts, got {len(accounts)}")
+                if len(stores) < 6:
+                    raise RuntimeError(f"Expected >= 6 seeded stores, got {len(stores)}")
 
-        if not tmp_db.exists():
-            raise RuntimeError("Temporary SQLite DB was not created during self-test")
+            if not tmp_db.exists():
+                raise RuntimeError("Temporary SQLite DB was not created during self-test")
+            if not list(tmp_log.glob("*.log")):
+                raise RuntimeError("Daily log file was not created during self-test")
+        finally:
+            close_file_logging()
 
     DEFAULT_DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     print(
@@ -89,10 +97,22 @@ def main() -> None:
     is_frozen = getattr(sys, "frozen", False)
     should_open = (args.open_browser or is_frozen) and not args.no_open
 
+    log_dir = setup_logging(DEFAULT_LOG_DIR, attach_uvicorn=True)
+    import logging as _logging
+
+    _logging.getLogger("deal_hunter.startup").info(
+        "Starting Steam Deal Hunter on http://%s:%s | db=%s | log_dir=%s",
+        args.host,
+        args.port,
+        DEFAULT_DB_PATH,
+        log_dir,
+    )
+
     browser_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "[::]") else args.host
     url = f"http://{browser_host}:{args.port}"
     print(f"Steam Deal Hunter running at http://{args.host}:{args.port}", flush=True)
     print(f"Database path: {DEFAULT_DB_PATH}", flush=True)
+    print(f"Log directory: {log_dir}", flush=True)
 
     if should_open:
         t = threading.Timer(1.2, lambda: webbrowser.open(url))

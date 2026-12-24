@@ -1,5 +1,6 @@
-# Local database, personal API keys & accounts
+# Local database, logs, personal API keys & accounts
 data/
+log/
 *.db
 *.sqlite
 *.sqlite3

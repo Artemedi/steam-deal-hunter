@@ -15,6 +15,8 @@ from deal_hunter.collectors.steam_profile import normalize_game_title
 from deal_hunter.models import (
     AppSettingsPublic,
     AppSettingsUpdate,
+    LlmProfileCreate,
+    LlmProfilePublic,
     OwnedOnAccount,
     SearchHistoryItem,
     SearchResponse,
@@ -276,6 +278,17 @@ class Database:
                     updated_at REAL NOT NULL,
                     PRIMARY KEY (app_id, country)
                 );
+                CREATE TABLE IF NOT EXISTS llm_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    api_provider TEXT NOT NULL DEFAULT 'openrouter',
+                    api_base_url TEXT NOT NULL DEFAULT 'https://openrouter.ai/api/v1',
+                    api_key TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    fallback_models TEXT NOT NULL DEFAULT '[]',
+                    free_only INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             # Soft-migrate existing databases
@@ -361,6 +374,7 @@ class Database:
                 "show_debug_info": "0",
                 "show_price_scale": "1",
                 "history_limit": "50",
+                "wishlist_concurrency": "3",
             }
             for k, v in defaults.items():
                 conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
@@ -385,6 +399,10 @@ class Database:
             history_limit = max(10, min(500, int(data.get("history_limit", "50"))))
         except (TypeError, ValueError):
             history_limit = 50
+        try:
+            wishlist_concurrency = max(1, min(8, int(data.get("wishlist_concurrency", "3"))))
+        except (TypeError, ValueError):
+            wishlist_concurrency = 3
         return {
             "api_key": str(data.get("api_key", "")).strip(),
             "api_provider": str(data.get("api_provider", "openrouter")).strip() or "openrouter",
@@ -399,6 +417,7 @@ class Database:
             "show_debug_info": data.get("show_debug_info", "0") == "1",
             "show_price_scale": data.get("show_price_scale", "1") == "1",
             "history_limit": history_limit,
+            "wishlist_concurrency": wishlist_concurrency,
         }
 
     def get_public_settings(self) -> AppSettingsPublic:
@@ -419,6 +438,7 @@ class Database:
             show_debug_info=raw["show_debug_info"],
             show_price_scale=raw["show_price_scale"],
             history_limit=raw["history_limit"],
+            wishlist_concurrency=raw["wishlist_concurrency"],
         )
 
     @staticmethod
@@ -518,8 +538,130 @@ class Database:
                     "INSERT OR REPLACE INTO settings (key, value) VALUES ('history_limit', ?)",
                     (str(h_val),),
                 )
+            if upd.wishlist_concurrency is not None:
+                c_val = max(1, min(8, int(upd.wishlist_concurrency)))
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('wishlist_concurrency', ?)",
+                    (str(c_val),),
+                )
             conn.commit()
         return self.get_public_settings()
+
+    # ---------- LLM Profiles ----------
+    @staticmethod
+    def _validate_llm_base_url(raw_url: str) -> str:
+        candidate = (raw_url or "").strip().rstrip("/")
+        parsed = urlparse(candidate)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise ValueError("Base URL должен начинаться с http:// или https:// и содержать имя хоста.")
+        if parsed.fragment or parsed.query or parsed.username or parsed.password:
+            raise ValueError("Base URL не должен содержать query-параметры, #-фрагмент или user:pass@.")
+        host_l = (parsed.hostname or "").lower()
+        if host_l not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
+            validate_public_http_url(candidate, resolve_dns=False)
+        return candidate
+
+    @staticmethod
+    def _row_to_llm_profile(row: sqlite3.Row) -> LlmProfilePublic:
+        try:
+            fbs = json.loads(row["fallback_models"] or "[]")
+            if not isinstance(fbs, list):
+                fbs = []
+        except Exception:
+            fbs = []
+        raw_key = str(row["api_key"] or "").strip()
+        return LlmProfilePublic(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            api_provider=str(row["api_provider"] or "openrouter"),
+            api_base_url=str(row["api_base_url"] or "https://openrouter.ai/api/v1"),
+            has_api_key=bool(raw_key),
+            api_key_masked=mask_api_key(raw_key),
+            model=str(row["model"] or DEFAULT_MODEL),
+            fallback_models=[str(m).strip() for m in fbs if str(m).strip()],
+            free_only=bool(row["free_only"]),
+            created_at=str(row["created_at"] or ""),
+        )
+
+    def list_llm_profiles(self) -> list[LlmProfilePublic]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM llm_profiles ORDER BY id ASC").fetchall()
+            return [self._row_to_llm_profile(r) for r in rows]
+
+    def save_llm_profile(self, prof: LlmProfileCreate) -> LlmProfilePublic:
+        name = (prof.name or "").strip()[:64]
+        if not name:
+            raise ValueError("Укажите название профиля LLM.")
+        provider = (prof.api_provider or "openrouter").strip() or "openrouter"
+        base_url = self._validate_llm_base_url(prof.api_base_url or "https://openrouter.ai/api/v1")
+        model = (prof.model or "").strip() or DEFAULT_MODEL
+        fallbacks = [str(m).strip() for m in (prof.fallback_models or []) if str(m).strip()]
+        free_only = bool(prof.free_only) if provider == "openrouter" else False
+
+        explicit_key = (prof.api_key or "").strip() if prof.api_key is not None else ""
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM llm_profiles WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
+            if explicit_key:
+                final_key = explicit_key
+            elif existing is not None and self._url_origin(str(existing["api_base_url"])) == self._url_origin(base_url):
+                final_key = str(existing["api_key"] or "").strip()
+            elif prof.use_current_key:
+                cur_base_row = conn.execute("SELECT value FROM settings WHERE key = 'api_base_url'").fetchone()
+                cur_key_row = conn.execute("SELECT value FROM settings WHERE key = 'api_key'").fetchone()
+                cur_base = str(cur_base_row["value"]).strip() if cur_base_row else ""
+                cur_key = str(cur_key_row["value"]).strip() if cur_key_row else ""
+                final_key = cur_key if (cur_key and self._url_origin(cur_base) == self._url_origin(base_url)) else ""
+            else:
+                final_key = ""
+
+            if existing is not None:
+                pid = int(existing["id"])
+                conn.execute(
+                    """
+                    UPDATE llm_profiles
+                    SET name=?, api_provider=?, api_base_url=?, api_key=?, model=?, fallback_models=?, free_only=?
+                    WHERE id=?
+                    """,
+                    (name, provider, base_url, final_key, model, json.dumps(fallbacks), 1 if free_only else 0, pid),
+                )
+            else:
+                cnt = conn.execute("SELECT COUNT(*) FROM llm_profiles").fetchone()[0]
+                if cnt >= 30:
+                    raise ValueError("Достигнут лимит профилей LLM (макс. 30).")
+                cur = conn.execute(
+                    """
+                    INSERT INTO llm_profiles
+                    (name, api_provider, api_base_url, api_key, model, fallback_models, free_only, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (name, provider, base_url, final_key, model, json.dumps(fallbacks), 1 if free_only else 0, now),
+                )
+                pid = int(cur.lastrowid)
+            conn.commit()
+            row = conn.execute("SELECT * FROM llm_profiles WHERE id = ?", (pid,)).fetchone()
+            return self._row_to_llm_profile(row)
+
+    def activate_llm_profile(self, profile_id: int) -> AppSettingsPublic | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM llm_profiles WHERE id = ?", (int(profile_id),)).fetchone()
+            if not row:
+                return None
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_provider', ?)", (str(row["api_provider"]),))
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_base_url', ?)", (str(row["api_base_url"]),))
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('api_key', ?)", (str(row["api_key"] or ""),))
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('model', ?)", (str(row["model"]),))
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('fallback_models', ?)", (str(row["fallback_models"] or "[]"),))
+            conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('free_only', ?)", ("1" if row["free_only"] else "0",))
+            conn.commit()
+        return self.get_public_settings()
+
+    def delete_llm_profile(self, profile_id: int) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM llm_profiles WHERE id = ?", (int(profile_id),))
+            conn.commit()
+            return bool(cur.rowcount)
 
     # ---------- Steam Accounts ----------
     @staticmethod
@@ -1269,6 +1411,7 @@ class Database:
             "show_debug_info": raw["show_debug_info"],
             "show_price_scale": raw["show_price_scale"],
             "history_limit": raw["history_limit"],
+            "wishlist_concurrency": raw["wishlist_concurrency"],
         }
         if include_keys:
             settings_out["api_key"] = raw["api_key"]
@@ -1288,6 +1431,25 @@ class Database:
             for a in self.list_accounts()
         ]
         stores_out = [s.model_dump() for s in self.list_stores()]
+        with self._lock, self._connect() as conn:
+            prof_rows = conn.execute("SELECT * FROM llm_profiles ORDER BY id ASC").fetchall()
+        profiles_out = []
+        for r in prof_rows:
+            try:
+                fbs = json.loads(r["fallback_models"] or "[]")
+            except Exception:
+                fbs = []
+            entry: dict[str, Any] = {
+                "name": str(r["name"]),
+                "api_provider": str(r["api_provider"]),
+                "api_base_url": str(r["api_base_url"]),
+                "model": str(r["model"]),
+                "fallback_models": fbs if isinstance(fbs, list) else [],
+                "free_only": bool(r["free_only"]),
+            }
+            if include_keys and str(r["api_key"] or "").strip():
+                entry["api_key"] = str(r["api_key"]).strip()
+            profiles_out.append(entry)
         return {
             "schema_version": 1,
             "app": "steam-deal-hunter",
@@ -1296,13 +1458,14 @@ class Database:
             "settings": settings_out,
             "accounts": accounts_out,
             "stores": stores_out,
+            "llm_profiles": profiles_out,
         }
 
     def import_config(self, payload: dict[str, Any], import_keys: bool = True) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise ValueError("Файл конфигурации должен быть JSON-объектом.")
-        if not any(k in payload for k in ("settings", "accounts", "stores")):
-            raise ValueError("В файле не найдены разделы settings, accounts или stores.")
+        if not any(k in payload for k in ("settings", "accounts", "stores", "llm_profiles")):
+            raise ValueError("В файле не найдены разделы settings, accounts, stores или llm_profiles.")
 
         # 1. Pre-validate EVERYTHING before opening a single atomic SQLite transaction
         upd_settings: AppSettingsUpdate | None = None
@@ -1324,6 +1487,7 @@ class Database:
                 "show_debug_info",
                 "show_price_scale",
                 "history_limit",
+                "wishlist_concurrency",
             ):
                 if field in raw_settings and raw_settings[field] is not None:
                     upd_kwargs[field] = raw_settings[field]
@@ -1389,10 +1553,35 @@ class Database:
                     raise ValueError("Название аккаунта не может быть пустым.")
                 validated_accounts.append(acc)
 
+        validated_profiles: list[tuple[str, str, str, str, str, list[str], bool]] = []
+        raw_profiles = payload.get("llm_profiles")
+        if raw_profiles is not None:
+            if not isinstance(raw_profiles, list):
+                raise ValueError("Раздел llm_profiles должен быть списком.")
+            if len(raw_profiles) > 30:
+                raise ValueError("Слишком много профилей LLM в файле конфигурации (макс. 30).")
+            for pr_raw in raw_profiles:
+                if not isinstance(pr_raw, dict):
+                    raise ValueError("Каждый профиль LLM должен быть объектом.")
+                pr = LlmProfileCreate.model_validate(pr_raw)
+                pname = pr.name.strip()[:64]
+                if not pname:
+                    raise ValueError("Название профиля LLM не может быть пустым.")
+                pbase = self._validate_llm_base_url(pr.api_base_url or "https://openrouter.ai/api/v1")
+                pprov = (pr.api_provider or "openrouter").strip() or "openrouter"
+                pmodel = (pr.model or "").strip() or DEFAULT_MODEL
+                pfbs = [str(m).strip() for m in (pr.fallback_models or []) if str(m).strip()]
+                pfree = bool(pr.free_only) if pprov == "openrouter" else False
+                pkey = (pr.api_key or "").strip() if (import_keys and isinstance(pr.api_key, str)) else ""
+                if pkey:
+                    keys_imported = True
+                validated_profiles.append((pname, pprov, pbase, pkey, pmodel, pfbs, pfree))
+
         # 2. Apply everything atomically inside ONE SQLite transaction
         settings_updated = False
         accounts_imported = 0
         stores_imported = 0
+        profiles_imported = 0
 
         with self._lock, self._connect() as conn:
             if upd_settings is not None:
@@ -1433,6 +1622,8 @@ class Database:
                     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('show_price_scale', ?)", ("1" if upd_settings.show_price_scale else "0",))
                 if upd_settings.history_limit is not None:
                     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('history_limit', ?)", (str(max(10, min(500, int(upd_settings.history_limit)))),))
+                if upd_settings.wishlist_concurrency is not None:
+                    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('wishlist_concurrency', ?)", (str(max(1, min(8, int(upd_settings.wishlist_concurrency)))),))
                 settings_updated = True
 
             for st in validated_stores:
@@ -1511,6 +1702,33 @@ class Database:
                         existing_by_name[acc.name.strip().lower()] = {"id": int(cur.lastrowid), "name": acc.name.strip(), "steam_profile_url": acc.steam_profile_url.strip()}
                     accounts_imported += 1
 
+            if validated_profiles:
+                now_iso = datetime.now(timezone.utc).isoformat()
+                for pname, pprov, pbase, pkey, pmodel, pfbs, pfree in validated_profiles:
+                    prev_p = conn.execute("SELECT id, api_key, api_base_url FROM llm_profiles WHERE LOWER(name) = LOWER(?)", (pname,)).fetchone()
+                    if prev_p is not None:
+                        keep_key = pkey if pkey else (
+                            str(prev_p["api_key"] or "") if self._url_origin(str(prev_p["api_base_url"])) == self._url_origin(pbase) else ""
+                        )
+                        conn.execute(
+                            """
+                            UPDATE llm_profiles
+                            SET name=?, api_provider=?, api_base_url=?, api_key=?, model=?, fallback_models=?, free_only=?
+                            WHERE id=?
+                            """,
+                            (pname, pprov, pbase, keep_key, pmodel, json.dumps(pfbs), 1 if pfree else 0, int(prev_p["id"])),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO llm_profiles
+                            (name, api_provider, api_base_url, api_key, model, fallback_models, free_only, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (pname, pprov, pbase, pkey, pmodel, json.dumps(pfbs), 1 if pfree else 0, now_iso),
+                        )
+                    profiles_imported += 1
+
             conn.commit()
 
         return {
@@ -1519,4 +1737,5 @@ class Database:
             "keys_imported": keys_imported,
             "accounts_imported": accounts_imported,
             "stores_imported": stores_imported,
+            "profiles_imported": profiles_imported,
         }

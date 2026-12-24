@@ -311,3 +311,124 @@ async def test_configurable_history_limit_default_50_and_trimming(tmp_path: Path
         boot = r_boot.json()
         assert boot["settings"]["history_limit"] == 80
         assert len(boot["history"]) == 50
+
+
+@pytest.mark.asyncio
+async def test_llm_profiles_crud_activate_ssrf_and_wishlist_concurrency(tmp_path: Path):
+    from deal_hunter.app import create_app
+
+    app = create_app(db_path=tmp_path / "profiles.db")
+    transport = httpx.ASGITransport(app=app)
+    hdrs = {"X-SDH-Client": "1"}
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
+        # Default wishlist_concurrency is 3
+        boot = (await client.get("/api/bootstrap")).json()
+        assert boot["settings"]["wishlist_concurrency"] == 3
+        assert boot["llm_profiles"] == []
+
+        # Save active OpenRouter key & update wishlist_concurrency to 5
+        r_upd = await client.put(
+            "/api/settings",
+            headers=hdrs,
+            json={
+                "api_provider": "openrouter",
+                "api_base_url": "https://openrouter.ai/api/v1",
+                "api_key": "sk-or-v1-secret-profile-key-1234",
+                "model": "nvidia/nemotron-3.5-super-vl:free",
+                "wishlist_concurrency": 5,
+            },
+        )
+        assert r_upd.status_code == 200
+        assert r_upd.json()["wishlist_concurrency"] == 5
+
+        # Save Profile 1 (inherits current key for same origin!)
+        r_p1 = await client.post(
+            "/api/llm/profiles",
+            headers=hdrs,
+            json={
+                "name": "OpenRouter Free",
+                "api_provider": "openrouter",
+                "api_base_url": "https://openrouter.ai/api/v1",
+                "use_current_key": True,
+                "model": "nvidia/nemotron-3.5-super-vl:free",
+                "fallback_models": ["openrouter/free"],
+                "free_only": True,
+            },
+        )
+        assert r_p1.status_code == 200
+        p1 = r_p1.json()
+        assert p1["has_api_key"] is True
+        assert "secret-profile" not in p1["api_key_masked"]
+
+        # Save Profile 2 (local Ollama without key)
+        r_p2 = await client.post(
+            "/api/llm/profiles",
+            headers=hdrs,
+            json={
+                "name": "Local Ollama",
+                "api_provider": "ollama",
+                "api_base_url": "http://127.0.0.1:11434/v1",
+                "model": "qwen2.5:7b",
+                "free_only": False,
+            },
+        )
+        assert r_p2.status_code == 200
+        p2 = r_p2.json()
+        assert p2["has_api_key"] is False
+
+        # SSRF guard blocks cloud metadata / private IP profile URL
+        r_bad = await client.post(
+            "/api/llm/profiles",
+            headers=hdrs,
+            json={
+                "name": "Evil",
+                "api_provider": "custom",
+                "api_base_url": "http://169.254.169.254/v1",
+                "model": "x",
+            },
+        )
+        assert r_bad.status_code == 400
+
+        # Activate Profile 2 -> switches active settings to Ollama (no key)
+        r_act2 = await client.post(f"/api/llm/profiles/{p2['id']}/activate", headers=hdrs)
+        assert r_act2.status_code == 200
+        s2 = r_act2.json()
+        assert s2["api_provider"] == "ollama"
+        assert s2["model"] == "qwen2.5:7b"
+        assert s2["has_api_key"] is False
+
+        # Activate Profile 1 -> restores OpenRouter + its saved key
+        r_act1 = await client.post(f"/api/llm/profiles/{p1['id']}/activate", headers=hdrs)
+        assert r_act1.status_code == 200
+        s1 = r_act1.json()
+        assert s1["api_provider"] == "openrouter"
+        assert s1["has_api_key"] is True
+
+        # Export without keys strips profile api_key; export with keys preserves it
+        exp_no_keys = (await client.get("/api/settings/export?include_keys=false", headers=hdrs)).json()
+        assert exp_no_keys["settings"]["wishlist_concurrency"] == 5
+        assert len(exp_no_keys["llm_profiles"]) == 2
+        assert all("api_key" not in p for p in exp_no_keys["llm_profiles"])
+
+        exp_with_keys = (await client.get("/api/settings/export?include_keys=true", headers=hdrs)).json()
+        p1_exp = next(p for p in exp_with_keys["llm_profiles"] if p["name"] == "OpenRouter Free")
+        assert p1_exp["api_key"] == "sk-or-v1-secret-profile-key-1234"
+
+        # Import into fresh DB preserves profiles and wishlist_concurrency
+        app2 = create_app(db_path=tmp_path / "profiles2.db")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app2), base_url="http://127.0.0.1:8765") as c2:
+            r_imp = await c2.post(
+                "/api/settings/import",
+                headers=hdrs,
+                json={"config": exp_with_keys, "import_keys": True},
+            )
+            assert r_imp.status_code == 200
+            imp_data = r_imp.json()
+            assert imp_data["profiles_imported"] == 2
+            assert imp_data["settings"]["wishlist_concurrency"] == 5
+            assert len(imp_data["llm_profiles"]) == 2
+
+        # Delete profile
+        r_del = await client.delete(f"/api/llm/profiles/{p2['id']}", headers=hdrs)
+        assert r_del.status_code == 200
+        assert len((await client.get("/api/llm/profiles")).json()) == 1
