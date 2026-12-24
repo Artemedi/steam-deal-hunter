@@ -106,7 +106,7 @@ def create_app(
     fx_converter: FxConverter | None = None,
     allowed_hosts: set[str] | None = None,
 ) -> FastAPI:
-    app = FastAPI(title="Steam Deal Hunter", version="0.3.0")
+    app = FastAPI(title="Steam Deal Hunter", version="0.3.2")
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
