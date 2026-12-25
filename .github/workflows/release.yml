@@ -170,6 +170,7 @@ jobs:
     needs: [build-rust, build-portable]
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
 
     steps:
       - name: Download all release artifacts
