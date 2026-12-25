@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use steam_deal_hunter::api::build_router;
+use steam_deal_hunter::cli::{bind_listener_with_fallback, parse_args};
 use steam_deal_hunter::db::wishlist::SteamWishlistEntry;
 use steam_deal_hunter::db::Database;
 use steam_deal_hunter::models::{
@@ -395,4 +396,36 @@ db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600
     assert_eq!(boot["wishlist"][0]["last_check_fallback"], true);
     assert!(boot["accounts"].as_array().unwrap().len() >= 3);
     assert!(boot["stores"].as_array().unwrap().len() >= 6);
+}
+
+#[tokio::test]
+async fn test_bind_listener_fallback_and_explicit_port_error() {
+    let default_args = parse_args(&["sdh".into()]);
+    assert_eq!(default_args.port, 8765);
+    assert!(!default_args.port_explicit);
+
+    let explicit_args = parse_args(&["sdh".into(), "--port".into(), "9001".into()]);
+    assert_eq!(explicit_args.port, 9001);
+    assert!(explicit_args.port_explicit);
+
+    let blocker = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let busy_port = blocker.local_addr().unwrap().port();
+
+    let (listener, bound_port, used_fallback) =
+        bind_listener_with_fallback("127.0.0.1", busy_port, false)
+            .await
+            .expect("should fall back to a free port when --port is not explicit");
+    assert!(used_fallback);
+    assert!(bound_port > busy_port && bound_port <= busy_port.saturating_add(20));
+    drop(listener);
+
+    let err = bind_listener_with_fallback("127.0.0.1", busy_port, true)
+        .await
+        .expect_err("explicit busy port must return an error");
+    assert!(
+        err.contains(&busy_port.to_string()),
+        "error message should mention busy port {busy_port}: {err}"
+    );
 }

@@ -18,6 +18,7 @@ use crate::logging::{close_file_logging, setup_logging};
 pub struct CliArgs {
     pub host: String,
     pub port: u16,
+    pub port_explicit: bool,
     pub open_browser: bool,
     pub no_open: bool,
     pub self_test: bool,
@@ -32,6 +33,7 @@ pub fn parse_args(args: &[String]) -> CliArgs {
     let mut out = CliArgs {
         host: "127.0.0.1".into(),
         port: 8765,
+        port_explicit: false,
         open_browser: false,
         no_open: false,
         self_test: false,
@@ -50,6 +52,7 @@ pub fn parse_args(args: &[String]) -> CliArgs {
             "--port" if i + 1 < args.len() => {
                 if let Ok(p) = args[i + 1].parse::<u16>() {
                     out.port = p;
+                    out.port_explicit = true;
                 }
                 i += 1;
             }
@@ -73,6 +76,53 @@ pub fn parse_args(args: &[String]) -> CliArgs {
         i += 1;
     }
     out
+}
+
+/// Bind a TCP listener on `(host, requested_port)`.
+/// When `!port_explicit` and `requested_port` fails with `ErrorKind::AddrInUse`,
+/// sequentially probes up to 20 fallback ports (`requested_port + 1 ..= requested_port + 20`).
+/// Returns `(listener, bound_port, used_fallback)`.
+pub async fn bind_listener_with_fallback(
+    host: &str,
+    requested_port: u16,
+    port_explicit: bool,
+) -> Result<(tokio::net::TcpListener, u16, bool), String> {
+    let bind_host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+
+    match tokio::net::TcpListener::bind((bind_host, requested_port)).await {
+        Ok(listener) => Ok((listener, requested_port, false)),
+        Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
+            if !port_explicit {
+                for offset in 1..=20u16 {
+                    let Some(candidate) = requested_port.checked_add(offset) else {
+                        break;
+                    };
+                    if let Ok(listener) =
+                        tokio::net::TcpListener::bind((bind_host, candidate)).await
+                    {
+                        return Ok((listener, candidate, true));
+                    }
+                }
+            }
+            if port_explicit {
+                Err(format!(
+                    "Порт {requested_port} на {host} уже занят другим процессом (OS error 10048). Закройте предыдущий экземпляр или укажите другой порт: --port {}",
+                    requested_port.saturating_add(1)
+                ))
+            } else {
+                Err(format!(
+                    "Порты {requested_port}..={} на {host} уже заняты другими процессами. Освободите порт или укажите свободный через --port <PORT>.",
+                    requested_port.saturating_add(20)
+                ))
+            }
+        }
+        Err(err) => Err(format!(
+            "Не удалось открыть TCP-сокет {host}:{requested_port}: {err}"
+        )),
+    }
 }
 
 /// Resolve the default SQLite DB path (`DEAL_HUNTER_DB_PATH`, `<cwd>/data/deal_hunter.db`, or `<exe_dir>/data/deal_hunter.db`).
