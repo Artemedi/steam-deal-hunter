@@ -195,7 +195,7 @@ async def test_ur3_14_malformed_host_origin_and_version_in_bootstrap(tmp_path: P
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
         boot = (await client.get("/api/bootstrap")).json()
-        assert boot["version"] == "0.3.6"
+        assert boot["version"] == "0.4.0"
 
         r_bad_host = await client.get("/api/bootstrap", headers={"Host": "127.0.0.1:99999"})
         assert r_bad_host.status_code == 421

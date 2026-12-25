@@ -17,11 +17,15 @@ __pycache__/
 .ruff_cache/
 
 # Build & release artifacts
+/target/
+/pgo-data/
 build/
 dist/
 release/
 *.spec
 *.egg-info/
+data/*.db*
+log/*.log
 
 # Frontend build dependencies
 frontend/node_modules/

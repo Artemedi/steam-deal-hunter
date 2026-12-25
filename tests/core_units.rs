@@ -1,0 +1,434 @@
+//! Core unit and property-based tests covering normalization, pricing, SSRF,
+//! Digiseller options, Steampay DOM, Augmented Steam, LLM parsing, and logging.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, Mutex};
+
+use chrono::NaiveDate;
+use proptest::prelude::*;
+use serde_json::json;
+
+use steam_deal_hunter::api::slugify_store_id;
+use steam_deal_hunter::collectors::base::{
+    detect_antibot_challenge, parse_discount, parse_price_and_currency,
+};
+use steam_deal_hunter::collectors::custom_store::{parse_custom_html, parse_custom_json};
+use steam_deal_hunter::collectors::page_reader::{
+    distill_html_for_llm, infer_url_template_and_query,
+};
+use steam_deal_hunter::collectors::plati::{apply_digiseller_region_options, is_ru_variant_text};
+use steam_deal_hunter::collectors::steam_history::build_historical_low;
+use steam_deal_hunter::collectors::steam_profile::{parse_owned_games_xml, parse_profile_input};
+use steam_deal_hunter::fx::{fallback_rates, FxConverter};
+use steam_deal_hunter::logging::{DailyDateLogger, LogLevel};
+use steam_deal_hunter::matchers::llm::{extract_json_obj, parse_retry_after};
+use steam_deal_hunter::matchers::normalize::{canonicalize_search_query, normalize_game_title};
+use steam_deal_hunter::matchers::rules::{
+    evaluate_offer_deterministic, hard_prefilter_offer, is_offer_compatible_with_account,
+    is_region_compatible,
+};
+use steam_deal_hunter::matchers::soa_scorer::{
+    fuzz_ratio, fuzz_token_set_ratio, fuzz_token_sort_ratio, SoaOfferBatch,
+};
+use steam_deal_hunter::models::{Offer, SteamAccount, SteamRegionalPrice, StoreConfig};
+use steam_deal_hunter::security::{check_ip_public, validate_public_http_url_syntax};
+
+#[test]
+fn test_canonicalize_hyphen_apostrophe_and_n_plus_plus() {
+    assert_eq!(
+        canonicalize_search_query("Against the Storm - Keepers of the Stone"),
+        canonicalize_search_query("Against the Storm Keepers of the Stone")
+    );
+    assert_eq!(
+        canonicalize_search_query("Baldur’s Gate 3"),
+        "Baldur's Gate 3"
+    );
+    assert_eq!(canonicalize_search_query("N++"), "N++");
+    assert_eq!(
+        canonicalize_search_query("«The Witcher III: Wild Hunt»®"),
+        "The Witcher III Wild Hunt"
+    );
+    assert_eq!(
+        normalize_game_title("The Witcher III: Wild Hunt"),
+        "witcher 3 wild hunt"
+    );
+}
+
+#[test]
+fn test_antibot_detector_and_discounts() {
+    assert!(
+        detect_antibot_challenge(Some(401), "<script src=\"/__qrator/qauth.js\"></script>")
+            .is_some()
+    );
+    assert!(detect_antibot_challenge(Some(403), "cf-turnstile").is_some());
+    assert!(
+        detect_antibot_challenge(Some(200), "<html><title>Just a moment...</title></html>")
+            .is_some()
+    );
+    assert!(
+        detect_antibot_challenge(Some(200), &format!("<div>{}</div>", "x".repeat(30000))).is_none()
+    );
+    assert_eq!(parse_discount("-35%"), Some(-35));
+    assert_eq!(parse_discount("−75 %"), Some(-75));
+    assert_eq!(parse_discount("-150%"), None);
+}
+
+#[test]
+fn test_price_and_currency_edge_cases() {
+    assert_eq!(
+        parse_price_and_currency("1 299,50 руб.", "RUB"),
+        (Some(1299.5), "RUB".into())
+    );
+    assert_eq!(
+        parse_price_and_currency("1 299р.", "RUB"),
+        (Some(1299.0), "RUB".into())
+    );
+    assert_eq!(
+        parse_price_and_currency("Скидка -25% 14 900 ₸", "RUB"),
+        (Some(14900.0), "KZT".into())
+    );
+    assert_eq!(
+        parse_price_and_currency("ARS$ 1,299.50", "RUB"),
+        (Some(1299.5), "ARS".into())
+    );
+    assert_eq!(
+        parse_price_and_currency("R$ 99,90", "RUB"),
+        (Some(99.9), "BRL".into())
+    );
+    assert_eq!(
+        parse_price_and_currency("€ 19.99", "RUB"),
+        (Some(19.99), "EUR".into())
+    );
+}
+
+#[test]
+fn test_steampay_nested_info_does_not_pollute_title() {
+    let html = r#"
+    <html><body>
+      <a class="catalog-item" href="/game/returnal">
+        <div class="catalog-item__name">Returnal
+          <div class="catalog-item__info">
+            <span class="catalog-item__genre">Экшен</span>
+            <span class="catalog-item__activation">Steam</span>
+          </div>
+        </div>
+        <div class="catalog-item__price"><s>3999 ₽</s> 1899 ₽</div>
+      </a>
+    </body></html>"#;
+    let store = StoreConfig {
+        id: "steampay".into(),
+        name: "Steampay".into(),
+        kind: "custom_html".into(),
+        limit: 8,
+        card_selector: "a.catalog-item".into(),
+        title_selector: ".catalog-item__name".into(),
+        price_selector: ".catalog-item__price".into(),
+        desc_selector: ".catalog-item__info".into(),
+        ..Default::default()
+    };
+    let fx = FxConverter::new();
+    let rates = fallback_rates();
+    let offers = parse_custom_html(
+        html,
+        "https://steampay.com/search?q=Returnal",
+        "Returnal",
+        &store,
+        &fx,
+        &rates,
+    );
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].title, "Returnal");
+    assert_eq!(offers[0].price_rub, Some(1899.0));
+}
+
+#[test]
+fn test_custom_json_currency_conversion_and_js_href_blocked() {
+    let data = json!({
+        "data": {
+            "items": [
+                {"id": "1", "title": "Terraria", "price": 10.0, "currency": "USD", "url": "/terraria"},
+                {"id": "2", "title": "Evil", "price": 1.0, "currency": "RUB", "url": "javascript:alert(1)"}
+            ]
+        }
+    });
+    let store = StoreConfig {
+        id: "js".into(),
+        name: "JS".into(),
+        kind: "custom_json".into(),
+        limit: 5,
+        items_path: "data.items".into(),
+        title_field: "title".into(),
+        price_field: "price".into(),
+        url_field: "url".into(),
+        ..Default::default()
+    };
+    let fx = FxConverter::new();
+    let rates = fallback_rates();
+    let offers = parse_custom_json(
+        &data,
+        "https://shop.example/api",
+        "Terraria",
+        &store,
+        &fx,
+        &rates,
+    );
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].price_rub, Some(832.0));
+    assert_eq!(offers[0].url, "https://shop.example/terraria");
+}
+
+#[test]
+fn test_prefilter_plural_foreign_title_sequel_and_regions() {
+    let mk = |title: &str, desc: &str, price: f64| Offer {
+        offer_id: "plati:1".into(),
+        query: "q".into(),
+        source: "plati".into(),
+        source_name: "Plati".into(),
+        title: title.into(),
+        description: desc.into(),
+        price_rub: Some(price),
+        url: "https://plati.market/itm/1".into(),
+        ..Default::default()
+    };
+    // Plural mismatch
+    let v_pl = hard_prefilter_offer(
+        "Serial Cleaners",
+        &mk("Serial Cleaner Steam Key", "", 200.0),
+    )
+    .unwrap();
+    assert!(!v_pl.is_valid_steam_game);
+    assert_eq!(v_pl.reason, "prefilter:plural_mismatch");
+
+    // Foreign title wrapper
+    let v_ex = hard_prefilter_offer("EXODUS", &mk("Metro Exodus Steam Key", "", 400.0)).unwrap();
+    assert_eq!(v_ex.reason, "prefilter:different_game_title");
+
+    // Doom + 2 DLC is NOT Doom 2
+    assert!(hard_prefilter_offer("Doom", &mk("Doom + 2 DLC Steam Key", "", 500.0)).is_none());
+    assert!(hard_prefilter_offer("Doom", &mk("Doom 2 Steam Key", "", 500.0)).is_some());
+
+    // Offline account rejected
+    assert!(
+        hard_prefilter_offer("Elden Ring", &mk("Elden Ring оффлайн активация", "", 99.0)).is_some()
+    );
+
+    // Region compatibility
+    assert!(is_region_compatible("RU", "RU_ONLY"));
+    assert!(!is_region_compatible("RU", "CIS_NO_RU"));
+    assert!(is_region_compatible("KZ", "CIS_NO_RU"));
+    assert!(is_region_compatible("UA", "UA_ONLY"));
+
+    let acc_ru = SteamAccount {
+        id: Some(1),
+        name: "RU".into(),
+        region: "RU".into(),
+        currency: "RUB".into(),
+        allow_gifts: true,
+        allow_keys: true,
+        steam_profile_url: String::new(),
+        steam_id64: String::new(),
+        owned_games_count: 0,
+        library_synced_at: None,
+        notes: String::new(),
+        is_default: true,
+    };
+    let ok_v = evaluate_offer_deterministic(
+        "Returnal",
+        &mk("Returnal Steam Gift RU", "Только для России", 1500.0),
+        None,
+    );
+    assert!(ok_v.is_valid_steam_game);
+    assert_eq!(ok_v.delivery_type, "gift");
+    assert_eq!(ok_v.region_tag, "RU_ONLY");
+    assert!(is_offer_compatible_with_account(
+        &acc_ru, &ok_v, false, None
+    ));
+}
+
+#[test]
+fn test_digiseller_region_options_and_price_modifier() {
+    assert!(!is_ru_variant_text("Казахстан (кроме РФ)"));
+    assert!(is_ru_variant_text("Для России"));
+
+    let mut offer = Offer {
+        offer_id: "plati:42".into(),
+        price_rub: Some(1000.0),
+        native_price: Some(1000.0),
+        url: "https://plati.market/itm/42".into(),
+        ..Default::default()
+    };
+    let prod = json!({
+        "is_available": 1,
+        "info": "<p>Steam Gift автодоставка</p>",
+        "options": [{
+            "label": "Выберите регион",
+            "variants": [
+                {"text": "Казахстан (кроме РФ)", "default": 1, "modify_value": 0},
+                {"text": "Россия", "default": 0, "modify": "+", "modify_value": 250, "modify_type": "RUB"}
+            ]
+        }]
+    });
+    assert!(apply_digiseller_region_options(&mut offer, &prod));
+    assert_eq!(offer.price_rub, Some(1250.0));
+    assert!(offer.description.contains("Варианты региона:"));
+}
+
+#[test]
+fn test_ssrf_vpn_fake_ip_and_special_ipv6() {
+    // Public IP allowed
+    assert!(check_ip_public(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), false).is_ok());
+    // RFC 2544 Fake-IP allowed ONLY for DNS resolution, NEVER literal
+    assert!(check_ip_public(IpAddr::V4(Ipv4Addr::new(198, 19, 1, 67)), false).is_err());
+    assert!(check_ip_public(IpAddr::V4(Ipv4Addr::new(198, 19, 1, 67)), true).is_ok());
+    // CGNAT always blocked
+    assert!(check_ip_public(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)), true).is_err());
+    // IPv4-mapped loopback blocked
+    let mapped_lo: Ipv6Addr = "::ffff:127.0.0.1".parse().unwrap();
+    assert!(check_ip_public(IpAddr::V6(mapped_lo), true).is_err());
+    // 6to4 embedding 127.0.0.1 blocked
+    let six_to_four: Ipv6Addr = "2002:7f00:0001::1".parse().unwrap();
+    assert!(check_ip_public(IpAddr::V6(six_to_four), true).is_err());
+    // Syntax checks
+    assert!(validate_public_http_url_syntax("http://198.19.1.67/search").is_err());
+    assert!(validate_public_http_url_syntax("http://127.0.0.1:8765/").is_err());
+    assert!(validate_public_http_url_syntax("http://user:pass@example.com/").is_err());
+    assert!(validate_public_http_url_syntax("file:///C:/Windows/win.ini").is_err());
+    assert!(validate_public_http_url_syntax("https://steampay.com/search?q=Terraria").is_ok());
+}
+
+#[test]
+fn test_infer_url_template_preserves_hostname() {
+    let (t, _, q) =
+        infer_url_template_and_query("https://terraria.store/search?q=Elden+Ring", "Terraria");
+    assert_eq!(t, "https://terraria.store/search?q={query}");
+    assert_eq!(q, "Elden Ring");
+    let (t2, _, _) =
+        infer_url_template_and_query("https://terraria.store/games/terraria", "Terraria");
+    assert_eq!(t2, "https://terraria.store/games/{query}");
+}
+
+#[test]
+fn test_distill_html_and_augmented_steam_hints() {
+    let html = r#"<html><head><title>Demo</title></head><body>
+      <a class="game-card" href="/g/1"><h3 class="title">Game 1</h3><span class="price">500 ₽</span></a>
+      <a class="game-card" href="/g/2"><h3 class="title">Game 2</h3><span class="price">700 ₽</span></a>
+    </body></html>"#;
+    let d = distill_html_for_llm(html, "https://demo.shop/search");
+    assert_eq!(d.detected_kind, "custom_html");
+    assert_eq!(d.heuristic_config["card_selector"], "a.game-card");
+
+    let fx = FxConverter::new();
+    let rates = fallback_rates();
+    let acc_row = SteamRegionalPrice {
+        region: "RU".into(),
+        currency: "RUB".into(),
+        app_id: Some(105600),
+        native_price: Some(385.0),
+        original_native_price: Some(385.0),
+        price_rub: Some(385.0),
+        discount_percent: Some(0),
+        title: "Terraria".into(),
+        available: true,
+        ..Default::default()
+    };
+    let entry = json!({
+        "lowest": {"price": {"amount": 192.0, "currency": "RUB"}, "regular": {"amount": 385.0}, "cut": 50, "timestamp": "2020-06-25T10:00:00Z"},
+        "current": {"regular": {"amount": 385.0}}
+    });
+    let low = build_historical_low(105600, &entry, Some(&acc_row), &fx, &rates).unwrap();
+    assert_eq!(low.hint_code, "old_record_check_steamdb");
+    assert_eq!(low.discount_percent, Some(-50));
+}
+
+#[test]
+fn test_steam_xml_cdata_and_llm_think_strip() {
+    assert_eq!(
+        parse_profile_input("https://steamcommunity.com/profiles/76561198000000001/").unwrap(),
+        (Some("76561198000000001".into()), None)
+    );
+    let xml = r#"<gamesList><games><game><appID>105600</appID><name><![CDATA[Terraria & Friends]]></name></game></games></gamesList>"#;
+    let games = parse_owned_games_xml(xml).unwrap();
+    assert_eq!(games.len(), 1);
+    assert_eq!(games[0].name, "Terraria & Friends");
+
+    let obj =
+        extract_json_obj("<think>reasoning {\"bad\":1}</think>\n```json\n{\"verdicts\":[]}\n```")
+            .unwrap();
+    assert!(obj["verdicts"].is_array());
+    assert_eq!(
+        parse_retry_after(None, "Model busy. Retry in 4.5s please.", 1.0, 10.0),
+        4.5
+    );
+    assert_eq!(slugify_store_id("Мой Супер-Магазин!"), "moy_super_magazin");
+}
+
+#[test]
+fn test_daily_logger_rollover_and_14_day_pruning() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old_log = tmp.path().join("2026-11-01.log");
+    std::fs::write(&old_log, "stale\n").unwrap();
+    let date = Arc::new(Mutex::new(NaiveDate::from_ymd_opt(2026, 12, 24).unwrap()));
+    let date_clone = date.clone();
+    let logger = DailyDateLogger::with_clock(
+        tmp.path(),
+        14,
+        Arc::new(move || *date_clone.lock().unwrap()),
+    );
+    logger.log(LogLevel::Info, "test", "day1");
+    assert!(!old_log.exists());
+    assert!(tmp.path().join("2026-12-24.log").exists());
+
+    *date.lock().unwrap() = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+    logger.log(LogLevel::Debug, "test", "day2");
+    assert!(tmp.path().join("2026-12-25.log").exists());
+    logger.close();
+}
+
+#[test]
+fn test_soa_scorer_matches_scalar_ratio() {
+    let items = vec![
+        ("returnal".into(), 1500.0, true),
+        ("alters".into(), 515.0, true),
+        ("invalid".into(), 0.0, true),
+    ];
+    let mut batch = SoaOfferBatch::from_items(&items);
+    let q: Vec<u32> = "alters".chars().map(u32::from).collect();
+    let mut scores = Vec::new();
+    batch.score_all(&q, &mut scores);
+    assert_eq!(scores[1], 100.0);
+    assert_eq!(scores[2], 0.0);
+    assert!((scores[0] - fuzz_ratio("alters", "returnal")).abs() < 1e-9);
+    assert_eq!(fuzz_token_sort_ratio("a b c", "c a b"), 100.0);
+    assert_eq!(
+        fuzz_token_set_ratio("elden ring", "elden ring deluxe"),
+        100.0
+    );
+    let _ = HashMap::<String, f64>::new();
+}
+
+proptest! {
+    #[test]
+    fn prop_canonicalize_never_panics_and_is_idempotent(s in "\\PC{0,80}") {
+        let c1 = canonicalize_search_query(&s);
+        let c2 = canonicalize_search_query(&c1);
+        prop_assert_eq!(c1, c2);
+    }
+
+    #[test]
+    fn prop_fuzz_ratio_bounded_and_symmetric(a in "[a-zа-я0-9 ]{0,24}", b in "[a-zа-я0-9 ]{0,24}") {
+        let r1 = fuzz_ratio(&a, &b);
+        let r2 = fuzz_ratio(&b, &a);
+        prop_assert!((0.0..=100.0).contains(&r1));
+        prop_assert!((r1 - r2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn prop_price_parser_never_panics(s in "\\PC{0,60}") {
+        let (p, c) = parse_price_and_currency(&s, "RUB");
+        if let Some(v) = p {
+            prop_assert!(v > 0.0 && v.is_finite());
+        }
+        prop_assert!(!c.is_empty());
+    }
+}

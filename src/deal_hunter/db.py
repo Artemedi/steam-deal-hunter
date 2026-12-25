@@ -61,6 +61,8 @@ SEED_ACCOUNTS: list[dict[str, Any]] = [
     },
 ]
 
+PROTECTED_STORE_ID = "steam_official"
+
 SEED_STORES: list[dict[str, Any]] = [
     {
         "id": "steam_official",
@@ -973,13 +975,59 @@ class Database:
             return self._row_to_store(row)
 
     def delete_store(self, store_id: str) -> bool:
+        sid = store_id.strip()
+        if sid == PROTECTED_STORE_ID:
+            raise ValueError(
+                "Нельзя удалить Steam Store — он используется как опорная цена. Вы можете отключить его переключателем."
+            )
         with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT is_builtin FROM stores WHERE id = ?", (store_id,)).fetchone()
-            if not row or row["is_builtin"]:
-                return False
-            cur = conn.execute("DELETE FROM stores WHERE id = ?", (store_id,))
+            cur = conn.execute("DELETE FROM stores WHERE id = ?", (sid,))
             conn.commit()
             return bool(cur.rowcount)
+
+    def restore_builtin_stores(self) -> tuple[int, list[StoreConfig]]:
+        restored = 0
+        with self._lock, self._connect() as conn:
+            for st in SEED_STORES:
+                if not st.get("is_builtin"):
+                    continue
+                exists = conn.execute(
+                    "SELECT 1 FROM stores WHERE id = ?", (st["id"],)
+                ).fetchone()
+                if exists is None:
+                    conn.execute(
+                        """
+                        INSERT INTO stores
+                        (id, name, kind, enabled, is_builtin, url_template, default_currency, limit_count,
+                         card_selector, title_selector, price_selector, link_selector, desc_selector,
+                         items_path, title_field, price_field, url_field, desc_field, notes)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            st["id"],
+                            st["name"],
+                            st["kind"],
+                            st["enabled"],
+                            st["is_builtin"],
+                            st["url_template"],
+                            st["default_currency"],
+                            st["limit_count"],
+                            st.get("card_selector", ""),
+                            st.get("title_selector", ""),
+                            st.get("price_selector", ""),
+                            st.get("link_selector", ""),
+                            st.get("desc_selector", ""),
+                            st.get("items_path", ""),
+                            st.get("title_field", ""),
+                            st.get("price_field", ""),
+                            st.get("url_field", ""),
+                            st.get("desc_field", ""),
+                            st.get("notes", ""),
+                        ),
+                    )
+                    restored += 1
+            conn.commit()
+        return restored, self.list_stores()
 
     # ---------- Wishlist ----------
     @staticmethod

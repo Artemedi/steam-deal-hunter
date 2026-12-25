@@ -119,8 +119,10 @@
   let accNameError = $state('');
 
   // Store Modal State
+  const BUILTIN_STORE_IDS = ['steam_official', 'plati', 'igrovoy_rt', 'iwillplay', 'ggsel', 'keysforgamers'];
   let storeModalOpen = $state(false);
   let editingStore = $state(null);
+  let restoringBuiltins = $state(false);
 
   // Settings Form State
   let setProvider = $state('openrouter');
@@ -157,6 +159,9 @@
   );
 
   let enabledStoresCount = $derived(stores.filter((s) => s.enabled).length);
+  let missingBuiltinsCount = $derived(
+    BUILTIN_STORE_IDS.filter((id) => !stores.some((s) => s.id === id)).length
+  );
   let activePalette = $derived(customPalettes[theme] || DEFAULT_PALETTES[theme]);
   let effectiveSearchFx = $derived(
     searchResult?.fx_rates && Object.keys(searchResult.fx_rates).length
@@ -843,13 +848,35 @@
     }
   }
 
-  async function removeCustomStore(st) {
+  async function removeStore(st) {
+    if (!st || st.id === 'steam_official') return;
+    const msg = st.is_builtin
+      ? `Удалить встроенную площадку «${st.name}»? Её можно будет вернуть кнопкой «Восстановить встроенные».`
+      : `Удалить площадку «${st.name}»?`;
+    if (!window.confirm(msg)) return;
     try {
       await api(`/api/stores/${encodeURIComponent(st.id)}`, { method: 'DELETE' });
       stores = stores.filter((s) => s.id !== st.id);
       showToast(`Площадка «${st.name}» удалена`);
     } catch (err) {
       showToast(err.message, 'err');
+    }
+  }
+
+  async function restoreBuiltinStores() {
+    restoringBuiltins = true;
+    try {
+      const res = await api('/api/stores/restore-builtins', { method: 'POST' });
+      stores = res.stores || stores;
+      showToast(
+        res.restored > 0
+          ? `Восстановлено встроенных площадок: ${res.restored}`
+          : 'Все встроенные площадки уже на месте'
+      );
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      restoringBuiltins = false;
     }
   }
 
@@ -2425,16 +2452,30 @@
             </p>
           </div>
 
-          <button
-            type="button"
-            class="ed-btn ed-btn-primary"
-            onclick={() => {
-              editingStore = null;
-              storeModalOpen = true;
-            }}
-          >
-            + Добавить площадку
-          </button>
+          <div class="flex flex-wrap items-center gap-2">
+            {#if missingBuiltinsCount > 0}
+              <button
+                type="button"
+                class="ed-btn"
+                disabled={restoringBuiltins}
+                onclick={restoreBuiltinStores}
+              >
+                {restoringBuiltins
+                  ? 'Восстановление...'
+                  : `↺ Восстановить встроенные (${missingBuiltinsCount})`}
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="ed-btn ed-btn-primary"
+              onclick={() => {
+                editingStore = null;
+                storeModalOpen = true;
+              }}
+            >
+              + Добавить площадку
+            </button>
+          </div>
         </header>
 
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -2487,11 +2528,13 @@
                   >
                     Настроить / Тест
                   </button>
-                  {#if !st.is_builtin}
+                  {#if st.id !== 'steam_official'}
                     <button
                       type="button"
                       class="ed-btn ed-btn-rose !py-1 !px-2 text-xs"
-                      onclick={() => removeCustomStore(st)}
+                      title="Удалить площадку"
+                      aria-label="Удалить площадку"
+                      onclick={() => removeStore(st)}
                     >
                       ✕
                     </button>
@@ -2893,6 +2936,10 @@
     onSaved={async () => {
       stores = await api('/api/stores');
       showToast('Площадка сохранена');
+    }}
+    onDeleted={(deleted) => {
+      stores = stores.filter((s) => s.id !== deleted.id);
+      showToast(`Площадка «${deleted.name}» удалена`);
     }}
   />
 </div>

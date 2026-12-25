@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from deal_hunter.collectors.page_reader import UnsafeStoreUrlError, validate_public_http_url
 from deal_hunter.collectors.steam_profile import SteamProfileError
-from deal_hunter.db import Database
+from deal_hunter.db import Database, SEED_STORES
 from deal_hunter.fx import FxConverter
 from deal_hunter.logging_setup import DailyDateFileHandler, ensure_uvicorn_file_logging, setup_logging
 from deal_hunter.matchers.openrouter import OpenRouterClient
@@ -41,7 +41,8 @@ if IS_FROZEN:
     STATIC_DIR = BUNDLE_DIR / "deal_hunter" / "static"
     DEFAULT_DB_PATH = Path(sys.executable).resolve().parent / "data" / "deal_hunter.db"
 else:
-    STATIC_DIR = PACKAGE_DIR / "static"
+    _ui_dist = PROJECT_ROOT / "ui_dist"
+    STATIC_DIR = _ui_dist if (_ui_dist / "index.html").exists() else (PACKAGE_DIR / "static")
     _env_db = os.environ.get("DEAL_HUNTER_DB_PATH", "").strip()
     if _env_db:
         DEFAULT_DB_PATH = Path(_env_db).resolve()
@@ -127,7 +128,7 @@ def create_app(
         ensure_uvicorn_file_logging()
         yield
 
-    app = FastAPI(title="Steam Deal Hunter", version="0.3.6", lifespan=_lifespan)
+    app = FastAPI(title="Steam Deal Hunter", version="0.4.0", lifespan=_lifespan)
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
@@ -458,14 +459,24 @@ def create_app(
         explicit_id = bool(store.id and store.id.strip())
         base_slug = slugify_store_id(store.id if explicit_id else store.name)
         existing = db.get_store(base_slug)
+        builtin_ids = {s["id"] for s in SEED_STORES if s.get("is_builtin")}
+        reserved = base_slug in builtin_ids
         if existing and existing.is_builtin:
             raise HTTPException(
                 status_code=409,
                 detail=f"Идентификатор '{base_slug}' зарезервирован встроенной площадкой '{existing.name}'.",
             )
-        if existing and not explicit_id:
+        if reserved and explicit_id:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Идентификатор '{base_slug}' зарезервирован встроенной площадкой.",
+            )
+        if (existing or reserved) and not explicit_id:
             suffix = 2
-            while db.get_store(f"{base_slug}_{suffix}") is not None:
+            while (
+                db.get_store(f"{base_slug}_{suffix}") is not None
+                or f"{base_slug}_{suffix}" in builtin_ids
+            ):
                 suffix += 1
             base_slug = f"{base_slug}_{suffix}"
         elif existing and explicit_id:
@@ -501,9 +512,22 @@ def create_app(
 
     @app.delete("/api/stores/{store_id}")
     async def delete_store(store_id: str):
-        if not db.delete_store(store_id):
-            raise HTTPException(status_code=400, detail="Нельзя удалить встроенную площадку или площадка не найдена.")
+        try:
+            deleted = db.delete_store(store_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Площадка не найдена.")
         return {"ok": True}
+
+    @app.post("/api/stores/restore-builtins")
+    async def restore_builtin_stores():
+        restored, stores = db.restore_builtin_stores()
+        return {
+            "ok": True,
+            "restored": restored,
+            "stores": [s.model_dump() for s in stores],
+        }
 
     @app.post("/api/stores/test")
     async def test_store(req: StoreTestRequest):

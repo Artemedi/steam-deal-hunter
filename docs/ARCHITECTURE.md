@@ -1,6 +1,6 @@
 # Архитектура Steam Deal Hunter
 
-Документ описывает устройство бэкенда, фронтенда, конвейера поиска и матчинга, управление конкурентностью, суточное логирование и модель безопасности версии **`v0.3.6`**.
+Документ описывает устройство **двух равноценных движков** (**Safe Rust / Axum** и **Python / FastAPI**), общего фронтенда (`ui_dist/`), конвейера поиска и матчинга, управления конкурентностью, суточного логирования и модели безопасности версии **`v0.4.0`**.
 
 ---
 
@@ -8,63 +8,54 @@
 
 ```mermaid
 flowchart LR
-    UI["Svelte 5 + Tailwind v4<br/>(src/deal_hunter/static)"] -->|"REST API + X-SDH-Client: 1"| API["FastAPI + Security Guard<br/>(src/deal_hunter/app.py)"]
-    API --> SVC["DealHunterService<br/>(service.py)"]
-    API --> DB[("SQLite WAL<br/>data/deal_hunter.db")]
-    API --> LOG["DailyDateFileHandler<br/>log/YYYY-MM-DD.log"]
-    SVC --> NORM["canonicalize_search_query<br/>(matchers/rules.py)"]
+    UI["Svelte 5 + Tailwind v4<br/>(ui_dist/ · вшит в .exe)"] -->|"REST API + X-SDH-Client: 1"| API["Axum (Rust src/*.rs)<br/>или FastAPI (src/deal_hunter/)"]
+    API --> SVC["DealHunterService<br/>(service/mod.rs | service.py)"]
+    API --> DB[("Общая SQLite WAL<br/>data/deal_hunter.db")]
+    API --> LOG["Суточные логи<br/>log/YYYY-MM-DD.log"]
+    SVC --> NORM["canonicalize_search_query"]
     NORM --> COL["Асинхронные коллекторы (20s timeout)<br/>Steam · Plati Elastic · RT · iWillPlay · Custom"]
-    SVC --> HIST["Augmented Steam API v2<br/>(collectors/steam_history.py + 12h кэш)"]
-    COL --> FX["Курсы ЦБ РФ<br/>(fx.py + кэш)"]
-    COL --> PRE["Детерминированный prefilter<br/>(rapidfuzz + правила)"]
-    PRE --> LLM["OpenAI-compat батч-матчер<br/>(matchers/openrouter.py · 429/503 retry)"]
-    API --> PR["SSRF-guarded Page Reader<br/>(collectors/page_reader.py)"]
+    SVC --> HIST["Augmented Steam API v2<br/>(12h SQLite-кэш)"]
+    COL --> FX["Курсы ЦБ РФ (кэш)"]
+    COL --> PRE["Детерминированный prefilter"]
+    PRE --> LLM["OpenAI-compat батч-матчер<br/>(429/503 retry + fallback)"]
+    API --> PR["SSRF-guarded Page Reader"]
     PR --> LLM
 ```
 
 ---
 
-## Структура проекта
+## Структура проекта (Dual-Engine)
 
 ```text
 steam-deal-hunter/
-├── frontend/                       # Исходники UI (Svelte 5 Runes + Tailwind CSS v4 + Vite 6)
+├── frontend/                       # Исходники общего UI (Svelte 5 Runes + Tailwind v4 + Vite 6)
 │   └── src/
-│       ├── App.svelte              # Навигация, поиск, многопоточный пул вишлиста, профили LLM
-│       ├── app.css                 # Дизайн-токены (:root), темы, GPU slide-track вишлиста/журнала
-│       └── lib/
-│           ├── api.js              # API-клиент (X-SDH-Client), форматирование цен и курсов 1/100 ед.
-│           ├── palette.js          # HSL/RGB расчёт производных токенов и контраста WCAG
-│           ├── PaletteCustomizer.svelte # 4 слота семантической палитры (Фон, Акцент, Выгода, Минус)
-│           ├── FxWidget.svelte     # Переключаемые курсы ЦБ РФ + мини-калькулятор
-│           ├── PriceRadar.svelte   # 1-колоночная двухполовинная сегментная шкала выгоды (5 капсул)
-│           ├── OffersTable.svelte  # Таблица с центральной осью решения, Базой и Мин. ценой Steam
-│           ├── CommandPalette.svelte # Командная палитра (Ctrl+K)
-│           └── StoreModal.svelte   # Конструктор площадок + ИИ-инспектор с диагностикой антибота/SPA
-├── src/deal_hunter/
-│   ├── app.py                      # FastAPI, lifespan-хук логов, CSRF/Host guard, REST-эндпоинты
-│   ├── service.py                  # Оркестрация поиска, аномалий цен, библиотеки Steam и инспектора
-│   ├── db.py                       # SQLite WAL хранилище, профили LLM, атомарный экспорт/импорт JSON
-│   ├── logging_setup.py            # DailyDateFileHandler (log/YYYY-MM-DD.log, ротация в 00:00, 14 дней)
-│   ├── models.py                   # Pydantic v2 схемы настроек, профилей, лотов и вердиктов
-│   ├── fx.py                       # Загрузка всех валют ЦБ РФ с кэшем и офлайн-фоллбэком
-│   ├── collectors/
-│   │   ├── base.py                 # Общие заголовки, парсер цен/валют и детектор антибот-страниц
-│   │   ├── steam_store.py          # Официальная витрина Steam по регионам (RU, KZ, UA, US и др.)
-│   │   ├── steam_history.py        # Исторический минимум цены (Augmented Steam v2 + кэш + cooldown)
-│   │   ├── steam_profile.py        # Резолв SteamID64, синхронизация библиотеки и импорт вишлиста
-│   │   ├── builtins.py             # Plati (Digiseller Elastic + опции регионов), RT Игры, iWillPlay
-│   │   ├── custom_store.py         # Универсальный HTML (Auto-DOM / CSS) и JSON API коннектор
-│   │   └── page_reader.py          # SSRF-защищённый ридер и дистиллятор DOM/JSON (+ r.jina.ai opt-in)
-│   ├── matchers/
-│   │   ├── rules.py                # Канонизация запросов, стоп-слова, единственное/множественное число
-│   │   └── openrouter.py           # OpenAI-compat клиент (семафоры, <think>-очистка, 429/503 ретраи)
-│   └── static/                     # Собранный фронтенд-бандл (раздаётся напрямую через FastAPI)
-├── tests/                          # Офлайн-изолированный набор автотестов (50 тестов pytest)
-├── docs/                           # Документация и скриншоты интерфейса
-├── run.py                          # Точка входа CLI, инициализация логов, Uvicorn и --self-test
-├── start.bat / start.sh            # Кроссплатформенные лаунчеры portable-сборки (.venv/.installed)
-└── pyproject.toml                  # Зависимости Python 3.11+ и конфигурация сборки/тестов
+│       ├── App.svelte              # Навигация, поиск, вишлист, площадки (delete/restore), профили LLM
+│       ├── app.css                 # Дизайн-токены (:root), тёмная/светлая темы
+│       └── lib/                    # api.js, palette.js, PriceRadar, OffersTable, StoreModal и др.
+├── ui_dist/                        # Собранный общий фронтенд (вшивается в Rust .exe и раздаётся Python)
+├── src/                            # 100% Safe Rust движок (#![forbid(unsafe_code)])
+│   ├── main.rs / lib.rs / cli.rs   # Точка входа, CLI, автоподбор порта на AddrInUse, --self-test
+│   ├── api.rs                      # Axum REST-роутер (вкл. POST /api/stores/restore-builtins)
+│   ├── api_stores_wishlist.rs      # Хэндлеры площадок, поиска, истории и вишлиста
+│   ├── security.rs                 # Host/Origin/X-SDH-Client guard и SSRF-фильтр
+│   ├── static_assets.rs            # Встроенные ассеты ui_dist/ (генерируются build.rs)
+│   ├── db/                         # SQLite WAL (bundled rusqlite), stores.rs (delete/restore)
+│   ├── collectors/                 # Steam, Plati Elastic, RT, iWillPlay, custom_store, page_reader
+│   ├── matchers/                   # normalize, rules, soa_scorer, llm / llm_protocol
+│   └── service/                    # Оркестрация поиска, baseline и AI-анализатор площадок
+├── src/deal_hunter/                # Классический Python 3.11+ / FastAPI движок (1:1 паритет)
+│   ├── app.py                      # FastAPI, lifespan логов, Security guard, REST-эндпоинты
+│   ├── service.py                  # Оркестрация поиска, аномалий цен, библиотеки и инспектора
+│   ├── db.py                       # SQLite WAL хранилище, delete_store / restore_builtin_stores
+│   ├── logging_setup.py            # DailyDateFileHandler (log/YYYY-MM-DD.log, 14 дней)
+│   ├── collectors/                 # Зеркальный набор асинхронных коллекторов
+│   └── matchers/                   # rules.py (rapidfuzz) и openrouter.py (OpenAI-compat)
+├── tests/                          # Автотесты Python (pytest) и Rust (core_units, api_and_parity)
+├── docs/                           # index.html (/pet-html-ui), ARCHITECTURE.md, CUSTOM_STORES.md, скриншоты
+├── Cargo.toml / Cargo.lock         # Конфигурация и зависимости Rust-сборки (+ build.rs)
+├── pyproject.toml / uv.lock        # Конфигурация и зависимости Python 3.11+ (+ run.py)
+└── start.bat / start.sh            # Лаунчеры (start.bat предпочитает steam-deal-hunter.exe)
 ```
 
 ---
@@ -108,3 +99,5 @@ steam-deal-hunter/
 - Интерфейс спроектирован вокруг центральной оси таблицы (`Цена → vs Steam → Тип/Регион`), чтобы взгляд не бегал по краям широкого монитора.
 - Семантическая палитра из 4 слотов (`Фон`, `Акцент`, `Выгода`, `Минус`) пересчитывает все производные поверхности (`--surface-*`, `*-soft`, `*-bd`) и контрастный текст кнопок через `palette.js` независимо для тёмной и светлой тем.
 - Второстепенные инструменты (палитра, курсы ЦБ РФ, командная палитра) убраны в сворачиваемый блок сайдбара, а отладочная телеметрия (`store_runs`, `filter_stage`, причины вердиктов) полностью исключена из DOM по умолчанию (`show_debug_info = False`).
+- Управление площадками: удаление разрешено для всех магазинов, кроме защищённого опорного `steam_official` (`400 Bad Request`). Зарезервированные ID удалённых встроенных площадок нельзя занять пользовательским коннектором (`409 Conflict`). Эндпоинт `POST /api/stores/restore-builtins` возвращает отсутствующие встроенные площадки, не перезаписывая настройки существующих.
+- Для документации подготовлена автономная zero-build страница [docs/index.html](index.html) на тех же дизайн-токенах, с переключателем тем и нативным `<dialog>`-лайтбоксом.

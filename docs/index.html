@@ -1,0 +1,1179 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Steam Deal Hunter v0.4.0 — Editorial Price Terminal</title>
+  <meta name="description" content="Локальный терминал поиска и мультирегионального арбитража цен на игры и DLC в Steam. Два движка с 1:1 паритетом: 100% Safe Rust (single .exe) и Python FastAPI." />
+  <meta name="color-scheme" content="dark light" />
+  <style>
+    :root,
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: #0c1117;
+      --bg-rail: #0f151d;
+      --surface: #141c26;
+      --surface-2: #1a2431;
+      --surface-3: #222f40;
+      --border: rgba(184, 210, 235, 0.10);
+      --border-hi: rgba(184, 210, 235, 0.22);
+      --fg: #e2eaf2;
+      --muted: #8b9db0;
+
+      --accent: #38b2d0;
+      --accent-text: #5ec3dd;
+      --accent-hover: #2d9eba;
+      --accent-ink: #06171f;
+      --accent-soft: rgba(56, 178, 208, 0.13);
+      --accent-bd: rgba(56, 178, 208, 0.34);
+
+      --ok: #45b899;
+      --ok-soft: rgba(69, 184, 153, 0.13);
+      --ok-bd: rgba(69, 184, 153, 0.32);
+
+      --amber: #dfa64b;
+      --amber-soft: rgba(223, 166, 75, 0.13);
+      --amber-bd: rgba(223, 166, 75, 0.32);
+
+      --rose: #dc6d7e;
+      --rose-soft: rgba(220, 109, 126, 0.13);
+      --rose-bd: rgba(220, 109, 126, 0.32);
+
+      --shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+      --font-sans: "Segoe UI Variable", "Segoe UI", Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      --font-mono: "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+      --s-1: 4px;
+      --s-2: 8px;
+      --s-3: 12px;
+      --s-4: 16px;
+      --s-5: 24px;
+      --s-6: 36px;
+      --s-7: 56px;
+      --r-sm: 6px;
+      --r-md: 10px;
+      --r-lg: 14px;
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: #f2f5f8;
+      --bg-rail: #e7eef4;
+      --surface: #ffffff;
+      --surface-2: #edf2f7;
+      --surface-3: #dde6ef;
+      --border: rgba(18, 32, 48, 0.11);
+      --border-hi: rgba(18, 32, 48, 0.24);
+      --fg: #131d29;
+      --muted: #4d5f73;
+
+      --accent: #0b7aa0;
+      --accent-text: #09698a;
+      --accent-hover: #086383;
+      --accent-ink: #ffffff;
+      --accent-soft: rgba(11, 122, 160, 0.10);
+      --accent-bd: rgba(11, 122, 160, 0.30);
+
+      --ok: #0f765c;
+      --ok-soft: rgba(15, 118, 92, 0.10);
+      --ok-bd: rgba(15, 118, 92, 0.28);
+
+      --amber: #9e5f0b;
+      --amber-soft: rgba(158, 95, 11, 0.10);
+      --amber-bd: rgba(158, 95, 11, 0.28);
+
+      --rose: #b83b50;
+      --rose-soft: rgba(184, 59, 80, 0.10);
+      --rose-bd: rgba(184, 59, 80, 0.28);
+
+      --shadow: 0 14px 34px rgba(18, 32, 48, 0.10);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      background:
+        radial-gradient(960px 420px at 82% -8%, var(--accent-soft), transparent 62%),
+        radial-gradient(760px 360px at 10% -6%, var(--ok-soft), transparent 58%),
+        var(--bg);
+      color: var(--fg);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a {
+      color: var(--accent-text);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    code, pre, .mono {
+      font-family: var(--font-mono);
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .wrap {
+      width: min(1140px, 100% - 32px);
+      margin-inline: auto;
+    }
+
+    /* Top Bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: color-mix(in srgb, var(--bg-rail) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--s-3);
+      min-height: 58px;
+      flex-wrap: wrap;
+      padding-block: var(--s-2);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--fg);
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.01em;
+    }
+
+    .brand:hover {
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: var(--r-sm);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-bd);
+      display: grid;
+      place-items: center;
+      color: var(--accent-text);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border-hi);
+      background: var(--surface-2);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .badge-accent {
+      background: var(--accent-soft);
+      border-color: var(--accent-bd);
+      color: var(--accent-text);
+    }
+
+    .badge-ok {
+      background: var(--ok-soft);
+      border-color: var(--ok-bd);
+      color: var(--ok);
+    }
+
+    .badge-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-bd);
+      color: var(--amber);
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: var(--s-4);
+      font-size: 13px;
+      flex-wrap: wrap;
+    }
+
+    .nav a {
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .nav a:hover {
+      color: var(--fg);
+      text-decoration: none;
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: var(--s-2);
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-hi);
+      background: var(--surface);
+      color: var(--fg);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background: var(--surface-2);
+      text-decoration: none;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+      color: var(--accent-ink);
+    }
+
+    .btn-sm {
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+
+    /* Editorial Sections */
+    section {
+      padding-block: var(--s-7);
+      border-bottom: 1px solid var(--border);
+    }
+
+    section:last-of-type {
+      border-bottom: none;
+    }
+
+    .kicker {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent-text);
+      margin-bottom: var(--s-2);
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(30px, 4.4vw, 48px);
+      line-height: 1.1;
+      letter-spacing: -0.028em;
+      font-weight: 800;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: clamp(22px, 2.8vw, 30px);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+      font-weight: 700;
+    }
+
+    h3 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .lead {
+      margin: var(--s-4) 0 0;
+      font-size: 16.5px;
+      color: var(--muted);
+      max-width: 68ch;
+    }
+
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: var(--s-4);
+      flex-wrap: wrap;
+      margin-bottom: var(--s-5);
+    }
+
+    .section-sub {
+      margin: var(--s-2) 0 0;
+      color: var(--muted);
+      font-size: 14px;
+      max-width: 64ch;
+    }
+
+    /* Hero */
+    .hero {
+      padding-top: var(--s-6);
+      padding-bottom: var(--s-7);
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      gap: var(--s-6);
+      align-items: start;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--s-2);
+      margin-top: var(--s-4);
+    }
+
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--s-3);
+      margin-top: var(--s-5);
+    }
+
+    /* Metric Strip */
+    .metric-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: var(--s-3);
+      margin-top: var(--s-6);
+      padding-top: var(--s-5);
+      border-top: 1px solid var(--border);
+    }
+
+    .metric {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .metric-val {
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--fg);
+      letter-spacing: -0.02em;
+    }
+
+    .metric-val.ok { color: var(--ok); }
+    .metric-val.accent { color: var(--accent-text); }
+
+    .metric-lbl {
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    /* Quickstart Panel */
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border-hi);
+      border-radius: var(--r-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+
+    .tabs {
+      display: flex;
+      background: var(--bg-rail);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .tab {
+      flex: 1;
+      padding: 11px 14px;
+      border: none;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 140ms ease, background 140ms ease, border-color 140ms ease;
+    }
+
+    .tab:hover {
+      color: var(--fg);
+      background: var(--surface-2);
+    }
+
+    .tab[aria-selected="true"] {
+      color: var(--accent-text);
+      border-bottom-color: var(--accent);
+      background: var(--surface);
+    }
+
+    .panel-body {
+      padding: var(--s-4);
+      display: flex;
+      flex-direction: column;
+      gap: var(--s-3);
+    }
+
+    .code-box {
+      position: relative;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      padding: 12px 14px;
+    }
+
+    .code-box pre {
+      margin: 0;
+      padding-right: 76px;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--fg);
+      overflow-x: auto;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 4px 9px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border-hi);
+      background: var(--surface-2);
+      color: var(--fg);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover {
+      border-color: var(--accent-bd);
+      color: var(--accent-text);
+    }
+
+    .panel-note {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* Comparison Table */
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      background: var(--surface);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+
+    th, td {
+      padding: 12px 16px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      background: var(--bg-rail);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    td.num, th.num {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .win {
+      color: var(--ok);
+      font-weight: 600;
+    }
+
+    .muted {
+      color: var(--muted);
+    }
+
+    /* Capabilities Editorial List */
+    .cap-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--s-5) var(--s-5);
+    }
+
+    .cap {
+      display: flex;
+      flex-direction: column;
+      gap: var(--s-2);
+      padding-top: var(--s-3);
+      border-top: 1px solid var(--border-hi);
+    }
+
+    .cap-index {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    .cap p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    /* Screenshot Gallery */
+    .shot-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--s-4);
+    }
+
+    .shot {
+      margin: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-lg);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      transition: border-color 140ms ease, transform 140ms ease;
+    }
+
+    .shot:hover {
+      border-color: var(--border-hi);
+      transform: translateY(-1px);
+    }
+
+    .shot-btn {
+      padding: 0;
+      border: none;
+      background: var(--bg);
+      cursor: zoom-in;
+      display: block;
+      width: 100%;
+      overflow: hidden;
+    }
+
+    .shot img {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 16 / 10;
+      object-fit: cover;
+      object-position: top;
+    }
+
+    .shot figcaption {
+      padding: var(--s-3) var(--s-4);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .shot figcaption strong {
+      font-size: 13.5px;
+      color: var(--fg);
+    }
+
+    .shot figcaption span {
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* Docs Links */
+    .docs-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--s-4);
+    }
+
+    .doc-link {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: var(--s-4);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r-md);
+      color: var(--fg);
+      transition: border-color 140ms ease, background 140ms ease;
+    }
+
+    .doc-link:hover {
+      border-color: var(--accent-bd);
+      background: var(--surface-2);
+      text-decoration: none;
+    }
+
+    .doc-link .mono {
+      font-size: 11.5px;
+      color: var(--accent-text);
+    }
+
+    .doc-link span {
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    /* Native Dialog Lightbox */
+    dialog.lightbox {
+      width: min(1240px, 94vw);
+      max-height: 92vh;
+      padding: 0;
+      border: 1px solid var(--border-hi);
+      border-radius: var(--r-lg);
+      background: var(--surface);
+      color: var(--fg);
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
+    }
+
+    dialog.lightbox::backdrop {
+      background: rgba(6, 10, 15, 0.80);
+      backdrop-filter: blur(6px);
+    }
+
+    .lightbox-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--s-3);
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-rail);
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .lightbox-img {
+      display: block;
+      width: 100%;
+      max-height: calc(92vh - 54px);
+      object-fit: contain;
+      background: var(--bg);
+    }
+
+    /* Footer */
+    footer {
+      padding-block: var(--s-5) var(--s-6);
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+
+    .footer-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--s-3);
+      flex-wrap: wrap;
+    }
+
+    @media (max-width: 960px) {
+      .hero-grid {
+        grid-template-columns: 1fr;
+      }
+      .cap-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .docs-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 680px) {
+      .metric-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .cap-grid,
+      .shot-grid {
+        grid-template-columns: 1fr;
+      }
+      section {
+        padding-block: var(--s-6);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        transition: none !important;
+        animation: none !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-mark">SD</span>
+        <span>Steam Deal Hunter</span>
+        <span class="badge badge-accent tabular">v0.4.0</span>
+      </a>
+
+      <nav class="nav" aria-label="Навигация по документации">
+        <a href="#quickstart">Быстрый старт</a>
+        <a href="#benchmark">Rust vs Python</a>
+        <a href="#capabilities">Возможности</a>
+        <a href="#gallery">Интерфейс</a>
+        <a href="#docs">Руководства</a>
+      </nav>
+
+      <div class="topbar-actions">
+        <button id="themeToggle" class="btn btn-sm" type="button" aria-label="Переключить тему">
+          Светлая тема
+        </button>
+        <a class="btn btn-primary btn-sm" href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
+          Скачать .exe
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap">
+        <div class="hero-grid">
+          <div>
+            <div class="kicker">EDITORIAL PRICE TERMINAL // v0.4.0</div>
+            <h1>Поиск лучших цен на игры и DLC в Steam без маркетплейсного шума</h1>
+            <p class="lead">
+              Локальный терминал на <code>127.0.0.1:8765</code>: официальные витрины Steam (RU · KZ · UA · US),
+              исторический минимум Augmented Steam, площадки ключей и гифтов, гибридный ИИ-фильтр мусора —
+              теперь в <strong>двух равноценных движках</strong> с общей SQLite-базой и вшитым интерфейсом Svelte 5.
+            </p>
+
+            <div class="badge-row">
+              <span class="badge badge-ok">100% Safe Rust (#![forbid(unsafe_code)])</span>
+              <span class="badge badge-accent">Python 3.11+ / FastAPI</span>
+              <span class="badge">Svelte 5 + Tailwind v4</span>
+              <span class="badge badge-amber">Удаление и восстановление площадок</span>
+            </div>
+
+            <div class="hero-cta">
+              <a class="btn btn-primary" href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
+                Релиз v0.4.0 (Windows .exe)
+              </a>
+              <a class="btn" href="ARCHITECTURE.md">Архитектура</a>
+              <a class="btn" href="https://github.com/Artemedi/steam-deal-hunter">GitHub</a>
+            </div>
+          </div>
+
+          <aside id="quickstart" class="panel" aria-label="Быстрый старт">
+            <div class="tabs" role="tablist" aria-label="Выбор движка">
+              <button class="tab" role="tab" id="tab-rust" aria-selected="true" aria-controls="pane-rust" type="button">
+                Rust · Single .exe
+              </button>
+              <button class="tab" role="tab" id="tab-py" aria-selected="false" aria-controls="pane-py" type="button">
+                Python 3.11+ / uv
+              </button>
+            </div>
+
+            <div id="pane-rust" class="panel-body" role="tabpanel" aria-labelledby="tab-rust">
+              <div class="code-box">
+                <button class="copy-btn" type="button" data-copy="cmd-rust-run">Copy</button>
+                <pre id="cmd-rust-run"><code># Запуск готового бинарника из Releases
+.\steam-deal-hunter.exe --host 127.0.0.1 --port 8765
+
+# Или сборка из исходников
+cargo build --release
+.\target\release\steam-deal-hunter.exe --self-test --no-open</code></pre>
+              </div>
+              <p class="panel-note">
+                Один автономный <code>.exe</code> (~6.8 MB) со встроенным UI <code>ui_dist/</code>, нативным
+                Windows SChannel TLS и bundled SQLite WAL. При занятом порте автоматически подбирает свободный.
+              </p>
+            </div>
+
+            <div id="pane-py" class="panel-body hidden" role="tabpanel" aria-labelledby="tab-py">
+              <div class="code-box">
+                <button class="copy-btn" type="button" data-copy="cmd-py-run">Copy</button>
+                <pre id="cmd-py-run"><code>uv sync
+uv run python run.py --host 127.0.0.1 --port 8765
+
+# Самопроверка и тесты
+uv run python run.py --self-test --no-open
+uv run pytest -q</code></pre>
+              </div>
+              <p class="panel-note">
+                Классический стек FastAPI + Uvicorn + httpx + rapidfuzz. Работает на Windows, Linux и macOS
+                с той же базой <code>data/deal_hunter.db</code> и теми же ассетами <code>ui_dist/</code>.
+              </p>
+            </div>
+          </aside>
+        </div>
+
+        <div class="metric-strip" aria-label="Ключевые метрики v0.4.0">
+          <div class="metric">
+            <span class="metric-val ok tabular">6.81 MB</span>
+            <span class="metric-lbl">Rust release .exe (против ~30 MB PyInstaller)</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val ok tabular">16.69 MB</span>
+            <span class="metric-lbl">Пиковое потребление RAM (3.1× ниже Python)</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val accent tabular">73.7×</span>
+            <span class="metric-lbl">Быстрее на локальном hot-path (200 итераций)</span>
+          </div>
+          <div class="metric">
+            <span class="metric-val tabular">100 / 100</span>
+            <span class="metric-lbl">Паритет A/B с Python (общая SQLite БД)</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmark">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <div class="kicker">01 // DUAL-ENGINE PARITY</div>
+            <h2>Два движка в одном репозитории</h2>
+            <p class="section-sub">
+              В <code>v0.4.0</code> ветка <code>rust-port</code> объединена с <code>main</code> без удаления Python-реализации.
+              Лаунчер <code>start.bat</code> автоматически выбирает Rust-бинарник, если он есть, либо откатывается на Python.
+            </p>
+          </div>
+          <span class="badge badge-ok">max_abs_err = 1.42e-14</span>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Метрика</th>
+                <th class="num">Python / FastAPI</th>
+                <th class="num">Safe Rust (Axum)</th>
+                <th class="num">Разница</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Размер standalone <code>.exe</code></td>
+                <td class="num muted">~30 MB (PyInstaller)</td>
+                <td class="num win">6.81 MB (7,138,304 Б)</td>
+                <td class="num win">4.4× меньше</td>
+              </tr>
+              <tr>
+                <td>Пиковый RSS памяти</td>
+                <td class="num muted">51.57 MB</td>
+                <td class="num win">16.69 MB</td>
+                <td class="num win">3.1× меньше</td>
+              </tr>
+              <tr>
+                <td>Локальный hot-path (200 итер.)</td>
+                <td class="num muted">8,370.02 ms</td>
+                <td class="num win">113.57 ms</td>
+                <td class="num win">73.7× быстрее</td>
+              </tr>
+              <tr>
+                <td>Совместимость <code>data/deal_hunter.db</code></td>
+                <td class="num">SQLite WAL</td>
+                <td class="num">SQLite WAL (bundled)</td>
+                <td class="num win">1:1 взаимозаменяемы</td>
+              </tr>
+              <tr>
+                <td>Хранение UI</td>
+                <td class="num">Раздача <code>ui_dist/</code></td>
+                <td class="num">Вшит в бинарник (<code>build.rs</code>)</td>
+                <td class="num">Единый фронтенд</td>
+              </tr>
+              <tr>
+                <td><code>unsafe</code>-код / clippy warnings</td>
+                <td class="num muted">—</td>
+                <td class="num win">0 / 0</td>
+                <td class="num win">100% Safe Rust</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="capabilities">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <div class="kicker">02 // CORE CAPABILITIES</div>
+            <h2>Что внутри терминала</h2>
+            <p class="section-sub">
+              Сфокусирован вокруг одной оси принятия решения: цена, выгода к официальному Steam в ₽ и %, тип доставки и регион активации.
+            </p>
+          </div>
+        </div>
+
+        <div class="cap-grid">
+          <article class="cap">
+            <span class="cap-index">01 · BASELINE &amp; LOW</span>
+            <h3>Регионы Steam и минимум цены</h3>
+            <p>Опрос официальных цен RU, KZ, UA и US по курсам ЦБ РФ (за 1 и 100 ед.) + исторический минимум Augmented Steam v2 с датой, скидкой и советом.</p>
+          </article>
+
+          <article class="cap">
+            <span class="cap-index">02 · STORES CRUD</span>
+            <h3>Удаление и восстановление площадок</h3>
+            <p>В <code>v0.4.0</code> можно удалять любые магазины (кроме опорного <code>Steam Store</code>) прямо с карточки или из модалки — с кнопкой «Восстановить встроенные».</p>
+          </article>
+
+          <article class="cap">
+            <span class="cap-index">03 · HYBRID FILTER</span>
+            <h3>Prefilter + LLM и fallback</h3>
+            <p>Быстрый отсев оффлайн-аккаунтов, аренды, чужих платформ и сиквелов + батч-запрос к любой OpenAI-совместимой LLM (<code>429/503</code> retry, <code>&lt;think&gt;</code>).</p>
+          </article>
+
+          <article class="cap">
+            <span class="cap-index">04 · WISHLIST &amp; LIBRARY</span>
+            <h3>Многопоточный вишлист</h3>
+            <p>Параллельная проверка в <code>1–8</code> потоков с 6-часовым кэшем свежести, импортом библиотеки Steam и янтарной подсветкой строк на локальном fallback.</p>
+          </article>
+
+          <article class="cap">
+            <span class="cap-index">05 · AI CONNECTOR</span>
+            <h3>Конструктор своих магазинов</h3>
+            <p>Подключение HTML CSS или JSON API витрин через ИИ-инспектор с дистилляцией DOM, проверкой на антибот/SPA и opt-in прослойкой чтения.</p>
+          </article>
+
+          <article class="cap">
+            <span class="cap-index">06 · SECURITY</span>
+            <h3>Строгий локальный контур</h3>
+            <p>Биндинг на <code>127.0.0.1</code>, защита от DNS rebinding и CSRF (<code>X-SDH-Client</code>, проверка <code>Origin</code>), изоляция API-ключей по origin и SSRF-фильтр.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="gallery">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <div class="kicker">03 // INTERFACE</div>
+            <h2>Скриншоты в работе</h2>
+            <p class="section-sub">Нажмите на любой снимок, чтобы открыть его в полном размере.</p>
+          </div>
+        </div>
+
+        <div class="shot-grid">
+          <figure class="shot">
+            <button class="shot-btn" type="button" data-full="screenshots/hero-search.png" data-caption="Поиск и центральная ось принятия решения">
+              <img src="screenshots/hero-search.png" alt="Экран поиска Steam Deal Hunter" loading="lazy" />
+            </button>
+            <figcaption>
+              <strong>Поиск и центральная ось решения</strong>
+              <span>Выделенная строка «База Steam», исторический минимум Augmented Steam и сегментная шкала выгоды PriceRadar.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot">
+            <button class="shot-btn" type="button" data-full="screenshots/steam-regions-fx.png" data-caption="Регионы Steam, курсы ЦБ РФ и живая палитра">
+              <img src="screenshots/steam-regions-fx.png" alt="Регионы Steam и курсы ЦБ РФ" loading="lazy" />
+            </button>
+            <figcaption>
+              <strong>Регионы Steam, курсы ЦБ РФ и палитра</strong>
+              <span>Сравнение RU/KZ/UA/US, мини-калькулятор валют и 4 настраиваемых слота семантической палитры.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot">
+            <button class="shot-btn" type="button" data-full="screenshots/stores-llm-inspector.png" data-caption="Профили LLM и ИИ-конструктор площадок">
+              <img src="screenshots/stores-llm-inspector.png" alt="Профили LLM и конструктор площадок" loading="lazy" />
+            </button>
+            <figcaption>
+              <strong>Профили LLM и конструктор площадок</strong>
+              <span>Переключение профилей в 1 клик, экспорт/импорт JSON-конфига, ИИ-анализатор новых магазинов и управление встроенными площадками.</span>
+            </figcaption>
+          </figure>
+
+          <figure class="shot">
+            <button class="shot-btn" type="button" data-full="screenshots/wishlist-library.png" data-caption="Многопоточный вишлист, библиотека и журнал">
+              <img src="screenshots/wishlist-library.png" alt="Вишлист, библиотека Steam и журнал" loading="lazy" />
+            </button>
+            <figcaption>
+              <strong>Вишлист, библиотека Steam и журнал</strong>
+              <span>Параллельный опрос (×3 по умолчанию), 6-часовое окно свежести, кнопка «↻ Заново» и подсветка fallback-строк.</span>
+            </figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="docs">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <div class="kicker">04 // DOCUMENTATION</div>
+            <h2>Руководства и история изменений</h2>
+          </div>
+        </div>
+
+        <div class="docs-row">
+          <a class="doc-link" href="ARCHITECTURE.md">
+            <span class="mono">ARCHITECTURE.md →</span>
+            <strong>Архитектура dual-engine</strong>
+            <span>Схема Rust + Python, пайплайн матчинга, SQLite WAL, конкурентность и модель безопасности.</span>
+          </a>
+          <a class="doc-link" href="CUSTOM_STORES.md">
+            <span class="mono">CUSTOM_STORES.md →</span>
+            <strong>Свои площадки</strong>
+            <span>Подключение HTML CSS-селекторов, JSON API и разбор антибот-защиты / SPA.</span>
+          </a>
+          <a class="doc-link" href="../CHANGELOG.md">
+            <span class="mono">CHANGELOG.md →</span>
+            <strong>История релизов</strong>
+            <span>Все изменения от v0.2.0 до v0.4.0 с описанием фиксов и метрик.</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <span>Steam Deal Hunter · v0.4.0 · Safe Rust + Python FastAPI + Svelte 5</span>
+      <span>
+        <a href="https://github.com/Artemedi/steam-deal-hunter">Репозиторий</a> ·
+        <a href="https://github.com/Artemedi/steam-deal-hunter/releases">Релизы</a>
+      </span>
+    </div>
+  </footer>
+
+  <dialog id="lightbox" class="lightbox" aria-label="Просмотр скриншота">
+    <div class="lightbox-head">
+      <span id="lightboxCaption">Скриншот</span>
+      <button id="lightboxClose" class="btn btn-sm" type="button">✕ Закрыть</button>
+    </div>
+    <img id="lightboxImg" class="lightbox-img" src="" alt="" />
+  </dialog>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('themeToggle');
+      const saved = localStorage.getItem('sdh_docs_theme');
+      const initial = saved === 'light' || saved === 'dark' ? saved : 'dark';
+
+      function applyTheme(t) {
+        root.setAttribute('data-theme', t);
+        themeBtn.textContent = t === 'dark' ? 'Светлая тема' : 'Тёмная тема';
+        try { localStorage.setItem('sdh_docs_theme', t); } catch {}
+      }
+
+      applyTheme(initial);
+      themeBtn.addEventListener('click', () => {
+        applyTheme(root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark');
+      });
+
+      // Quickstart tabs
+      const tabs = [
+        { btn: document.getElementById('tab-rust'), pane: document.getElementById('pane-rust') },
+        { btn: document.getElementById('tab-py'), pane: document.getElementById('pane-py') },
+      ];
+      tabs.forEach(({ btn }, idx) => {
+        btn.addEventListener('click', () => {
+          tabs.forEach((t, j) => {
+            const active = j === idx;
+            t.btn.setAttribute('aria-selected', String(active));
+            t.pane.classList.toggle('hidden', !active);
+          });
+        });
+      });
+
+      // Copy buttons
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const target = document.getElementById(btn.dataset.copy);
+          if (!target) return;
+          const orig = btn.textContent;
+          try {
+            await navigator.clipboard.writeText(target.innerText.trim());
+            btn.textContent = 'Copied';
+          } catch {
+            btn.textContent = 'Err';
+          }
+          setTimeout(() => { btn.textContent = orig; }, 1400);
+        });
+      });
+
+      // Native dialog lightbox
+      const dlg = document.getElementById('lightbox');
+      const dlgImg = document.getElementById('lightboxImg');
+      const dlgCap = document.getElementById('lightboxCaption');
+      const dlgClose = document.getElementById('lightboxClose');
+
+      document.querySelectorAll('.shot-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          dlgImg.src = btn.dataset.full;
+          dlgImg.alt = btn.dataset.caption || 'Скриншот';
+          dlgCap.textContent = btn.dataset.caption || 'Скриншот';
+          dlg.showModal();
+        });
+      });
+
+      dlgClose.addEventListener('click', () => dlg.close());
+      dlg.addEventListener('click', (e) => {
+        if (e.target === dlg) dlg.close();
+      });
+    })();
+  </script>
+</body>
+</html>

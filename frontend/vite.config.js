@@ -6,7 +6,7 @@ export default defineConfig({
   base: '/static/',
   plugins: [tailwindcss(), svelte()],
   build: {
-    outDir: '../src/deal_hunter/static',
+    outDir: '../ui_dist',
     emptyOutDir: true,
   },
   server: {

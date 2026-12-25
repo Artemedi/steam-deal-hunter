@@ -69,9 +69,42 @@ async def test_accounts_and_custom_stores_crud(tmp_path: Path):
         assert rs.status_code == 200
         assert rs.json()["id"] == "my_shop"
 
-        # Built-in store cannot be deleted
-        rb = await client.delete("/api/stores/plati")
+        # Only steam_official baseline store is protected from deletion
+        rb = await client.delete("/api/stores/steam_official")
         assert rb.status_code == 400
+
+        # Non-existent store returns 404
+        rn = await client.delete("/api/stores/does_not_exist")
+        assert rn.status_code == 404
+
+        # Non-baseline built-in store can be deleted and restored without overwriting other stores
+        stores_before = (await client.get("/api/stores")).json()
+        plati = next(s for s in stores_before if s["id"] == "plati")
+        plati["enabled"] = False
+        assert (await client.put("/api/stores/plati", json=plati)).status_code == 200
+
+        assert (await client.delete("/api/stores/ggsel")).status_code == 200
+        assert (
+            await client.post(
+                "/api/stores",
+                json={
+                    "id": "ggsel",
+                    "name": "Fake GGSel",
+                    "kind": "custom_html",
+                    "url_template": "https://example.com/search?q={query}",
+                    "default_currency": "RUB",
+                },
+            )
+        ).status_code == 409
+
+        rr = await client.post("/api/stores/restore-builtins")
+        assert rr.status_code == 200
+        rr_json = rr.json()
+        assert rr_json["ok"] is True
+        assert rr_json["restored"] == 1
+        restored_ids = {s["id"]: s for s in rr_json["stores"]}
+        assert restored_ids["ggsel"]["is_builtin"] is True
+        assert restored_ids["plati"]["enabled"] is False
 
         # Custom store and account can be deleted
         assert (await client.delete("/api/stores/my_shop")).status_code == 200
