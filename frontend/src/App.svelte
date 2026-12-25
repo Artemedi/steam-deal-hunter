@@ -39,7 +39,7 @@
   let toastTimer = null;
 
   // Bootstrap Data
-  let appVersion = $state('0.3.5');
+  let appVersion = $state('0.3.6');
   let settings = $state({
     has_api_key: false,
     api_key_masked: '',
@@ -543,6 +543,7 @@
           last_steam_price_rub: accSteam?.price_rub ?? null,
           last_steam_discount_pct: accSteam?.discount_percent ?? null,
           last_checked_at: best ? new Date().toISOString() : null,
+          last_check_fallback: Boolean(getLlmFallbackToastMessage(searchResult)),
         },
       });
       wishlist = await api('/api/wishlist');
@@ -649,7 +650,7 @@
   const WISHLIST_FRESH_MS = WISHLIST_FRESH_HOURS * 60 * 60 * 1000;
 
   function isWishlistItemFresh(item) {
-    if (!item?.last_checked_at || item.last_best_price_rub == null) return false;
+    if (!item?.last_checked_at || item.last_best_price_rub == null || item.last_check_fallback) return false;
     const ts = Date.parse(item.last_checked_at);
     if (Number.isNaN(ts)) return false;
     return Date.now() - ts < WISHLIST_FRESH_MS;
@@ -2011,8 +2012,10 @@
                             <button
                               type="button"
                               class="font-bold text-[13px] text-left hover:underline cursor-pointer truncate max-w-full"
-                              style="color: var(--fg)"
-                              title={item.query}
+                              style="color: {item.last_check_fallback ? 'var(--amber)' : 'var(--fg)'}"
+                              title={item.last_check_fallback
+                                ? `${item.query} — последняя проверка выполнена локальным фильтром (LLM была недоступна)`
+                                : item.query}
                               onclick={() => runSearch(item.query)}
                             >
                               {item.query}

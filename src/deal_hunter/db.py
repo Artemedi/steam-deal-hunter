@@ -300,6 +300,7 @@ class Database:
             _ensure_col("wishlist", "last_best_delivery", "TEXT NOT NULL DEFAULT ''")
             _ensure_col("wishlist", "last_steam_price_rub", "REAL")
             _ensure_col("wishlist", "last_steam_discount_pct", "INTEGER")
+            _ensure_col("wishlist", "last_check_fallback", "INTEGER NOT NULL DEFAULT 0")
 
             # Seed accounts if empty
             if conn.execute("SELECT COUNT(*) FROM steam_accounts").fetchone()[0] == 0:
@@ -1001,6 +1002,7 @@ class Database:
             last_steam_price_rub=row["last_steam_price_rub"] if "last_steam_price_rub" in keys else None,
             last_steam_discount_pct=row["last_steam_discount_pct"] if "last_steam_discount_pct" in keys else None,
             last_checked_at=row["last_checked_at"],
+            last_check_fallback=bool(row["last_check_fallback"]) if "last_check_fallback" in keys else False,
         )
 
     def _attach_owned_accounts_batch(self, conn: sqlite3.Connection, items: list[WishlistItem]) -> None:
@@ -1117,7 +1119,8 @@ class Database:
                     last_best_region=CASE WHEN ?!='' THEN ? ELSE last_best_region END,
                     last_steam_price_rub=COALESCE(?, last_steam_price_rub),
                     last_steam_discount_pct=COALESCE(?, last_steam_discount_pct),
-                    last_checked_at=COALESCE(?, last_checked_at)
+                    last_checked_at=COALESCE(?, last_checked_at),
+                    last_check_fallback=CASE WHEN ? IS NOT NULL THEN ? ELSE last_check_fallback END
                     WHERE id=?
                     """,
                     (
@@ -1138,6 +1141,8 @@ class Database:
                         item.last_steam_price_rub,
                         item.last_steam_discount_pct,
                         item.last_checked_at,
+                        item.last_checked_at,
+                        1 if item.last_check_fallback else 0,
                         existing["id"],
                     ),
                 )
@@ -1150,8 +1155,8 @@ class Database:
                     INSERT INTO wishlist
                     (query, account_id, steam_app_id, source, target_price_rub, last_best_price_rub, prev_best_price_rub,
                      last_best_store, last_best_seller, last_best_delivery, last_best_url, last_best_region,
-                     last_steam_price_rub, last_steam_discount_pct, last_checked_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     last_steam_price_rub, last_steam_discount_pct, last_checked_at, last_check_fallback)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.query.strip(),
@@ -1169,6 +1174,7 @@ class Database:
                         item.last_steam_price_rub,
                         item.last_steam_discount_pct,
                         item.last_checked_at,
+                        1 if item.last_check_fallback else 0,
                     ),
                 )
                 new_id = int(cur.lastrowid)
@@ -1209,7 +1215,8 @@ class Database:
                         SET steam_app_id = COALESCE(steam_app_id, ?),
                             last_steam_price_rub = COALESCE(?, last_steam_price_rub),
                             last_steam_discount_pct = ?,
-                            last_checked_at = CASE WHEN source = 'steam_wishlist' THEN NULL ELSE last_checked_at END
+                            last_checked_at = CASE WHEN source = 'steam_wishlist' THEN NULL ELSE last_checked_at END,
+                            last_check_fallback = CASE WHEN source = 'steam_wishlist' THEN 0 ELSE last_check_fallback END
                         WHERE id = ?
                         """,
                         (aid, steam_price, steam_disc, existing["id"]),
@@ -1254,6 +1261,7 @@ class Database:
         steam_app_id: int | None = None,
         seller: str = "",
         delivery: str = "",
+        check_fallback: bool = False,
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self._lock, self._connect() as conn:
@@ -1270,7 +1278,8 @@ class Database:
                     last_steam_price_rub=COALESCE(?, last_steam_price_rub),
                     last_steam_discount_pct=CASE WHEN ? IS NOT NULL THEN ? ELSE last_steam_discount_pct END,
                     steam_app_id=COALESCE(?, steam_app_id),
-                    last_checked_at=?
+                    last_checked_at=?,
+                    last_check_fallback=?
                 WHERE id=?
                 """,
                 (
@@ -1286,6 +1295,7 @@ class Database:
                     steam_discount_pct,
                     steam_app_id,
                     now,
+                    1 if check_fallback else 0,
                     item_id,
                 ),
             )

@@ -180,11 +180,18 @@ def _extract_json_obj(text: str) -> dict[str, Any]:
     return parsed
 
 
-def _parse_retry_after(resp: httpx.Response, default_s: float = 1.0, cap_s: float = 6.0) -> float:
+def _parse_retry_after(resp: httpx.Response, default_s: float = 1.0, cap_s: float = 10.0) -> float:
     raw = (resp.headers.get("retry-after") or "").strip()
     if raw:
         try:
             return max(0.2, min(cap_s, float(raw)))
+        except ValueError:
+            pass
+    # Also parse provider hints like "Retry in 15s" from JSON/text error bodies
+    m = re.search(r"retry\s+in\s+(\d+(?:\.\d+)?)\s*s", resp.text or "", re.I)
+    if m:
+        try:
+            return max(0.2, min(cap_s, float(m.group(1))))
         except ValueError:
             pass
     return max(0.2, min(cap_s, default_s))
@@ -589,15 +596,22 @@ class OpenRouterClient:
                                 if body_retry != body:
                                     logger.debug("LLM %s returned 400; retrying with adjusted params", mid)
                                     resp = await client.post(f"{norm_base}/chat/completions", json=body_retry)
-                            if resp.status_code == 429:
-                                last_err = f"429 rate limited on {mid}"
+                            if resp.status_code in (429, 503):
+                                reason_lbl = "429 rate limited" if resp.status_code == 429 else "503 model busy"
+                                last_err = f"{reason_lbl} on {mid}"
                                 has_more_same = (attempt + 1) < max_attempts
                                 has_more_chain = (mid_idx + 1) < len(chain)
                                 if has_more_same:
-                                    retries_429 += 1
-                                    delay_s = _parse_retry_after(resp, default_s=1.0 * (2 ** attempt))
+                                    if resp.status_code == 429:
+                                        retries_429 += 1
+                                    delay_s = _parse_retry_after(
+                                        resp,
+                                        default_s=(1.0 if resp.status_code == 429 else 2.0) * (2 ** attempt),
+                                        cap_s=12.0 if resp.status_code == 503 else 6.0,
+                                    )
                                     logger.warning(
-                                        "LLM rate limited (429) on %s; retrying same model in %.1fs (%d/%d)",
+                                        "LLM %s on %s; retrying same model in %.1fs (%d/%d)",
+                                        reason_lbl,
                                         mid,
                                         delay_s,
                                         attempt + 1,
@@ -607,10 +621,10 @@ class OpenRouterClient:
                                     continue
                                 models_used.append(mid)
                                 if has_more_chain:
-                                    logger.warning("LLM rate limited (429) on %s; trying fallback", mid)
+                                    logger.warning("LLM %s on %s; trying fallback", reason_lbl, mid)
                                     await asyncio.sleep(0.5)
                                 else:
-                                    logger.warning("LLM rate limited (429) on %s; no retries remaining", mid)
+                                    logger.warning("LLM %s on %s; no retries remaining", reason_lbl, mid)
                                 break
                             if resp.status_code >= 400:
                                 errors += 1
@@ -749,10 +763,10 @@ class OpenRouterClient:
                                     body_retry.pop("temperature", None)
                                 if body_retry != body:
                                     resp = await client.post(f"{norm_base}/chat/completions", json=body_retry)
-                            if resp.status_code == 429:
-                                last_err = f"429 rate limited on {mid}"
+                            if resp.status_code in (429, 503):
+                                last_err = f"{resp.status_code} temporarily unavailable on {mid}"
                                 if attempt + 1 < max_attempts:
-                                    await asyncio.sleep(_parse_retry_after(resp, default_s=1.0))
+                                    await asyncio.sleep(_parse_retry_after(resp, default_s=1.5, cap_s=8.0))
                                     continue
                                 break
                             if resp.status_code >= 400:

@@ -195,7 +195,7 @@ async def test_ur3_14_malformed_host_origin_and_version_in_bootstrap(tmp_path: P
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
         boot = (await client.get("/api/bootstrap")).json()
-        assert boot["version"] == "0.3.5"
+        assert boot["version"] == "0.3.6"
 
         r_bad_host = await client.get("/api/bootstrap", headers={"Host": "127.0.0.1:99999"})
         assert r_bad_host.status_code == 421
@@ -219,3 +219,62 @@ async def test_ur3_14_malformed_host_origin_and_version_in_bootstrap(tmp_path: P
             client.post(f"/api/wishlist/{w2['id']}/check?matcher_mode=deterministic", headers={"X-SDH-Client": "1"}),
         )
         assert r1.status_code == 200 and r2.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_http_503_retry_and_wishlist_fallback_flag(tmp_path: Path):
+    attempts = {"count": 0}
+
+    def handler_503(req: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(503, json={"error": {"message": "Model busy. Retry in 0.2s."}})
+        return httpx.Response(
+            200,
+            json={
+                "model": "pg/deepseek-v4.1-flash",
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "verdicts": [
+                                        {
+                                            "offer_id": "o1",
+                                            "is_valid_steam_game": True,
+                                            "edition_tier": "standard",
+                                            "delivery_type": "key",
+                                            "region_tag": "GLOBAL",
+                                            "reason": "ok",
+                                        }
+                                    ]
+                                }
+                            )
+                        }
+                    }
+                ],
+            },
+        )
+
+    client = OpenRouterClient(transport=httpx.MockTransport(handler_503))
+    offer = Offer(offer_id="plati:1", query="Terraria", source="plati", title="Terraria Steam Key", price_rub=200.0, url="https://plati.market/itm/1")
+    verdicts, _ = await client.evaluate_offers(
+        query="Terraria",
+        offers=[offer],
+        api_key="sk-test",
+        model="pg/deepseek-v4.1-flash",
+        fallback_models=[],
+        free_only=False,
+        base_url="https://anymodel.example/v1",
+    )
+    assert "plati:1" in verdicts
+    assert attempts["count"] == 2
+
+    # Wishlist persists last_check_fallback flag
+    db = Database(tmp_path / "fb.db")
+    item = db.add_wishlist(WishlistItem(query="Retroneer"))
+    assert item.id is not None and item.last_check_fallback is False
+    db.update_wishlist_price(item.id, 450.0, "Plati.Market", "https://plati.market/itm/1", "RU_CIS", check_fallback=True)
+    assert db.get_wishlist_item(item.id).last_check_fallback is True  # type: ignore[union-attr]
+    db.update_wishlist_price(item.id, 440.0, "Plati.Market", "https://plati.market/itm/1", "RU_CIS", check_fallback=False)
+    assert db.get_wishlist_item(item.id).last_check_fallback is False  # type: ignore[union-attr]

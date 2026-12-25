@@ -127,7 +127,7 @@ def create_app(
         ensure_uvicorn_file_logging()
         yield
 
-    app = FastAPI(title="Steam Deal Hunter", version="0.3.5", lifespan=_lifespan)
+    app = FastAPI(title="Steam Deal Hunter", version="0.3.6", lifespan=_lifespan)
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
@@ -587,6 +587,10 @@ def create_app(
         candidates = [x for x in (resp.best_standard, resp.best_expanded) if x and x.offer.price_rub is not None]
         best = min(candidates, key=lambda x: float(x.offer.price_rub)) if candidates else None
         acc_steam = resp.steam_baseline.account_region_price if resp.steam_baseline else None
+        used_fallback = (
+            "fallback" in str(resp.effective_matcher or "")
+            or (eff_matcher != "deterministic" and bool(resp.notice))
+        )
         db.update_wishlist_price(
             item_id=item_id,
             best_price=best.offer.price_rub if best else None,
@@ -598,6 +602,7 @@ def create_app(
             steam_app_id=resp.steam_app_id,
             seller=(best.offer.seller or "") if best else "",
             delivery=best.verdict.delivery_type if best else "",
+            check_fallback=used_fallback,
         )
         updated = db.get_wishlist_item(item_id)
         return {"item": updated.model_dump() if updated else None, "search": resp.model_dump()}

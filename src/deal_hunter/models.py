@@ -215,6 +215,7 @@ class WishlistItem(BaseModel):
     last_steam_price_rub: float | None = None
     last_steam_discount_pct: int | None = None
     last_checked_at: str | None = None
+    last_check_fallback: bool = False
     owned_on_accounts: list[OwnedOnAccount] = Field(default_factory=list)
 
     @field_validator("last_best_url", mode="before")
