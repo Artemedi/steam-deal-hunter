@@ -347,18 +347,24 @@ fn test_history_limit_trim_and_steam_wishlist_reimport() {
 
 #[tokio::test]
 async fn test_cross_engine_python_sqlite_bootstrap() {
-    let py = std::path::Path::new(
-        r"C:\Users\Artem.Makarov\.gemini\antigravity\scratch\steam-deal-hunter\.venv\Scripts\python.exe",
-    );
+    let sibling_py_repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("parent dir")
+        .join("steam-deal-hunter");
+    let py = sibling_py_repo
+        .join(".venv")
+        .join("Scripts")
+        .join("python.exe");
     if !py.exists() {
         return;
     }
+    let py_src = sibling_py_repo.join("src");
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("shared_from_py.db");
     let script = format!(
         r#"import sys
 from pathlib import Path
-sys.path.insert(0, r'C:\Users\Artem.Makarov\.gemini\antigravity\scratch\steam-deal-hunter\src')
+sys.path.insert(0, r'{}')
 from deal_hunter.db import Database
 from deal_hunter.models import AppSettingsUpdate, LlmProfileCreate, WishlistItem
 db = Database(Path(r'{}'))
@@ -366,6 +372,7 @@ db.update_settings(AppSettingsUpdate(api_key='sk-or-v1-crosseng9999', model='ope
 db.save_llm_profile(LlmProfileCreate(name='CrossEngineProfile', api_provider='openrouter', api_base_url='https://openrouter.ai/api/v1', model='openrouter/free'))
 db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600, last_check_fallback=True, last_checked_at='2026-12-25T10:00:00Z'))
 "#,
+        py_src.display(),
         db_path.display()
     );
     let status = std::process::Command::new(py)
