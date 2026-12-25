@@ -163,6 +163,9 @@
         analyzeUrl = form.url_template;
       } else if (!res.ok) {
         errorMsg = res.error || 'Не удалось распознать структуру страницы.';
+        if (res.antibot_marker) {
+          showManualPaste = true;
+        }
       }
     } catch (err) {
       if (seq === modalSession && open) errorMsg = err.message;
@@ -310,11 +313,46 @@
             </label>
           {/if}
 
-          {#if analyzeReport?.ok}
-            <div class="p-2.5 rounded-lg text-xs flex flex-col gap-1.5" style="background: var(--surface); border: 1px solid var(--border)">
+          {#if analyzeReport && !analyzeReport.ok}
+            <div
+              class="p-2.5 rounded-lg text-xs flex flex-col gap-1.5"
+              style="background: var(--rose-soft); border: 1px solid var(--rose-bd); color: var(--fg)"
+            >
               <div class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                <span class="px-2 py-0.5 rounded font-bold" style="background: var(--ok-soft); color: var(--ok)">
-                  ✓ Найдено карточек: {analyzeReport.offers_extracted}
+                <span class="px-2 py-0.5 rounded font-bold" style="background: var(--surface); color: var(--rose)">
+                  ✕ Не удалось разобрать страницу
+                </span>
+                {#if analyzeReport.antibot_marker}
+                  <span class="px-2 py-0.5 rounded" style="background: var(--surface); color: var(--amber)">
+                    Антибот: {analyzeReport.antibot_marker}
+                  </span>
+                {/if}
+                {#if analyzeReport.status_code}
+                  <span style="color: var(--muted)">HTTP {analyzeReport.status_code}</span>
+                {/if}
+              </div>
+              <div style="color: var(--rose)">{analyzeReport.error || 'Страница заблокирована или не содержит карточек товаров.'}</div>
+              {#if analyzeReport.notes?.length}
+                <div class="text-[11px]" style="color: var(--muted)">{analyzeReport.notes.join(' · ')}</div>
+              {/if}
+              {#if analyzeReport.antibot_marker}
+                <div class="text-[11px]" style="color: var(--muted)">
+                  Если сайт закрыт антиботом на уровне HTTP, автоматический поиск по селекторам не заработает. Проверьте, нет ли открытого JSON API в DevTools → Network → Fetch/XHR, либо вставьте HTML/JSON вручную выше.
+                </div>
+              {/if}
+            </div>
+          {/if}
+
+          {#if analyzeReport?.ok}
+            <div class="p-2.5 rounded-lg text-xs flex flex-col gap-1.5" style="background: var(--surface); border: 1px solid {analyzeReport.offers_extracted > 0 ? 'var(--border)' : 'var(--amber-bd)'}">
+              <div class="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                <span
+                  class="px-2 py-0.5 rounded font-bold"
+                  style={analyzeReport.offers_extracted > 0
+                    ? 'background: var(--ok-soft); color: var(--ok)'
+                    : 'background: var(--amber-soft); color: var(--amber)'}
+                >
+                  {analyzeReport.offers_extracted > 0 ? `✓ Найдено карточек: ${analyzeReport.offers_extracted}` : '⚠ Карточек не найдено (0)'}
                 </span>
                 <span class="px-2 py-0.5 rounded" style="background: var(--surface-2); color: var(--accent-text)">
                   Движок: {analyzeReport.source_engine}{analyzeReport.model_used ? ` (${analyzeReport.model_used})` : ''}
@@ -324,6 +362,11 @@
                 </span>
               </div>
               <div style="color: var(--fg)">{analyzeReport.explanation}</div>
+              {#if analyzeReport.offers_extracted === 0 && !useReaderFallback}
+                <div class="text-[11px]" style="color: var(--amber)">
+                  Похоже на SPA/JS-витрину: включите опцию reader fallback выше или найдите открытый JSON-эндпоинт поиска в DevTools → Network → Fetch/XHR.
+                </div>
+              {/if}
               {#if analyzeReport.notes?.length}
                 <div class="text-[11px]" style="color: var(--muted)">
                   {analyzeReport.notes.join(' · ')}

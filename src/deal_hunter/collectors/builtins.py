@@ -308,14 +308,17 @@ async def collect_plati(
                 if str((o.raw_meta or {}).get("digiseller_id") or "").isdigit()
             ]
             if enrich_targets:
+                enrich_sem = asyncio.Semaphore(4)
+
                 async def _enrich(off: Offer) -> tuple[str, bool]:
                     pid = str((off.raw_meta or {}).get("digiseller_id") or "")
                     try:
-                        rp = await client.get(
-                            DIGISELLER_PRODUCT_URL.format(product_id=pid),
-                            params={"currency": "RUR"},
-                            timeout=4.0,
-                        )
+                        async with enrich_sem:
+                            rp = await client.get(
+                                DIGISELLER_PRODUCT_URL.format(product_id=pid),
+                                params={"currency": "RUR"},
+                                timeout=4.0,
+                            )
                         if rp.status_code != 200:
                             return off.offer_id, True
                         prod = (rp.json() or {}).get("product")

@@ -1,12 +1,28 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 logger = logging.getLogger("deal_hunter.steam_history")
+
+_RATE_LIMIT_COOLDOWN_S = 60.0
+_rate_limited_until: float = 0.0
+_sem_by_loop: dict[int, asyncio.Semaphore] = {}
+
+
+def _get_history_sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    lid = id(loop)
+    sem = _sem_by_loop.get(lid)
+    if sem is None:
+        sem = asyncio.Semaphore(2)
+        _sem_by_loop[lid] = sem
+    return sem
 
 from deal_hunter.collectors.base import DEFAULT_HEADERS
 from deal_hunter.collectors.steam_profile import region_to_steam_cc
@@ -164,39 +180,56 @@ async def fetch_steam_historical_low(
             stale_entry = db.get_steam_history_cache(int(app_id), cc, max_age_sec=86400.0 * 14)
 
     if entry is None:
-        try:
-            async with httpx.AsyncClient(
-                timeout=timeout,
-                headers={**DEFAULT_HEADERS, "Content-Type": "application/json", "Accept": "application/json"},
-                transport=transport,
-            ) as client:
-                resp = await client.post(
-                    AUGMENTED_STEAM_URL,
-                    json={"country": cc, "apps": [int(app_id)], "shops": [61], "voucher": False},
-                )
-            if resp.status_code != 200:
-                logger.warning(
-                    "Augmented Steam API HTTP %s for app_id=%s cc=%s (using_stale=%s)",
-                    resp.status_code,
-                    app_id,
-                    cc,
-                    stale_entry is not None,
-                )
-                entry = stale_entry
-            else:
-                data = resp.json()
-                prices_map = data.get("prices") if isinstance(data, dict) else None
-                raw_entry = prices_map.get(f"app/{int(app_id)}") if isinstance(prices_map, dict) else None
-                if isinstance(raw_entry, dict):
-                    entry = raw_entry
-                    if db is not None:
-                        db.set_steam_history_cache(int(app_id), cc, entry)
-                    logger.debug("Augmented Steam cached app_id=%s cc=%s", app_id, cc)
-                else:
-                    entry = stale_entry
-        except Exception as exc:
-            logger.warning("Augmented Steam request failed for app_id=%s cc=%s: %s", app_id, cc, exc)
+        global _rate_limited_until
+        if transport is None and time.monotonic() < _rate_limited_until:
+            logger.debug("Augmented Steam skipped due to 429 cooldown for app_id=%s cc=%s", app_id, cc)
             entry = stale_entry
+        else:
+            try:
+                async with _get_history_sem():
+                    async with httpx.AsyncClient(
+                        timeout=timeout,
+                        headers={**DEFAULT_HEADERS, "Content-Type": "application/json", "Accept": "application/json"},
+                        transport=transport,
+                    ) as client:
+                        resp = await client.post(
+                            AUGMENTED_STEAM_URL,
+                            json={"country": cc, "apps": [int(app_id)], "shops": [61], "voucher": False},
+                        )
+                if resp.status_code == 429:
+                    if transport is None:
+                        _rate_limited_until = time.monotonic() + _RATE_LIMIT_COOLDOWN_S
+                    logger.warning(
+                        "Augmented Steam API HTTP 429 for app_id=%s cc=%s (cooldown=%ds, using_stale=%s)",
+                        app_id,
+                        cc,
+                        int(_RATE_LIMIT_COOLDOWN_S),
+                        stale_entry is not None,
+                    )
+                    entry = stale_entry
+                elif resp.status_code != 200:
+                    logger.warning(
+                        "Augmented Steam API HTTP %s for app_id=%s cc=%s (using_stale=%s)",
+                        resp.status_code,
+                        app_id,
+                        cc,
+                        stale_entry is not None,
+                    )
+                    entry = stale_entry
+                else:
+                    data = resp.json()
+                    prices_map = data.get("prices") if isinstance(data, dict) else None
+                    raw_entry = prices_map.get(f"app/{int(app_id)}") if isinstance(prices_map, dict) else None
+                    if isinstance(raw_entry, dict):
+                        entry = raw_entry
+                        if db is not None:
+                            db.set_steam_history_cache(int(app_id), cc, entry)
+                        logger.debug("Augmented Steam cached app_id=%s cc=%s", app_id, cc)
+                    else:
+                        entry = stale_entry
+            except Exception as exc:
+                logger.warning("Augmented Steam request failed for app_id=%s cc=%s: %s", app_id, cc, exc)
+                entry = stale_entry
     if entry is None:
         return None
 

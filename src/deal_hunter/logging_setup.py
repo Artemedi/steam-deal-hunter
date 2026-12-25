@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -39,11 +39,13 @@ class DailyDateFileHandler(logging.Handler):
         log_dir: Path,
         encoding: str = "utf-8",
         now_fn: Callable[[], datetime] | None = None,
+        retention_days: int = 14,
     ) -> None:
         super().__init__()
         self.log_dir = Path(log_dir)
         self.encoding = encoding
         self._now_fn = now_fn or datetime.now
+        self.retention_days = max(1, int(retention_days))
         self._current_date: str | None = None
         self._stream = None
         self.log_dir.mkdir(parents=True, exist_ok=True)
@@ -54,8 +56,19 @@ class DailyDateFileHandler(logging.Handler):
             return None
         return self.log_dir / f"{self._current_date}.log"
 
+    def _prune_old_logs(self, today_dt: datetime) -> None:
+        cutoff = (today_dt - timedelta(days=self.retention_days)).strftime("%Y-%m-%d")
+        for p in self.log_dir.glob("????-??-??.log"):
+            stem = p.stem
+            if stem < cutoff:
+                try:
+                    p.unlink()
+                except Exception:
+                    pass
+
     def _ensure_stream(self) -> None:
-        today = self._now_fn().strftime("%Y-%m-%d")
+        now_dt = self._now_fn()
+        today = now_dt.strftime("%Y-%m-%d")
         if self._stream is not None and self._current_date == today:
             return
         if self._stream is not None:
@@ -69,6 +82,7 @@ class DailyDateFileHandler(logging.Handler):
         path = self.log_dir / f"{today}.log"
         self._stream = open(path, mode="a", encoding=self.encoding)
         self._current_date = today
+        self._prune_old_logs(now_dt)
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
@@ -112,6 +126,7 @@ def setup_logging(
     log_dir: Path | None = None,
     file_level: int = logging.DEBUG,
     attach_uvicorn: bool = True,
+    retention_days: int = 14,
 ) -> Path:
     """Configure daily file logging for `deal_hunter` (and optionally uvicorn).
 
@@ -121,7 +136,7 @@ def setup_logging(
     target_dir = Path(log_dir) if log_dir is not None else resolve_default_log_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    handler = DailyDateFileHandler(target_dir)
+    handler = DailyDateFileHandler(target_dir, retention_days=retention_days)
     handler.setLevel(file_level)
     handler.setFormatter(logging.Formatter(LOG_FORMAT, datefmt=LOG_DATEFMT))
 
@@ -141,6 +156,21 @@ def setup_logging(
             lgr.propagate = False
 
     return target_dir
+
+
+def ensure_uvicorn_file_logging() -> None:
+    """Re-attach the active DailyDateFileHandler to uvicorn loggers after dictConfig resets them."""
+    dh = logging.getLogger("deal_hunter")
+    handler = next((h for h in dh.handlers if isinstance(h, DailyDateFileHandler)), None)
+    if handler is None:
+        return
+    for name in ("uvicorn.error", "uvicorn.access"):
+        lgr = logging.getLogger(name)
+        if handler not in lgr.handlers:
+            for existing in list(lgr.handlers):
+                if isinstance(existing, DailyDateFileHandler):
+                    lgr.removeHandler(existing)
+            lgr.addHandler(handler)
 
 
 def close_file_logging() -> None:

@@ -174,6 +174,7 @@ class DealHunterService:
         for offers, meta, srows in results:
             store_runs.append(meta)
             if meta.status in ("error", "blocked_antibot"):
+                clean_detail = re.sub(r"[\r\n\t]+", " ", str(meta.error_detail or "")).strip()[:240]
                 logger.warning(
                     "Store %s status=%s http=%s offers=%d latency=%.1fms detail=%s",
                     meta.store_id,
@@ -181,7 +182,7 @@ class DealHunterService:
                     meta.http_status,
                     meta.offers_count,
                     meta.latency_ms,
-                    meta.error_detail,
+                    clean_detail,
                 )
             else:
                 logger.debug(
@@ -269,173 +270,178 @@ class DealHunterService:
             else None
         )
 
-        if llm_candidates and effective_matcher in ("hybrid_all", "openrouter_full"):
-            ref_row = acc_steam_row or (available_steam[0] if available_steam else None)
-            steam_ref = (
-                {
-                    "title": ref_row.title,
-                    "app_id": ref_row.app_id,
-                    "region": ref_row.region,
-                    "price_rub": ref_row.price_rub,
-                }
-                if ref_row
-                else None
-            )
-            llm_verdicts, llm_meta = await self.openrouter.evaluate_offers(
-                query=query,
-                offers=llm_candidates,
-                api_key=raw_settings["api_key"],
-                model=raw_settings["model"],
-                fallback_models=raw_settings["fallback_models"],
-                free_only=raw_settings["free_only"],
-                base_url=raw_settings["api_base_url"],
-                steam_reference=steam_ref,
-            )
-            if llm_verdicts:
-                for o in llm_candidates:
-                    if o.offer_id in llm_verdicts:
-                        v_cand = llm_verdicts[o.offer_id]
-                        # Post-guard against prompt injection attempting to legalize offline accounts, non-Steam launchers, or add-ons
-                        raw_desc = o.description or ""
-                        clean_desc = BONUS_FOOTER_RE.sub("", raw_desc).strip()
-                        if v_cand.is_valid_steam_game and (ACCOUNT_BODY_RE.search(raw_desc) or ACCOUNT_BODY_RE.search(clean_desc)):
-                            v_cand = OfferVerdict(
-                                offer_id=o.offer_id,
-                                is_valid_steam_game=False,
-                                edition_tier="other",
-                                delivery_type="account_offline",
-                                region_tag="OTHER",
-                                filter_stage="prefilter",
-                                reason="guard:body_account_or_region_swap",
-                            )
-                        elif v_cand.is_valid_steam_game and NON_STEAM_BODY_LINE_RE.search(clean_desc) and not STEAM_POSITIVE_RE.search(o.title or ""):
-                            v_cand = OfferVerdict(
-                                offer_id=o.offer_id,
-                                is_valid_steam_game=False,
-                                edition_tier="other",
-                                delivery_type="other",
-                                region_tag="OTHER",
-                                filter_stage="prefilter",
-                                reason="guard:wrong_platform",
-                            )
-                        elif (
-                            v_cand.is_valid_steam_game
-                            and STRICT_NON_GAME_ADDON_RE.search(o.title or "")
-                            and not STRICT_NON_GAME_ADDON_RE.search(query)
-                        ):
-                            v_cand = OfferVerdict(
-                                offer_id=o.offer_id,
-                                is_valid_steam_game=False,
-                                edition_tier="dlc",
-                                delivery_type="other",
-                                region_tag="OTHER",
-                                filter_stage="prefilter",
-                                reason="guard:standalone_ost_or_upgrade",
-                            )
-                        elif v_cand.is_valid_steam_game and v_cand.region_tag in ("RU_CIS", "RU_ONLY", "GLOBAL"):
-                            blob_l = f"{o.title} {raw_desc}".lower()
-                            if "варианты региона (без рф)" in blob_l or (
-                                re.search(r"кроме\s+(?:рф|россии)|без\s+(?:рф|россии)|excl(?:uding|\.)?\s*(?:ru|russia|рф)", blob_l)
-                                and "варианты региона:" not in blob_l
+        try:
+            if llm_candidates and effective_matcher in ("hybrid_all", "openrouter_full"):
+                ref_row = acc_steam_row or (available_steam[0] if available_steam else None)
+                steam_ref = (
+                    {
+                        "title": ref_row.title,
+                        "app_id": ref_row.app_id,
+                        "region": ref_row.region,
+                        "price_rub": ref_row.price_rub,
+                    }
+                    if ref_row
+                    else None
+                )
+                llm_verdicts, llm_meta = await self.openrouter.evaluate_offers(
+                    query=query,
+                    offers=llm_candidates,
+                    api_key=raw_settings["api_key"],
+                    model=raw_settings["model"],
+                    fallback_models=[],
+                    free_only=raw_settings["free_only"],
+                    base_url=raw_settings["api_base_url"],
+                    steam_reference=steam_ref,
+                )
+                if llm_verdicts:
+                    for o in llm_candidates:
+                        if o.offer_id in llm_verdicts:
+                            v_cand = llm_verdicts[o.offer_id]
+                            # Post-guard against prompt injection attempting to legalize offline accounts, non-Steam launchers, or add-ons
+                            raw_desc = o.description or ""
+                            clean_desc = BONUS_FOOTER_RE.sub("", raw_desc).strip()
+                            if v_cand.is_valid_steam_game and (ACCOUNT_BODY_RE.search(raw_desc) or ACCOUNT_BODY_RE.search(clean_desc)):
+                                v_cand = OfferVerdict(
+                                    offer_id=o.offer_id,
+                                    is_valid_steam_game=False,
+                                    edition_tier="other",
+                                    delivery_type="account_offline",
+                                    region_tag="OTHER",
+                                    filter_stage="prefilter",
+                                    reason="guard:body_account_or_region_swap",
+                                )
+                            elif v_cand.is_valid_steam_game and NON_STEAM_BODY_LINE_RE.search(clean_desc) and not STEAM_POSITIVE_RE.search(o.title or ""):
+                                v_cand = OfferVerdict(
+                                    offer_id=o.offer_id,
+                                    is_valid_steam_game=False,
+                                    edition_tier="other",
+                                    delivery_type="other",
+                                    region_tag="OTHER",
+                                    filter_stage="prefilter",
+                                    reason="guard:wrong_platform",
+                                )
+                            elif (
+                                v_cand.is_valid_steam_game
+                                and STRICT_NON_GAME_ADDON_RE.search(o.title or "")
+                                and not STRICT_NON_GAME_ADDON_RE.search(query)
                             ):
-                                v_cand.region_tag = "CIS_NO_RU"
-                        verdict_map[o.offer_id] = v_cand
-                    else:
-                        verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
-            else:
-                notice = (
-                    f"OpenRouter не вернул ответ ({llm_meta.get('error') or 'ошибка'}). "
-                    "Выполнен автоматический fallback на локальный детерминированный фильтр."
-                )
-                logger.warning(
-                    "Search LLM fallback for query=%r: %s",
-                    query,
-                    llm_meta.get("error") or "unknown error",
-                )
-                effective_matcher = f"{effective_matcher}->deterministic_fallback"
-                for o in llm_candidates:
-                    verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
-
-        # Official Steam regional listings are authoritative
-        for so in steam_official_offers:
-            rtag = (so.raw_meta or {}).get("region_tag", "OTHER")
-            verdict_map[so.offer_id] = OfferVerdict(
-                offer_id=so.offer_id,
-                is_valid_steam_game=True,
-                edition_tier="standard",
-                delivery_type="gift",
-                region_tag=rtag,
-                filter_stage="steam_official",
-                reason=f"steam_official:{(so.raw_meta or {}).get('steam_official_region', '')}",
-            )
-
-        all_combined = dedup_offers + steam_official_offers
-        account_offers: list[EvaluatedOffer] = []
-        other_region_offers: list[EvaluatedOffer] = []
-        rejected_offers: list[EvaluatedOffer] = []
-
-        custom_region_set = expand_custom_regions(req.custom_regions)
-        allowed_tiers = ("standard", "expanded", "dlc") if is_dlc_query else ("standard", "expanded")
-
-        for o in all_combined:
-            v = verdict_map.get(o.offer_id) or OfferVerdict(
-                offer_id=o.offer_id,
-                is_valid_steam_game=False,
-                edition_tier="other",
-                delivery_type="other",
-                region_tag="OTHER",
-                filter_stage="deterministic",
-                reason="unclassified",
-            )
-            # If the game is NOT sold in Steam RU, do not blindly label generic aggregator listings (iWillPlay) as RU-activatable.
-            if (
-                steam_unavailable_for_account
-                and o.source == "iwillplay"
-                and v.is_valid_steam_game
-                and v.region_tag in ("RU_CIS", "GLOBAL")
-                and not re.search(r"\b(?:рф|росси[яию]|ru\s*only|только\s*рф)\b", f"{o.title} {o.description}".lower())
-            ):
-                v.region_tag = "CIS_NO_RU" if acc_cc == "RU" else "OTHER"
-                v.reason = "aggregator_unconfirmed_region"
-
-            v.matched_accounts = find_matching_accounts(accounts, v, allow_dlc=is_dlc_query, offer=o)
-            compat = is_offer_compatible_with_account(active_account, v, allow_dlc=is_dlc_query, offer=o)
-            v.is_compatible_with_account = compat
-            eo = EvaluatedOffer(offer=o, verdict=v)
-
-            delivery_disallowed = (
-                o.source != "steam_official"
-                and (
-                    v.delivery_type in ("account_offline", "service")
-                    or (v.delivery_type == "gift" and not active_account.allow_gifts)
-                    or (v.delivery_type == "key" and not active_account.allow_keys)
-                )
-            )
-
-            if not v.is_valid_steam_game or v.edition_tier not in allowed_tiers or delivery_disallowed:
-                rejected_offers.append(eo)
-            elif compat:
-                account_offers.append(eo)
-            else:
-                if req.search_mode == "custom_regions":
-                    if (
-                        v.region_tag in custom_region_set
-                        or str((o.raw_meta or {}).get("steam_official_region") or "").upper() in custom_region_set
-                    ):
-                        other_region_offers.append(eo)
-                    else:
-                        rejected_offers.append(eo)
+                                v_cand = OfferVerdict(
+                                    offer_id=o.offer_id,
+                                    is_valid_steam_game=False,
+                                    edition_tier="dlc",
+                                    delivery_type="other",
+                                    region_tag="OTHER",
+                                    filter_stage="prefilter",
+                                    reason="guard:standalone_ost_or_upgrade",
+                                )
+                            elif v_cand.is_valid_steam_game and v_cand.region_tag in ("RU_CIS", "RU_ONLY", "GLOBAL"):
+                                blob_l = f"{o.title} {raw_desc}".lower()
+                                if "варианты региона (без рф)" in blob_l or (
+                                    re.search(r"кроме\s+(?:рф|россии)|без\s+(?:рф|россии)|excl(?:uding|\.)?\s*(?:ru|russia|рф)", blob_l)
+                                    and "варианты региона:" not in blob_l
+                                ):
+                                    v_cand.region_tag = "CIS_NO_RU"
+                            verdict_map[o.offer_id] = v_cand
+                        else:
+                            verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
                 else:
-                    # Always populate valid other-region listings in the "Другие регионы" tab
-                    other_region_offers.append(eo)
+                    clean_llm_err = re.sub(r"[\r\n\t]+", " ", str(llm_meta.get("error") or "ошибка")).strip()[:240]
+                    notice = (
+                        f"OpenRouter не вернул ответ ({clean_llm_err}). "
+                        "Выполнен автоматический fallback на локальный детерминированный фильтр."
+                    )
+                    logger.warning(
+                        "Search LLM fallback for query=%r: %s",
+                        query,
+                        clean_llm_err,
+                    )
+                    effective_matcher = f"{effective_matcher}->deterministic_fallback"
+                    for o in llm_candidates:
+                        verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
 
-        account_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
-        other_region_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
-        rejected_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
+            # Official Steam regional listings are authoritative
+            for so in steam_official_offers:
+                rtag = (so.raw_meta or {}).get("region_tag", "OTHER")
+                verdict_map[so.offer_id] = OfferVerdict(
+                    offer_id=so.offer_id,
+                    is_valid_steam_game=True,
+                    edition_tier="standard",
+                    delivery_type="gift",
+                    region_tag=rtag,
+                    filter_stage="steam_official",
+                    reason=f"steam_official:{(so.raw_meta or {}).get('steam_official_region', '')}",
+                )
 
-        owned_on_accounts = self.db.find_owned_accounts(steam_app_id, query)
+            all_combined = dedup_offers + steam_official_offers
+            account_offers: list[EvaluatedOffer] = []
+            other_region_offers: list[EvaluatedOffer] = []
+            rejected_offers: list[EvaluatedOffer] = []
 
-        steam_historical_low = await hist_task if hist_task is not None else None
+            custom_region_set = expand_custom_regions(req.custom_regions)
+            allowed_tiers = ("standard", "expanded", "dlc") if is_dlc_query else ("standard", "expanded")
+
+            for o in all_combined:
+                v = verdict_map.get(o.offer_id) or OfferVerdict(
+                    offer_id=o.offer_id,
+                    is_valid_steam_game=False,
+                    edition_tier="other",
+                    delivery_type="other",
+                    region_tag="OTHER",
+                    filter_stage="deterministic",
+                    reason="unclassified",
+                )
+                # If the game is NOT sold in Steam RU, do not blindly label generic aggregator listings (iWillPlay) as RU-activatable.
+                if (
+                    steam_unavailable_for_account
+                    and o.source == "iwillplay"
+                    and v.is_valid_steam_game
+                    and v.region_tag in ("RU_CIS", "GLOBAL")
+                    and not re.search(r"\b(?:рф|росси[яию]|ru\s*only|только\s*рф)\b", f"{o.title} {o.description}".lower())
+                ):
+                    v.region_tag = "CIS_NO_RU" if acc_cc == "RU" else "OTHER"
+                    v.reason = "aggregator_unconfirmed_region"
+
+                v.matched_accounts = find_matching_accounts(accounts, v, allow_dlc=is_dlc_query, offer=o)
+                compat = is_offer_compatible_with_account(active_account, v, allow_dlc=is_dlc_query, offer=o)
+                v.is_compatible_with_account = compat
+                eo = EvaluatedOffer(offer=o, verdict=v)
+
+                delivery_disallowed = (
+                    o.source != "steam_official"
+                    and (
+                        v.delivery_type in ("account_offline", "service")
+                        or (v.delivery_type == "gift" and not active_account.allow_gifts)
+                        or (v.delivery_type == "key" and not active_account.allow_keys)
+                    )
+                )
+
+                if not v.is_valid_steam_game or v.edition_tier not in allowed_tiers or delivery_disallowed:
+                    rejected_offers.append(eo)
+                elif compat:
+                    account_offers.append(eo)
+                else:
+                    if req.search_mode == "custom_regions":
+                        if (
+                            v.region_tag in custom_region_set
+                            or str((o.raw_meta or {}).get("steam_official_region") or "").upper() in custom_region_set
+                        ):
+                            other_region_offers.append(eo)
+                        else:
+                            rejected_offers.append(eo)
+                    else:
+                        # Always populate valid other-region listings in the "Другие регионы" tab
+                        other_region_offers.append(eo)
+
+            account_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
+            other_region_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
+            rejected_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
+
+            owned_on_accounts = self.db.find_owned_accounts(steam_app_id, query)
+
+            steam_historical_low = await hist_task if hist_task is not None else None
+        finally:
+            if hist_task is not None and not hist_task.done():
+                hist_task.cancel()
 
         cheapest_steam_row = (
             min(available_steam, key=lambda r: float(r.price_rub if r.price_rub is not None else 1e12))
@@ -745,7 +751,7 @@ class DealHunterService:
                 digest=digest,
                 api_key=raw_settings["api_key"],
                 model=raw_settings["model"],
-                fallback_models=raw_settings["fallback_models"],
+                fallback_models=[],
                 free_only=raw_settings["free_only"],
                 base_url=raw_settings["api_base_url"],
             )

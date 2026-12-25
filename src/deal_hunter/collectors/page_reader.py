@@ -206,11 +206,17 @@ def infer_url_template_and_query(url_input: str, sample_query: str = "Terraria")
             tmpl = urlunparse(parsed._replace(query="&".join(other_parts)))
             return tmpl, raw, eff_q
 
-    # Check if sample_query itself appears in the URL path or query
+    # Check if sample_query itself appears in the URL path or query (never touch scheme/hostname!)
     for variant in (quote_plus(q), quote(q), q):
-        if variant and variant in raw:
-            tmpl = raw.replace(variant, "{query}", 1)
-            return tmpl, raw, q
+        if not variant:
+            continue
+        pat = re.compile(re.escape(variant), re.I)
+        if parsed.path and pat.search(parsed.path):
+            new_path = pat.sub("{query}", parsed.path, count=1)
+            return urlunparse(parsed._replace(path=new_path)), raw, q
+        if parsed.query and pat.search(parsed.query):
+            new_query = pat.sub("{query}", parsed.query, count=1)
+            return urlunparse(parsed._replace(query=new_query)), raw, q
 
     return raw, raw, q
 

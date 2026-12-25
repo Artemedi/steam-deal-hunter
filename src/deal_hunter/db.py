@@ -26,12 +26,7 @@ from deal_hunter.models import (
 )
 
 DEFAULT_MODEL = "nvidia/nemotron-3.5-super-vl:free"
-DEFAULT_FALLBACK_MODELS = [
-    "nvidia/nemotron-3.5-lightning:free",
-    "openrouter/free",
-    "prime-intellect/intellect-4:free",
-    "scaledown/toolcall-fast:free",
-]
+DEFAULT_FALLBACK_MODELS: list[str] = []
 
 SEED_ACCOUNTS: list[dict[str, Any]] = [
     {
@@ -605,16 +600,21 @@ class Database:
             existing = conn.execute("SELECT * FROM llm_profiles WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
             if explicit_key:
                 final_key = explicit_key
-            elif existing is not None and self._url_origin(str(existing["api_base_url"])) == self._url_origin(base_url):
-                final_key = str(existing["api_key"] or "").strip()
-            elif prof.use_current_key:
-                cur_base_row = conn.execute("SELECT value FROM settings WHERE key = 'api_base_url'").fetchone()
-                cur_key_row = conn.execute("SELECT value FROM settings WHERE key = 'api_key'").fetchone()
-                cur_base = str(cur_base_row["value"]).strip() if cur_base_row else ""
-                cur_key = str(cur_key_row["value"]).strip() if cur_key_row else ""
-                final_key = cur_key if (cur_key and self._url_origin(cur_base) == self._url_origin(base_url)) else ""
             else:
-                final_key = ""
+                inherited_key = ""
+                if prof.use_current_key:
+                    cur_base_row = conn.execute("SELECT value FROM settings WHERE key = 'api_base_url'").fetchone()
+                    cur_key_row = conn.execute("SELECT value FROM settings WHERE key = 'api_key'").fetchone()
+                    cur_base = str(cur_base_row["value"]).strip() if cur_base_row else ""
+                    cur_key = str(cur_key_row["value"]).strip() if cur_key_row else ""
+                    if cur_key and self._url_origin(cur_base) == self._url_origin(base_url):
+                        inherited_key = cur_key
+                if inherited_key:
+                    final_key = inherited_key
+                elif existing is not None and self._url_origin(str(existing["api_base_url"])) == self._url_origin(base_url):
+                    final_key = str(existing["api_key"] or "").strip()
+                else:
+                    final_key = ""
 
             if existing is not None:
                 pid = int(existing["id"])
@@ -1208,7 +1208,8 @@ class Database:
                         UPDATE wishlist
                         SET steam_app_id = COALESCE(steam_app_id, ?),
                             last_steam_price_rub = COALESCE(?, last_steam_price_rub),
-                            last_steam_discount_pct = ?
+                            last_steam_discount_pct = ?,
+                            last_checked_at = CASE WHEN source = 'steam_wishlist' THEN NULL ELSE last_checked_at END
                         WHERE id = ?
                         """,
                         (aid, steam_price, steam_disc, existing["id"]),
@@ -1526,9 +1527,12 @@ class Database:
                     raise ValueError("Каждая площадка должна содержать непустые id и name.")
                 st.id = st_id
                 existing_st = self.get_store(st.id)
-                if existing_st and existing_st.is_builtin:
+                builtin_kinds = {s["id"]: s["kind"] for s in SEED_STORES if s.get("is_builtin")}
+                if (existing_st and existing_st.is_builtin) or (
+                    st.id in builtin_kinds and st.kind == builtin_kinds[st.id]
+                ):
                     st.is_builtin = True
-                    st.kind = existing_st.kind
+                    st.kind = existing_st.kind if (existing_st and existing_st.is_builtin) else builtin_kinds[st.id]
                 else:
                     st.is_builtin = False
                     if st.kind not in ("custom_html", "custom_json"):
@@ -1719,6 +1723,9 @@ class Database:
                             (pname, pprov, pbase, keep_key, pmodel, json.dumps(pfbs), 1 if pfree else 0, int(prev_p["id"])),
                         )
                     else:
+                        cnt = int(conn.execute("SELECT COUNT(*) FROM llm_profiles").fetchone()[0])
+                        if cnt >= 30:
+                            raise ValueError("Достигнут лимит профилей LLM (макс. 30).")
                         conn.execute(
                             """
                             INSERT INTO llm_profiles

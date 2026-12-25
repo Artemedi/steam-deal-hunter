@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
@@ -17,7 +18,7 @@ from deal_hunter.collectors.page_reader import UnsafeStoreUrlError, validate_pub
 from deal_hunter.collectors.steam_profile import SteamProfileError
 from deal_hunter.db import Database
 from deal_hunter.fx import FxConverter
-from deal_hunter.logging_setup import DailyDateFileHandler, setup_logging
+from deal_hunter.logging_setup import DailyDateFileHandler, ensure_uvicorn_file_logging, setup_logging
 from deal_hunter.matchers.openrouter import OpenRouterClient
 from deal_hunter.models import (
     AppSettingsUpdate,
@@ -121,7 +122,12 @@ def create_app(
         # Ensure reload worker processes also initialize daily file logging
         setup_logging(attach_uvicorn=True)
 
-    app = FastAPI(title="Steam Deal Hunter", version="0.3.4")
+    @contextlib.asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        ensure_uvicorn_file_logging()
+        yield
+
+    app = FastAPI(title="Steam Deal Hunter", version="0.3.5", lifespan=_lifespan)
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
@@ -151,8 +157,13 @@ def create_app(
         if not raw_host and request.url.path.startswith("/api/"):
             logger.warning("Blocked %s %s: missing Host header", request.method, request.url.path)
             return JSONResponse(status_code=421, content={"detail": "Отсутствует заголовок Host."})
-        req_parsed_host = (urlparse(f"http://{raw_host}").hostname or "").lower().rstrip(".") if raw_host else ""
-        req_port = urlparse(f"http://{raw_host}").port if raw_host else None
+        try:
+            _hp = urlparse(f"http://{raw_host}") if raw_host else None
+            req_parsed_host = (_hp.hostname or "").lower().rstrip(".") if _hp else ""
+            req_port = _hp.port if _hp else None
+        except ValueError:
+            logger.warning("Blocked %s %s: malformed Host header", request.method, request.url.path)
+            return JSONResponse(status_code=421, content={"detail": "Некорректный заголовок Host."})
         if raw_host and "*" not in trusted_hosts and req_parsed_host not in trusted_hosts:
             logger.warning("Blocked %s %s: untrusted Host '%s'", request.method, request.url.path, req_parsed_host)
             return JSONResponse(
@@ -174,10 +185,14 @@ def create_app(
                 if origin.lower() == "null":
                     logger.warning("Blocked %s %s: Origin=null", request.method, request.url.path)
                     return JSONResponse(status_code=403, content={"detail": "Запрос с Origin: null заблокирован."})
-                po = urlparse(origin)
-                origin_host = (po.hostname or "").lower().rstrip(".")
-                origin_port = po.port
-                origin_scheme = po.scheme.lower()
+                try:
+                    po = urlparse(origin)
+                    origin_host = (po.hostname or "").lower().rstrip(".")
+                    origin_port = po.port
+                    origin_scheme = po.scheme.lower()
+                except ValueError:
+                    logger.warning("Blocked %s %s: malformed Origin", request.method, request.url.path)
+                    return JSONResponse(status_code=403, content={"detail": "Некорректный заголовок Origin."})
                 if "*" not in trusted_hosts and (
                     origin_host not in trusted_hosts
                     or (raw_host and (origin_host != req_parsed_host or origin_port != req_port))
@@ -228,6 +243,7 @@ def create_app(
     async def bootstrap():
         rates, fx_source = await fx.get_rates()
         return {
+            "version": app.version,
             "settings": db.get_public_settings().model_dump(),
             "accounts": [a.model_dump() for a in db.list_accounts()],
             "stores": [s.model_dump() for s in db.list_stores()],
@@ -328,13 +344,7 @@ def create_app(
         raw = db.get_raw_settings()
         eff_base = (req.api_base_url or raw["api_base_url"]).strip()
         try:
-            p = urlparse(eff_base)
-            if p.scheme.lower() not in ("http", "https") or not p.hostname or p.fragment or p.query or p.username:
-                raise HTTPException(status_code=400, detail="Некорректный Base URL провайдера LLM.")
-            if p.hostname.lower() not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
-                validate_public_http_url(eff_base, resolve_dns=False)
-        except HTTPException:
-            raise
+            eff_base = Database._validate_llm_base_url(eff_base)
         except (UnsafeStoreUrlError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except Exception:
@@ -362,14 +372,12 @@ def create_app(
     async def test_openrouter(req: OpenRouterTestRequest):
         raw = db.get_raw_settings()
         base_url = req.api_base_url.strip() if req.api_base_url and req.api_base_url.strip() else raw["api_base_url"]
-        p = urlparse(base_url)
-        if p.scheme.lower() not in ("http", "https") or not p.hostname or p.fragment or p.query or p.username:
+        try:
+            base_url = Database._validate_llm_base_url(base_url)
+        except (UnsafeStoreUrlError, ValueError) as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:
             return {"ok": False, "error": "Некорректный Base URL провайдера LLM."}
-        if p.hostname.lower() not in ("127.0.0.1", "localhost", "::1", "host.docker.internal"):
-            try:
-                validate_public_http_url(base_url, resolve_dns=False)
-            except (UnsafeStoreUrlError, ValueError) as exc:
-                return {"ok": False, "error": str(exc)}
         if req.api_key and req.api_key.strip():
             api_key = req.api_key.strip()
         elif _same_url_origin(base_url, raw["api_base_url"]):

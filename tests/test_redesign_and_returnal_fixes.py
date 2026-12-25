@@ -432,3 +432,65 @@ async def test_llm_profiles_crud_activate_ssrf_and_wishlist_concurrency(tmp_path
         r_del = await client.delete(f"/api/llm/profiles/{p2['id']}", headers=hdrs)
         assert r_del.status_code == 200
         assert len((await client.get("/api/llm/profiles")).json()) == 1
+
+
+def test_default_fallback_models_empty_and_steam_reimport_resets_last_checked(tmp_path: Path):
+    db = Database(tmp_path / "wl_reset.db")
+    assert db.get_public_settings().fallback_models == []
+
+    acc = db.get_account(None)
+    assert acc.id is not None
+    db.upsert_wishlist_from_steam(
+        acc.id,
+        [{"app_id": 1601570, "name": "The Alters", "steam_price_rub": 679.0, "steam_discount_pct": 55}],
+    )
+    items = db.list_wishlist()
+    assert len(items) == 1
+    item_id = items[0].id
+    assert item_id is not None
+
+    # Mark checked
+    db.update_wishlist_price(item_id, 515.0, "Plati.Market", "https://plati.market/itm/1", "RU_CIS")
+    checked = db.get_wishlist_item(item_id)
+    assert checked is not None and checked.last_checked_at is not None
+
+    # Re-importing from Steam resets last_checked_at so batch scan can restart from zero
+    db.upsert_wishlist_from_steam(
+        acc.id,
+        [{"app_id": 1601570, "name": "The Alters", "steam_price_rub": 679.0, "steam_discount_pct": 55}],
+    )
+    after_reimport = db.get_wishlist_item(item_id)
+    assert after_reimport is not None and after_reimport.last_checked_at is None
+
+
+def test_import_config_accepts_builtin_ggsel_into_legacy_db(tmp_path: Path):
+    import sqlite3
+
+    db_path = tmp_path / "legacy.db"
+    db = Database(db_path)
+    # Simulate legacy DB where ggsel was stored as custom_html with is_builtin=0
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE stores SET kind = 'custom_html', is_builtin = 0 WHERE id = 'ggsel'")
+        conn.commit()
+
+    res = db.import_config(
+        {
+            "stores": [
+                {
+                    "id": "ggsel",
+                    "name": "GGSel",
+                    "kind": "builtin_ggsel",
+                    "enabled": False,
+                    "is_builtin": True,
+                    "url_template": "https://ggsel.net/search/{query}",
+                    "default_currency": "RUB",
+                    "limit": 8,
+                }
+            ]
+        },
+        import_keys=False,
+    )
+    assert res["ok"] is True
+    assert res["stores_imported"] == 1
+    st = db.get_store("ggsel")
+    assert st is not None and st.is_builtin is True and st.kind == "builtin_ggsel"

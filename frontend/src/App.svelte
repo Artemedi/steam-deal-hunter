@@ -39,6 +39,7 @@
   let toastTimer = null;
 
   // Bootstrap Data
+  let appVersion = $state('0.3.5');
   let settings = $state({
     has_api_key: false,
     api_key_masked: '',
@@ -127,7 +128,6 @@
   let setApiKey = $state('');
   let setModel = $state('nvidia/nemotron-3.5-super-vl:free');
   let setFreeOnly = $state(true);
-  let setFallbacks = $state('');
   let setDeltaPct = $state(15);
   let setDefMatcher = $state('hybrid_all');
   let setDefSearch = $state('account_only');
@@ -342,7 +342,6 @@
     setBaseUrl = s.api_base_url || 'https://openrouter.ai/api/v1';
     setModel = s.model || 'nvidia/nemotron-3.5-super-vl:free';
     setFreeOnly = Boolean(s.free_only);
-    setFallbacks = (s.fallback_models || []).join(', ');
     setDeltaPct = s.edition_delta_pct ?? 15;
     setDefMatcher = s.default_matcher_mode || 'hybrid_all';
     setDefSearch = s.default_search_mode || 'account_only';
@@ -358,6 +357,7 @@
     loadingBoot = true;
     try {
       const data = await api('/api/bootstrap');
+      if (data.version) appVersion = data.version;
       settings = data.settings;
       accounts = data.accounts || [];
       stores = data.stores || [];
@@ -542,7 +542,7 @@
           last_best_region: best?.verdict?.region_tag || '',
           last_steam_price_rub: accSteam?.price_rub ?? null,
           last_steam_discount_pct: accSteam?.discount_percent ?? null,
-          last_checked_at: new Date().toISOString(),
+          last_checked_at: best ? new Date().toISOString() : null,
         },
       });
       wishlist = await api('/api/wishlist');
@@ -630,7 +630,9 @@
       return res;
     } catch (err) {
       if (err?.name === 'AbortError') return null;
-      showToast(`${item.query}: ${err.message}`, 'err');
+      if (!opts.silentErrorToast) {
+        showToast(`${item.query}: ${err.message}`, 'err');
+      }
       return null;
     }
   }
@@ -643,9 +645,27 @@
     }
   }
 
-  async function runBatchWishlistCheck(fastDeterministic = false) {
-    const targets = [...filteredWishlist];
-    if (!targets.length || wlBatchRunning) return;
+  const WISHLIST_FRESH_HOURS = 6;
+  const WISHLIST_FRESH_MS = WISHLIST_FRESH_HOURS * 60 * 60 * 1000;
+
+  function isWishlistItemFresh(item) {
+    if (!item?.last_checked_at || item.last_best_price_rub == null) return false;
+    const ts = Date.parse(item.last_checked_at);
+    if (Number.isNaN(ts)) return false;
+    return Date.now() - ts < WISHLIST_FRESH_MS;
+  }
+
+  async function runBatchWishlistCheck(fastDeterministic = false, force = false) {
+    const allVisible = [...filteredWishlist];
+    if (!allVisible.length || wlBatchRunning) return;
+    const targets = force ? allVisible : allVisible.filter((item) => !isWishlistItemFresh(item));
+    const skippedFresh = allVisible.length - targets.length;
+    if (!targets.length) {
+      showToast(
+        `Все игры (${allVisible.length}) уже проверены менее ${WISHLIST_FRESH_HOURS} ч назад. Нажмите «↻ Заново», чтобы перепроверить.`
+      );
+      return;
+    }
     wlBatchRunning = true;
     wlStopRequested = false;
     wlBatchDone = 0;
@@ -655,6 +675,7 @@
     const mode = fastDeterministic ? 'deterministic' : settings.default_matcher_mode;
     const concurrency = Math.max(1, Math.min(8, Number(settings.wishlist_concurrency) || 1));
     let checkedOk = 0;
+    let failedCount = 0;
     let llmErrMsg = null;
     let nextIdx = 0;
 
@@ -664,8 +685,14 @@
         const idx = nextIdx++;
         if (idx >= targets.length) break;
         const item = targets[idx];
-        if (!wishlist.some((w) => w.id === item.id)) continue;
-        const res = await checkSingleWishlist(item, mode, ctrl.signal, { silentLlmToast: true });
+        if (!wishlist.some((w) => w.id === item.id)) {
+          wlBatchTotal = Math.max(wlBatchDone, wlBatchTotal - 1);
+          continue;
+        }
+        const res = await checkSingleWishlist(item, mode, ctrl.signal, {
+          silentLlmToast: true,
+          silentErrorToast: true,
+        });
         if (wlStopRequested || ctrl.signal.aborted) break;
         wlBatchDone += 1;
         if (res) {
@@ -677,6 +704,8 @@
               showToast(errMsg, 'err');
             }
           }
+        } else {
+          failedCount += 1;
         }
       }
     }
@@ -689,9 +718,17 @@
       } catch {
         // Ignore non-fatal history refresh error
       }
-      const summaryPrefix = wlStopRequested ? `Остановлено (проверено: ${checkedOk})` : `Проверено игр: ${checkedOk}`;
+      const extras = [];
+      if (skippedFresh > 0) extras.push(`пропущено свежих: ${skippedFresh}`);
+      if (failedCount > 0) extras.push(`ошибок: ${failedCount}`);
+      const extraText = extras.length ? ` (${extras.join(', ')})` : '';
+      const summaryPrefix = wlStopRequested
+        ? `Остановлено (проверено: ${checkedOk}${extraText})`
+        : `Проверено игр: ${checkedOk}${extraText}`;
       if (llmErrMsg) {
         showToast(`${summaryPrefix} · ${llmErrMsg}`, 'err');
+      } else if (failedCount > 0) {
+        showToast(summaryPrefix, 'err');
       } else {
         showToast(summaryPrefix);
       }
@@ -816,8 +853,22 @@
   }
 
   // ---------- Settings & LLM Actions ----------
+  function getUrlOrigin(raw) {
+    try {
+      const u = new URL((raw || '').trim());
+      return `${u.protocol}//${u.host}`.toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+
+  let sameKeyOrigin = $derived(
+    Boolean(setBaseUrl.trim()) && getUrlOrigin(setBaseUrl) === getUrlOrigin(settings.api_base_url)
+  );
+
   function handleProviderChange(newId) {
     setProvider = newId;
+    loadedModels = [];
     const preset = PROVIDER_PRESETS.find((p) => p.id === newId);
     if (preset) {
       if (preset.baseUrl) setBaseUrl = preset.baseUrl;
@@ -887,16 +938,12 @@
   async function saveAllSettings(clearLlmKey = false, clearSteam = false) {
     savingSettings = true;
     try {
-      const fallbacks = setFallbacks
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean);
       const body = {
         api_provider: setProvider,
         api_base_url: setBaseUrl.trim(),
         model: setModel.trim(),
         free_only: setProvider === 'openrouter' ? Boolean(setFreeOnly) : false,
-        fallback_models: fallbacks,
+        fallback_models: [],
         edition_delta_pct: Number(setDeltaPct),
         default_matcher_mode: setDefMatcher,
         default_search_mode: setDefSearch,
@@ -944,10 +991,6 @@
     }
     savingProfile = true;
     try {
-      const fallbacks = setFallbacks
-        .split(',')
-        .map((x) => x.trim())
-        .filter(Boolean);
       const saved = await api('/api/llm/profiles', {
         method: 'POST',
         body: {
@@ -957,13 +1000,18 @@
           api_key: setApiKey.trim() || null,
           use_current_key: true,
           model: setModel.trim(),
-          fallback_models: fallbacks,
+          fallback_models: [],
           free_only: setProvider === 'openrouter' ? Boolean(setFreeOnly) : false,
         },
       });
       llmProfiles = await api('/api/llm/profiles');
       newProfileName = '';
-      showToast(`Профиль LLM «${saved.name}» сохранён`);
+      setApiKey = '';
+      if (!saved.has_api_key && !isLocalProvider(saved.api_provider, saved.api_base_url)) {
+        showToast(`Профиль «${saved.name}» сохранён без API-ключа — введите ключ для этого провайдера`, 'err');
+      } else {
+        showToast(`Профиль LLM «${saved.name}» сохранён`);
+      }
     } catch (err) {
       showToast(err.message, 'err');
     } finally {
@@ -974,6 +1022,7 @@
   async function activateLlmProfile(p) {
     try {
       settings = await api(`/api/llm/profiles/${p.id}/activate`, { method: 'POST' });
+      loadedModels = [];
       syncSettingsForm(settings);
       llmTestReport = null;
       showToast(`Активирован профиль LLM: «${p.name}»`);
@@ -1081,8 +1130,8 @@
           </div>
           <div>
             <div class="text-sm font-bold tracking-tight leading-tight">Steam Deal Hunter</div>
-            <div class="font-mono text-[10px] uppercase tracking-wider mt-0.5" style="color: var(--muted)">
-              PRICE TERMINAL // S5
+            <div class="font-mono text-[10px] tracking-wider mt-0.5" style="color: var(--muted)">
+              PRICE TERMINAL // v{appVersion}
             </div>
           </div>
         </button>
@@ -1785,7 +1834,7 @@
                 type="button"
                 class="ed-btn text-xs"
                 disabled={!filteredWishlist.length}
-                onclick={() => runBatchWishlistCheck(true)}
+                onclick={() => runBatchWishlistCheck(true, false)}
               >
                 ⚡ Быстро (без LLM)
               </button>
@@ -1793,9 +1842,19 @@
                 type="button"
                 class="ed-btn ed-btn-primary text-xs"
                 disabled={!filteredWishlist.length}
-                onclick={() => runBatchWishlistCheck(false)}
+                onclick={() => runBatchWishlistCheck(false, false)}
+                title="Проверяет игры, которые не обновлялись более 6 часов"
               >
                 ↻ Проверить список
+              </button>
+              <button
+                type="button"
+                class="ed-btn text-xs"
+                disabled={!filteredWishlist.length}
+                onclick={() => runBatchWishlistCheck(false, true)}
+                title="Принудительно перепроверить весь список заново, игнорируя 6-часовой кэш"
+              >
+                ↻ Заново
               </button>
             {/if}
           </div>
@@ -1841,7 +1900,7 @@
                 <button
                   type="button"
                   class="ed-btn ed-btn-soft text-xs"
-                  disabled={wlImporting}
+                  disabled={wlImporting || wlBatchRunning}
                   onclick={() => importWishlistForAccount(activeAccount.id)}
                 >
                   {wlImporting ? '⏳ Импорт...' : `↓ Из Steam (${activeAccount.name})`}
@@ -2230,7 +2289,7 @@
                     <button
                       type="button"
                       class="ed-btn !py-1 !px-2.5 text-xs"
-                      disabled={wlImporting}
+                      disabled={wlImporting || wlBatchRunning}
                       onclick={() => importWishlistForAccount(acc.id)}
                     >
                       ↓ Вишлист
@@ -2240,7 +2299,7 @@
                   <button type="button" class="ed-btn !py-1 !px-2.5 text-xs" onclick={() => editAccount(acc)}>
                     Изм.
                   </button>
-                  <button type="button" class="ed-btn ed-btn-rose !py-1 !px-2 text-xs" onclick={() => removeAccount(acc)}>
+                  <button type="button" class="ed-btn ed-btn-rose !py-1 !px-2 text-xs" disabled={wlBatchRunning} onclick={() => removeAccount(acc)}>
                     ✕
                   </button>
                 </div>
@@ -2550,9 +2609,13 @@
                 <span style="color: var(--muted)">
                   API-ключ {isLocalProvider(setProvider, setBaseUrl) ? '(не нужен для локального сервера)' : ''}
                 </span>
-                {#if settings.has_api_key}
+                {#if settings.has_api_key && sameKeyOrigin}
                   <span class="font-mono text-[11px]" style="color: var(--ok)">
                     Сохранён: {settings.api_key_masked}
+                  </span>
+                {:else if settings.has_api_key && !isLocalProvider(setProvider, setBaseUrl)}
+                  <span class="font-mono text-[11px]" style="color: var(--amber)">
+                    Другой провайдер — введите ключ
                   </span>
                 {/if}
               </div>
@@ -2561,9 +2624,9 @@
                   type="password"
                   class="ed-input flex-1 font-mono text-xs"
                   bind:value={setApiKey}
-                  placeholder={settings.has_api_key ? 'Оставьте пустым, чтобы не менять ключ...' : 'Вставьте API-ключ...'}
+                  placeholder={settings.has_api_key && sameKeyOrigin ? 'Оставьте пустым, чтобы не менять ключ...' : 'Вставьте API-ключ для этого провайдера...'}
                 />
-                {#if settings.has_api_key}
+                {#if settings.has_api_key && sameKeyOrigin}
                   <button
                     type="button"
                     class="ed-btn ed-btn-rose text-xs"
@@ -2699,15 +2762,6 @@
                   <option value="compare_all">Аккаунт + сравнение регионов</option>
                   <option value="custom_regions">Свой список регионов</option>
                 </select>
-              </label>
-
-              <label class="flex flex-col gap-1 text-xs">
-                <span style="color: var(--muted)">Fallback-модели (через запятую при 429)</span>
-                <input
-                  class="ed-input font-mono text-xs"
-                  bind:value={setFallbacks}
-                  placeholder="google/gemma-3-27b-it:free, meta-llama/llama-3.3-70b-instruct:free"
-                />
               </label>
 
               <label class="flex flex-col gap-1 text-xs">
