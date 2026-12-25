@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api::{err_resp, slugify_store_id, AppState};
+use crate::db::builtin_store_kind;
 use crate::db::wishlist::WishlistPriceUpdate;
 use crate::models::{SearchRequest, StoreConfig, WishlistItem};
 use crate::security::validate_public_http_url_syntax;
@@ -44,14 +45,20 @@ pub(crate) async fn create_store(
     }
     let explicit_id = !store.id.trim().is_empty();
     let mut slug = slugify_store_id(if explicit_id { &store.id } else { &store.name });
-    if let Some(existing) = st.service.db.get_store(&slug) {
-        if existing.is_builtin {
+    let existing = st.service.db.get_store(&slug);
+    let reserved = builtin_store_kind(&slug).is_some();
+    if existing.is_some() || reserved {
+        if existing.as_ref().is_some_and(|e| e.is_builtin) {
+            let name = existing.as_ref().map(|e| e.name.as_str()).unwrap_or("");
             return err_resp(
                 StatusCode::CONFLICT,
-                format!(
-                    "Идентификатор '{slug}' зарезервирован встроенной площадкой '{}'.",
-                    existing.name
-                ),
+                format!("Идентификатор '{slug}' зарезервирован встроенной площадкой '{name}'."),
+            );
+        }
+        if reserved && explicit_id {
+            return err_resp(
+                StatusCode::CONFLICT,
+                format!("Идентификатор '{slug}' зарезервирован встроенной площадкой."),
             );
         }
         if explicit_id {
@@ -61,15 +68,16 @@ pub(crate) async fn create_store(
             );
         }
         let mut suffix = 2;
-        while st
-            .service
-            .db
-            .get_store(&format!("{slug}_{suffix}"))
-            .is_some()
-        {
+        loop {
+            let candidate = format!("{slug}_{suffix}");
+            if st.service.db.get_store(&candidate).is_none()
+                && builtin_store_kind(&candidate).is_none()
+            {
+                slug = candidate;
+                break;
+            }
             suffix += 1;
         }
-        slug = format!("{slug}_{suffix}");
     }
     store.id = slug;
     match st.service.db.upsert_store(&store) {
@@ -119,13 +127,19 @@ pub(crate) async fn delete_store(
     State(st): State<AppState>,
     Path(store_id): Path<String>,
 ) -> Response {
-    if st.service.db.delete_store(&store_id) {
-        Json(json!({"ok": true})).into_response()
-    } else {
-        err_resp(
-            StatusCode::BAD_REQUEST,
-            "Нельзя удалить встроенную площадку или площадка не найдена.",
-        )
+    match st.service.db.delete_store(&store_id) {
+        Ok(true) => Json(json!({"ok": true})).into_response(),
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "Площадка не найдена."),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn restore_builtin_stores(State(st): State<AppState>) -> Response {
+    match st.service.db.restore_builtin_stores() {
+        Ok((restored, stores)) => {
+            Json(json!({"ok": true, "restored": restored, "stores": stores})).into_response()
+        }
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

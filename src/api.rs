@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 
 use crate::api_stores_wishlist::{
     add_wishlist, analyze_store, check_wishlist_item, clear_wishlist, create_store, delete_store,
-    delete_wishlist, get_history_detail, list_history, list_stores, list_wishlist, run_search,
-    test_store, update_store,
+    delete_wishlist, get_history_detail, list_history, list_stores, list_wishlist,
+    restore_builtin_stores, run_search, test_store, update_store,
 };
 use crate::db::{url_origin, validate_llm_base_url, Database};
 use crate::fx::FxConverter;
@@ -148,6 +148,7 @@ pub fn build_router(db: Database, allowed_hosts: impl IntoIterator<Item = String
         .route("/api/stores", get(list_stores).post(create_store))
         .route("/api/stores/test", post(test_store))
         .route("/api/stores/analyze", post(analyze_store))
+        .route("/api/stores/restore-builtins", post(restore_builtin_stores))
         .route(
             "/api/stores/:store_id",
             put(update_store).delete(delete_store),

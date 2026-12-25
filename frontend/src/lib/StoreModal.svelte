@@ -6,6 +6,7 @@
     initialStore = null,
     onClose = () => {},
     onSaved = () => {},
+    onDeleted = () => {},
   } = $props();
 
   const EMPTY_STORE = {
@@ -34,6 +35,7 @@
   let testQuery = $state('Terraria');
   let testing = $state(false);
   let saving = $state(false);
+  let deleting = $state(false);
   let testResult = $state(null);
   let errorMsg = $state('');
 
@@ -56,6 +58,7 @@
       showManualPaste = false;
       analyzing = false;
       testing = false;
+      deleting = false;
       analyzeReport = null;
       testResult = null;
       errorMsg = '';
@@ -219,6 +222,27 @@
       errorMsg = err.message;
     } finally {
       saving = false;
+    }
+  }
+
+  async function deleteCurrentStore() {
+    if (!initialStore?.id || initialStore.id === 'steam_official') return;
+    const msg = initialStore.is_builtin
+      ? `Удалить встроенную площадку «${initialStore.name}»? Её можно будет вернуть кнопкой «Восстановить встроенные».`
+      : `Удалить площадку «${initialStore.name}»?`;
+    if (!window.confirm(msg)) return;
+    deleting = true;
+    errorMsg = '';
+    try {
+      await api(`/api/stores/${encodeURIComponent(initialStore.id)}`, {
+        method: 'DELETE',
+      });
+      onDeleted(initialStore);
+      onClose();
+    } catch (err) {
+      errorMsg = err.message;
+    } finally {
+      deleting = false;
     }
   }
 </script>
@@ -544,11 +568,25 @@
         </div>
       {/if}
 
-      <div class="flex items-center justify-end gap-2 pt-1">
-        <button type="button" class="ed-btn" onclick={onClose}>Отмена</button>
-        <button type="button" class="ed-btn ed-btn-primary" disabled={saving} onclick={saveStore}>
-          {saving ? 'Сохранение...' : 'Сохранить площадку'}
-        </button>
+      <div class="flex items-center justify-between gap-2 pt-1">
+        {#if initialStore?.id && initialStore.id !== 'steam_official'}
+          <button
+            type="button"
+            class="ed-btn ed-btn-rose"
+            disabled={deleting || saving}
+            onclick={deleteCurrentStore}
+          >
+            {deleting ? 'Удаление...' : 'Удалить площадку'}
+          </button>
+        {:else}
+          <div></div>
+        {/if}
+        <div class="flex items-center gap-2">
+          <button type="button" class="ed-btn" onclick={onClose}>Отмена</button>
+          <button type="button" class="ed-btn ed-btn-primary" disabled={saving || deleting} onclick={saveStore}>
+            {saving ? 'Сохранение...' : 'Сохранить площадку'}
+          </button>
+        </div>
       </div>
     </div>
   </div>

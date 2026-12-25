@@ -436,3 +436,99 @@ async fn test_bind_listener_fallback_and_explicit_port_error() {
         "error message should mention busy port {busy_port}: {err}"
     );
 }
+
+#[tokio::test]
+async fn test_store_delete_and_restore_builtins() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("stores_del.db")).unwrap();
+    let app = build_router(db, ["127.0.0.1".into()]);
+    let hdrs = [("host", "127.0.0.1:8765"), ("x-sdh-client", "1")];
+
+    // 1. Deleting steam_official is rejected with 400 Bad Request
+    let (st, _) = send(
+        &app,
+        Method::DELETE,
+        "/api/stores/steam_official",
+        &hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (_, list) = send(&app, Method::GET, "/api/stores", &hdrs, None).await;
+    assert!(list
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "steam_official"));
+
+    // 2. Deleting built-in ggsel succeeds and removes it from list
+    let (st, res) = send(&app, Method::DELETE, "/api/stores/ggsel", &hdrs, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(res["ok"], true);
+    let (_, list) = send(&app, Method::GET, "/api/stores", &hdrs, None).await;
+    assert!(!list.as_array().unwrap().iter().any(|s| s["id"] == "ggsel"));
+
+    // 3. Deleting non-existent store returns 404 Not Found
+    let (st, _) = send(
+        &app,
+        Method::DELETE,
+        "/api/stores/does_not_exist",
+        &hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 4. Creating custom store with reserved built-in id returns 409 Conflict
+    let (st, _) = send(
+        &app,
+        Method::POST,
+        "/api/stores",
+        &hdrs,
+        Some(json!({
+            "id": "ggsel",
+            "name": "Fake GGSel",
+            "kind": "custom_html",
+            "url_template": "https://example.com/search?q={query}",
+            "default_currency": "RUB",
+            "limit": 8
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 5. Deleting custom steampay succeeds
+    let (st, _) = send(&app, Method::DELETE, "/api/stores/steampay", &hdrs, None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 6. Disable plati, then restore built-ins
+    let (_, list) = send(&app, Method::GET, "/api/stores", &hdrs, None).await;
+    let mut plati = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "plati")
+        .unwrap()
+        .clone();
+    plati["enabled"] = json!(false);
+    let (st, _) = send(&app, Method::PUT, "/api/stores/plati", &hdrs, Some(plati)).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, restored) = send(
+        &app,
+        Method::POST,
+        "/api/stores/restore-builtins",
+        &hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(restored["ok"], true);
+    assert_eq!(restored["restored"], 1);
+    let stores_after = restored["stores"].as_array().unwrap();
+    let gg = stores_after.iter().find(|s| s["id"] == "ggsel").unwrap();
+    assert_eq!(gg["is_builtin"], true);
+    assert!(!stores_after.iter().any(|s| s["id"] == "steampay"));
+    let plati_after = stores_after.iter().find(|s| s["id"] == "plati").unwrap();
+    assert_eq!(plati_after["enabled"], false);
+}

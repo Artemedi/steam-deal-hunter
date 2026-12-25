@@ -62,8 +62,11 @@ pub(crate) fn upsert_store_conn(conn: &Connection, st: &StoreConfig) -> Result<(
     Ok(())
 }
 
-pub(crate) fn seed_default_stores(conn: &Connection) -> Result<(), String> {
-    let seeds = [
+/// Built-in store ID that cannot be deleted because it provides the Steam price baseline.
+pub const PROTECTED_STORE_ID: &str = "steam_official";
+
+pub(crate) fn default_seed_stores() -> Vec<StoreConfig> {
+    vec![
         StoreConfig {
             id: "steam_official".into(),
             name: "Steam Store (Официальный)".into(),
@@ -152,8 +155,11 @@ pub(crate) fn seed_default_stores(conn: &Connection) -> Result<(), String> {
             notes: "По умолчанию выключен: защищён Cloudflare Turnstile после загрузки Vue SPA.".into(),
             ..Default::default()
         },
-    ];
-    for st in &seeds {
+    ]
+}
+
+pub(crate) fn seed_default_stores(conn: &Connection) -> Result<(), String> {
+    for st in &default_seed_stores() {
         upsert_store_conn(conn, st)?;
     }
     Ok(())
@@ -224,25 +230,42 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
-    /// Delete a custom store (refuses deleting built-in stores).
-    pub fn delete_store(&self, store_id: &str) -> bool {
-        let Ok(conn) = self.lock_conn() else {
-            return false;
-        };
-        let is_builtin: Option<i64> = conn
-            .query_row(
-                "SELECT is_builtin FROM stores WHERE id = ?1",
-                params![store_id],
-                |r| r.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        if is_builtin != Some(0) {
-            return false;
+    /// Delete a store by ID (refuses deleting the protected `steam_official` baseline store).
+    pub fn delete_store(&self, store_id: &str) -> Result<bool, String> {
+        let id = store_id.trim();
+        if id == PROTECTED_STORE_ID {
+            return Err(
+                "Нельзя удалить Steam Store — он используется как опорная цена. Вы можете отключить его переключателем."
+                    .to_string(),
+            );
         }
-        conn.execute("DELETE FROM stores WHERE id = ?1", params![store_id])
+        let conn = self.lock_conn()?;
+        conn.execute("DELETE FROM stores WHERE id = ?1", params![id])
             .map(|n| n > 0)
-            .unwrap_or(false)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Restore any missing built-in stores without overwriting existing configurations.
+    pub fn restore_builtin_stores(&self) -> Result<(usize, Vec<StoreConfig>), String> {
+        let restored = {
+            let conn = self.lock_conn()?;
+            let mut count = 0usize;
+            for seed in default_seed_stores().into_iter().filter(|s| s.is_builtin) {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM stores WHERE id = ?1",
+                        params![&seed.id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                if exists.is_none() {
+                    upsert_store_conn(&conn, &seed)?;
+                    count += 1;
+                }
+            }
+            count
+        };
+        Ok((restored, self.list_stores()))
     }
 }
