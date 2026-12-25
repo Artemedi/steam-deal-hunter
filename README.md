@@ -11,13 +11,31 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.3.6-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.3.6" />
+    <img src="https://img.shields.io/badge/release-v0.3.6--rust-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.3.6-rust" />
   </a>
-  <img src="https://img.shields.io/badge/Python-3.11%2B-45b899?style=flat-square&labelColor=0c1117" alt="Python 3.11+" />
-  <img src="https://img.shields.io/badge/FastAPI-SQLite%20WAL-38b2d0?style=flat-square&labelColor=0c1117" alt="FastAPI + SQLite" />
-  <img src="https://img.shields.io/badge/UI-Svelte%205%20%2B%20Tailwind%20v4-dfa64b?style=flat-square&labelColor=0c1117" alt="Svelte 5 + Tailwind v4" />
-  <img src="https://img.shields.io/badge/LLM-OpenRouter%20%7C%20Ollama%20%7C%20OpenAI--compat-45b899?style=flat-square&labelColor=0c1117" alt="OpenAI-compatible LLM" />
+  <img src="https://img.shields.io/badge/Rust-Safe%20(%23!%5Bforbid(unsafe__code)%5D)-e07a5f?style=flat-square&labelColor=0c1117" alt="100% Safe Rust" />
+  <img src="https://img.shields.io/badge/binary-6.83%20MB%20single%20.exe-45b899?style=flat-square&labelColor=0c1117" alt="6.83 MB single exe" />
+  <img src="https://img.shields.io/badge/Axum-SQLite%20WAL%20bundled-38b2d0?style=flat-square&labelColor=0c1117" alt="Axum + SQLite WAL" />
+  <img src="https://img.shields.io/badge/UI-Svelte%205%20embedded-dfa64b?style=flat-square&labelColor=0c1117" alt="Embedded Svelte 5" />
 </p>
+
+> **Ветка `rust-port` — автономный 1:1 порт бэкенда на 100% Safe Rust (`#![forbid(unsafe_code)]`)**
+> Основная Python/FastAPI-версия (`v0.3.6`) остаётся нетронутой в ветке `main`. В этой ветке вся серверная часть переписана на Rust (`axum 0.7` + `tokio` + `reqwest` с нативным Windows SChannel TLS + `rusqlite` `bundled` + `scraper`), а собранный Svelte 5 фронтенд (`ui_dist/`) вшит прямо внутрь единственного `.exe` на этапе компиляции (`build.rs`). База данных `data/deal_hunter.db` полностью совместима между Python и Rust.
+>
+> | Метрика | Python `v0.3.6` (`main`) | Safe Rust PGO (`rust-port`) | Разница |
+> | --- | ---: | ---: | ---: |
+> | **Размер standalone `.exe`** | ~30 MB (PyInstaller) | **6.83 MB** (`7,160,320` байт) | **4.4× меньше** |
+> | **Пиковое потребление RAM (RSS)** | 51.57 MB | **16.69 MB** | **3.1× меньше** |
+> | **Локальный hot-path (200 итер.)** | 8,370.02 ms | **113.57 ms** | **73.7× быстрее** |
+> | **Совместимость `ab_parity.py`** | эталон | **100 / 100** (`max_abs_err = 1.42e-14`) | **1:1 паритет** |
+> | **Unsafe-блоки / Clippy warnings** | — | **0 / 0** (`#![forbid(unsafe_code)]`) | **100% Safe** |
+>
+> **Сборка и запуск:**
+> ```powershell
+> cargo build --release
+> .\target\release\steam-deal-hunter.exe --self-test --no-open
+> .\target\release\steam-deal-hunter.exe --host 127.0.0.1 --port 8765
+> ```
 
 <p>
   <a href="#быстрый-старт">Быстрый старт</a> ·

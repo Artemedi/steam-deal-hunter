@@ -1,0 +1,398 @@
+//! Integration tests for Axum security middleware, CRUD, LLM profiles,
+//! legacy `ggsel` import compatibility, history trimming, and wishlist rules.
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use steam_deal_hunter::api::build_router;
+use steam_deal_hunter::db::wishlist::SteamWishlistEntry;
+use steam_deal_hunter::db::Database;
+use steam_deal_hunter::models::{
+    AppSettingsUpdate, LlmProfileCreate, SearchResponse, WishlistItem,
+};
+
+async fn send(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut b = Request::builder().method(method).uri(uri);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    let req = match body {
+        Some(v) => b
+            .header("content-type", "application/json")
+            .body(Body::from(v.to_string()))
+            .unwrap(),
+        None => b.body(Body::empty()).unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, json)
+}
+
+#[tokio::test]
+async fn test_security_middleware_host_origin_and_xsdh_client() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("sec.db")).unwrap();
+    let app = build_router(db, ["127.0.0.1".into()]);
+
+    // Untrusted Host -> 421
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/settings",
+        &[("host", "evil.example")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::MISDIRECTED_REQUEST);
+
+    // Sec-Fetch-Site cross-site -> 403
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/settings",
+        &[("host", "127.0.0.1:8765"), ("sec-fetch-site", "cross-site")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Cross-port Origin -> 403
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/settings",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", "http://127.0.0.1:9999"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Missing X-SDH-Client on export and mutating POST -> 403
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/settings/export",
+        &[("host", "127.0.0.1:8765")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = send(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        &[("host", "127.0.0.1:8765")],
+        Some(json!({"edition_delta_pct": 20})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Valid request with X-SDH-Client: 1 -> 200
+    let (st, body) = send(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        &[("host", "127.0.0.1:8765"), ("x-sdh-client", "1")],
+        Some(json!({"edition_delta_pct": 20, "api_key": "sk-or-v1-secretkey12345"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(body["edition_delta_pct"], 20);
+    assert_eq!(body["has_api_key"], true);
+    assert_eq!(body["api_key_masked"], "sk-or-v...2345");
+}
+
+#[tokio::test]
+async fn test_api_key_origin_isolation_and_llm_profiles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("prof.db")).unwrap();
+
+    db.update_settings(&AppSettingsUpdate {
+        api_key: Some("sk-or-v1-abcdef123456".into()),
+        api_base_url: Some("https://openrouter.ai/api/v1".into()),
+        model: Some("nvidia/nemotron-3.5-super-vl:free".into()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    // Saving profile for SAME origin inherits key
+    let p_same = db
+        .save_llm_profile(&LlmProfileCreate {
+            name: "OR Main".into(),
+            api_provider: "openrouter".into(),
+            api_base_url: "https://openrouter.ai/api/v1".into(),
+            api_key: None,
+            use_current_key: true,
+            model: "openrouter/free".into(),
+            fallback_models: Vec::new(),
+            free_only: true,
+        })
+        .unwrap();
+    assert!(p_same.has_api_key);
+
+    // Saving profile for DIFFERENT origin does NOT inherit key
+    let p_other = db
+        .save_llm_profile(&LlmProfileCreate {
+            name: "Other API".into(),
+            api_provider: "openai".into(),
+            api_base_url: "https://api.example.com/v1".into(),
+            api_key: None,
+            use_current_key: true,
+            model: "gpt-4o-mini".into(),
+            fallback_models: Vec::new(),
+            free_only: false,
+        })
+        .unwrap();
+    assert!(!p_other.has_api_key);
+
+    // Changing api_base_url origin without new key clears active key
+    let pub_s = db
+        .update_settings(&AppSettingsUpdate {
+            api_base_url: Some("https://api.example.com/v1".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!pub_s.has_api_key);
+
+    // Activating OR Main restores key
+    let restored = db.activate_llm_profile(p_same.id).unwrap();
+    assert!(restored.has_api_key);
+    assert_eq!(restored.model, "openrouter/free");
+}
+
+#[tokio::test]
+async fn test_legacy_ggsel_import_and_atomic_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("imp.db")).unwrap();
+
+    // Remove ggsel to simulate an older DB created before ggsel was seeded
+    {
+        let conn = rusqlite::Connection::open(tmp.path().join("imp.db")).unwrap();
+        conn.execute("DELETE FROM stores WHERE id = 'ggsel'", [])
+            .unwrap();
+    }
+    let payload = json!({
+        "stores": [{
+            "id": "ggsel",
+            "name": "GGSel",
+            "kind": "builtin_ggsel",
+            "enabled": false,
+            "is_builtin": false,
+            "url_template": "https://ggsel.net/search/{query}",
+            "default_currency": "RUB",
+            "limit": 8
+        }]
+    });
+    let res = db.import_config(&payload, false).unwrap();
+    assert_eq!(res["stores_imported"], 1);
+    let gg = db.get_store("ggsel").unwrap();
+    assert!(gg.is_builtin);
+    assert_eq!(gg.kind, "builtin_ggsel");
+
+    // Atomic rollback: invalid SSRF store rejects entire import leaving settings untouched
+    let bad = json!({
+        "settings": {"edition_delta_pct": 99},
+        "stores": [{
+            "id": "bad_local",
+            "name": "Bad",
+            "kind": "custom_html",
+            "url_template": "http://127.0.0.1:8080/search?q={query}"
+        }]
+    });
+    assert!(db.import_config(&bad, false).is_err());
+    assert_eq!(db.get_raw_settings().edition_delta_pct, 15);
+}
+
+#[test]
+fn test_history_limit_trim_and_steam_wishlist_reimport() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("hist.db")).unwrap();
+    let acc = db.get_account(None);
+    let acc_id = acc.id.unwrap();
+
+    assert_eq!(db.get_raw_settings().history_limit, 50);
+    db.update_settings(&AppSettingsUpdate {
+        history_limit: Some(10),
+        ..Default::default()
+    })
+    .unwrap();
+    for i in 0..15 {
+        let resp = SearchResponse {
+            search_id: None,
+            query: format!("Game {i}"),
+            steam_app_id: None,
+            owned_on_accounts: Vec::new(),
+            steam_baseline: None,
+            steam_historical_low: None,
+            account: acc.clone(),
+            search_mode: "account_only".into(),
+            matcher_mode: "deterministic".into(),
+            effective_matcher: "deterministic".into(),
+            notice: None,
+            models_used: Vec::new(),
+            llm_calls: 0,
+            llm_retries_429: 0,
+            llm_errors: 0,
+            latency_total_ms: 1.0,
+            latency_llm_ms: 0.0,
+            prefiltered_count: 0,
+            llm_candidates_count: 0,
+            fx_rates_source: "fallback".into(),
+            fx_rates: Default::default(),
+            store_runs: Vec::new(),
+            best_standard: None,
+            best_expanded: None,
+            recommended_edition: None,
+            edition_delta_pct: 15,
+            best_other_region: None,
+            other_region_savings_rub: None,
+            other_region_savings_pct: None,
+            account_offers: Vec::new(),
+            other_region_offers: Vec::new(),
+            steam_regional: Vec::new(),
+            rejected_offers: Vec::new(),
+            created_at: "2026-12-25T00:00:00Z".into(),
+        };
+        db.save_search_history(&resp);
+    }
+    assert_eq!(db.list_history(None).len(), 10);
+
+    // Manual wishlist item keeps last_checked_at; steam_wishlist item resets it on re-import
+    let manual = db
+        .add_wishlist(&WishlistItem {
+            id: None,
+            query: "Manual Game".into(),
+            account_id: Some(acc_id),
+            steam_app_id: Some(111),
+            source: "manual".into(),
+            target_price_rub: None,
+            last_best_price_rub: Some(500.0),
+            prev_best_price_rub: None,
+            last_best_store: "Plati".into(),
+            last_best_seller: String::new(),
+            last_best_delivery: String::new(),
+            last_best_url: String::new(),
+            last_best_region: "RU_CIS".into(),
+            last_steam_price_rub: None,
+            last_steam_discount_pct: None,
+            last_checked_at: Some("2026-12-25T10:00:00Z".into()),
+            last_check_fallback: true,
+            owned_on_accounts: Vec::new(),
+        })
+        .unwrap();
+    let sw = db
+        .add_wishlist(&WishlistItem {
+            id: None,
+            query: "Steam Game".into(),
+            account_id: Some(acc_id),
+            steam_app_id: Some(222),
+            source: "steam_wishlist".into(),
+            target_price_rub: None,
+            last_best_price_rub: Some(600.0),
+            prev_best_price_rub: None,
+            last_best_store: "Plati".into(),
+            last_best_seller: String::new(),
+            last_best_delivery: String::new(),
+            last_best_url: String::new(),
+            last_best_region: "RU_CIS".into(),
+            last_steam_price_rub: None,
+            last_steam_discount_pct: None,
+            last_checked_at: Some("2026-12-25T10:00:00Z".into()),
+            last_check_fallback: true,
+            owned_on_accounts: Vec::new(),
+        })
+        .unwrap();
+    db.upsert_wishlist_from_steam(
+        acc_id,
+        &[
+            SteamWishlistEntry {
+                app_id: 111,
+                name: "Manual Game".into(),
+                steam_price_rub: Some(900.0),
+                steam_discount_pct: None,
+            },
+            SteamWishlistEntry {
+                app_id: 222,
+                name: "Steam Game".into(),
+                steam_price_rub: Some(1200.0),
+                steam_discount_pct: Some(-10),
+            },
+        ],
+    )
+    .unwrap();
+    assert!(db
+        .get_wishlist_item(manual.id.unwrap())
+        .unwrap()
+        .last_checked_at
+        .is_some());
+    let sw_after = db.get_wishlist_item(sw.id.unwrap()).unwrap();
+    assert!(sw_after.last_checked_at.is_none());
+    assert!(!sw_after.last_check_fallback);
+}
+
+#[tokio::test]
+async fn test_cross_engine_python_sqlite_bootstrap() {
+    let py = std::path::Path::new(
+        r"C:\Users\Artem.Makarov\.gemini\antigravity\scratch\steam-deal-hunter\.venv\Scripts\python.exe",
+    );
+    if !py.exists() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("shared_from_py.db");
+    let script = format!(
+        r#"import sys
+from pathlib import Path
+sys.path.insert(0, r'C:\Users\Artem.Makarov\.gemini\antigravity\scratch\steam-deal-hunter\src')
+from deal_hunter.db import Database
+from deal_hunter.models import AppSettingsUpdate, LlmProfileCreate, WishlistItem
+db = Database(Path(r'{}'))
+db.update_settings(AppSettingsUpdate(api_key='sk-or-v1-crosseng9999', model='openrouter/free', edition_delta_pct=22, history_limit=75))
+db.save_llm_profile(LlmProfileCreate(name='CrossEngineProfile', api_provider='openrouter', api_base_url='https://openrouter.ai/api/v1', model='openrouter/free'))
+db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600, last_check_fallback=True, last_checked_at='2026-12-25T10:00:00Z'))
+"#,
+        db_path.display()
+    );
+    let status = std::process::Command::new(py)
+        .args(["-c", &script])
+        .status()
+        .unwrap();
+    assert!(status.success(), "Python DB seed failed");
+
+    let db = Database::open(&db_path).unwrap();
+    let app = build_router(db, ["127.0.0.1".into()]);
+    let (st, boot) = send(
+        &app,
+        Method::GET,
+        "/api/bootstrap",
+        &[("host", "127.0.0.1:8765")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(boot["version"], "0.3.6");
+    assert_eq!(boot["settings"]["edition_delta_pct"], 22);
+    assert_eq!(boot["settings"]["history_limit"], 75);
+    assert_eq!(boot["settings"]["has_api_key"], true);
+    assert_eq!(boot["settings"]["api_key_masked"], "sk-or-v...9999");
+    assert_eq!(boot["llm_profiles"][0]["name"], "CrossEngineProfile");
+    assert_eq!(boot["wishlist"][0]["query"], "Terraria");
+    assert_eq!(boot["wishlist"][0]["steam_app_id"], 105600);
+    assert_eq!(boot["wishlist"][0]["last_check_fallback"], true);
+    assert!(boot["accounts"].as_array().unwrap().len() >= 3);
+    assert!(boot["stores"].as_array().unwrap().len() >= 6);
+}

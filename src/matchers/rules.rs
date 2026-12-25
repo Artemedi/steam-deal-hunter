@@ -1,0 +1,770 @@
+//! Deterministic prefilter, region/platform classifiers, and account compatibility rules.
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use regex::Regex;
+
+use crate::matchers::normalize::{core_title, normalize_text};
+use crate::matchers::soa_scorer::{fuzz_ratio, fuzz_token_set_ratio, fuzz_token_sort_ratio};
+use crate::models::{Offer, OfferVerdict, SteamAccount};
+
+/// Map user account region tokens to Steam Store `cc` country codes.
+pub fn account_region_to_cc(region: &str) -> &'static str {
+    match region.to_ascii_uppercase().as_str() {
+        "RU" => "RU",
+        "KZ" | "CIS" => "KZ",
+        "UA" => "UA",
+        "TR" => "TR",
+        "AR" => "AR",
+        "US" | "GLOBAL" => "US",
+        "EU" => "DE",
+        _ => "RU",
+    }
+}
+
+pub fn bonus_footer_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|\n)\s*(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*(?:случайн\p{L}*|random|рандом\p{L}*)[^\n]*$").unwrap()
+    })
+}
+
+pub fn non_steam_title_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:gog(?:\.com)?|epic\s*games?|egs|rockstar(?:\s+social\s+club|\s+launcher)?|",
+            r"ubisoft(?:\s+connect)?|uplay|ea\s*app|origin|battle\.?net|vk\s*play|",
+            r"microsoft\s*store|xbox(?:\s+one|\s+series|\s+live)?|playstation|ps[345]|nintendo|switch|",
+            r"app\s*store|appstore|iphone|ipad|ios)\b"
+        ))
+        .unwrap()
+    })
+}
+
+pub fn non_steam_body_line_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:платформа|platform|активация(?:\s+ключа)?(?:\s+на\s+сайте)?|launcher|лаунчер|сервис)",
+            r"\s*[:\-—]?\s*(?:пк\s+|pc\s+)?(?:gog(?:\.com)?|epic\s*games?|rockstar|social\s*club|",
+            r"ubisoft|uplay|ea\s*app|origin|battle\.?net|vk\s*play|microsoft\s*store|xbox|ps[45]|playstation|nintendo)"
+        ))
+        .unwrap()
+    })
+}
+
+pub fn steam_positive_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(?:steam|стим)\b").unwrap())
+}
+
+pub fn hard_account_title_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:офф?лайн\s*активаци|offline\s*activat|общий\s*аккаунт|shared\s*account|",
+            r"steam\s*account|аккаунт\s*steam|аккаунт\s+с\s+игрой|готов\p{L}*\s+аккаунт|",
+            r"аренда|rental|rent\b|подписк\p{L}*|смена\s+региона|region\s+change|",
+            r"пополнени[ея]\s+баланс|top[\s-]?up|рандомн?\p{L}*\s+ключ|случайн\p{L}*\s+игр|",
+            r"random\s+(?:key|game)|супер\s*кредиты|super\s*credits)"
+        ))
+        .unwrap()
+    })
+}
+
+pub fn account_body_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:логин\s*[:и/]\s*пароль|общий\s+аккаунт|вход\s+в\s+офф?лайн|",
+            r"офф?лайн\s+режим|передача\s+аккаунта|я\s+зайду\s+на\s+ваш\s+аккаунт|",
+            r"изменяем\s+регион|аренда\s+аккаунта|доступ\s+к\s+аккаунту\s+предоставляется)"
+        ))
+        .unwrap()
+    })
+}
+
+pub fn dlc_only_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:\bdlc\b|\bдополнени[ея]\b|\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|",
+            r"\bартбук\b|\bseason\s+pass\b|\bexpansion\s+pass\b|\bupgrade\s+pack\b|",
+            r"\bdeluxe\s+upgrade\b|\bweapon\s+exclusive\s+upgrade\s+ticket\b|\bpremium\s+bundle\b|",
+            r"\bkeepers\s+of\s+(?:the\s+)?stone\b|\bphantom\s+liberty\b|\bshadow\s+of\s+(?:the\s+)?erdtree\b|",
+            r"\bseparate\s+ways\b|\bblood\s+and\s+wine\b|\bhearts\s+of\s+stone\b|",
+            r"\bspace\s+age\b|\btreasures\s+of\s+(?:the\s+)?past\b|\biceborne\b|\bsunbreak\b|",
+            r"\bbiotech\b|\bideology\b|\broyalty\b|\banomaly\b|\bdawntrail\b|\bvessel\s+of\s+hatred\b|",
+            r"\bburning\s+shores\b|\bfrozen\s+wilds\b|\bashes\s+of\s+ariandel\b|\bringed\s+city\b|\bold\s+hunters\b)"
+        ))
+        .unwrap()
+    })
+}
+
+pub fn strict_non_game_addon_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|\bартбук\b|",
+            r"\bupgrade\s+pack\b|\bdeluxe\s+upgrade\b|\bdigital\s+deluxe\s+edition\s+dlc\b|",
+            r"\bweapon\s+exclusive\s+upgrade\b)"
+        ))
+        .unwrap()
+    })
+}
+
+fn expanded_edition_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)\b(?:ultimate|deluxe|goty|game\s+of\s+the\s+year|complete|royal|gold|",
+            r"definitive|super\s+citizen|super\s+edition|collector'?s?|special\s+edition|",
+            r"shadow\s+of\s+the\s+erdtree\s+edition|4[\s-]?pack)\b"
+        ))
+        .unwrap()
+    })
+}
+
+/// Return `true` only when the user's query explicitly targets a DLC, OST, or known expansion.
+pub fn query_targets_dlc(query: &str) -> bool {
+    dlc_only_re().is_match(query)
+}
+
+fn region_compatibility(account_region: &str) -> &'static [&'static str] {
+    match account_region.to_ascii_uppercase().as_str() {
+        "RU" => &["GLOBAL", "RU_CIS", "RU_ONLY"],
+        "KZ" | "CIS" => &["GLOBAL", "RU_CIS", "CIS_NO_RU", "KZ_ONLY"],
+        "UA" => &["GLOBAL", "RU_CIS", "CIS_NO_RU", "UA_ONLY"],
+        "TR" => &["GLOBAL", "TR_ONLY"],
+        "GLOBAL" => &[
+            "GLOBAL",
+            "RU_CIS",
+            "RU_ONLY",
+            "CIS_NO_RU",
+            "KZ_ONLY",
+            "UA_ONLY",
+            "TR_ONLY",
+            "OTHER",
+        ],
+        _ => &["GLOBAL"],
+    }
+}
+
+/// Expand mixed account-region and offer-region tokens for `custom_regions` filtering.
+pub fn expand_custom_regions(regions: &[String]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for r in regions {
+        let tok = r.trim().to_ascii_uppercase();
+        if tok.is_empty() {
+            continue;
+        }
+        out.insert(tok.clone());
+        if matches!(
+            tok.as_str(),
+            "RU" | "KZ" | "UA" | "CIS" | "TR" | "AR" | "US" | "EU" | "GLOBAL"
+        ) {
+            for &tag in region_compatibility(&tok) {
+                out.insert(tag.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Check if an `offer_region` tag activates on an account in `account_region`.
+pub fn is_region_compatible(account_region: &str, offer_region: &str) -> bool {
+    region_compatibility(account_region).contains(&offer_region)
+}
+
+/// Check full offer compatibility against a Steam account.
+pub fn is_offer_compatible_with_account(
+    account: &SteamAccount,
+    verdict: &OfferVerdict,
+    allow_dlc: bool,
+    offer: Option<&Offer>,
+) -> bool {
+    if !verdict.is_valid_steam_game {
+        return false;
+    }
+    let tier_ok = if allow_dlc {
+        matches!(
+            verdict.edition_tier.as_str(),
+            "standard" | "expanded" | "dlc"
+        )
+    } else {
+        matches!(verdict.edition_tier.as_str(), "standard" | "expanded")
+    };
+    if !tier_ok {
+        return false;
+    }
+    if let Some(off) = offer {
+        if off.source == "steam_official" {
+            if account.region.eq_ignore_ascii_case("GLOBAL") {
+                return true;
+            }
+            if let Some(st_reg) = off
+                .raw_meta
+                .get("steam_official_region")
+                .and_then(|v| v.as_str())
+            {
+                return st_reg.eq_ignore_ascii_case(account_region_to_cc(&account.region));
+            }
+            return is_region_compatible(&account.region, &verdict.region_tag);
+        }
+    }
+    if verdict.delivery_type == "gift" && !account.allow_gifts {
+        return false;
+    }
+    if verdict.delivery_type == "key" && !account.allow_keys {
+        return false;
+    }
+    if matches!(
+        verdict.delivery_type.as_str(),
+        "account_offline" | "service"
+    ) {
+        return false;
+    }
+    is_region_compatible(&account.region, &verdict.region_tag)
+}
+
+/// Return names of all accounts compatible with `verdict`.
+pub fn find_matching_accounts(
+    accounts: &[SteamAccount],
+    verdict: &OfferVerdict,
+    allow_dlc: bool,
+    offer: Option<&Offer>,
+) -> Vec<String> {
+    accounts
+        .iter()
+        .filter(|a| is_offer_compatible_with_account(a, verdict, allow_dlc, offer))
+        .map(|a| a.name.clone())
+        .collect()
+}
+
+/// Detect sequel or spin-off number mismatches (e.g. `"Doom + 2 DLC"` is NOT `"Doom 2"`).
+pub fn has_sequel_mismatch(query: &str, title: &str) -> bool {
+    static BUNDLE_PLUS_RE: OnceLock<Regex> = OnceLock::new();
+    static BUNDLE_PAREN_RE: OnceLock<Regex> = OnceLock::new();
+    static NOISE_NUM_RE: OnceLock<Regex> = OnceLock::new();
+    static FOUR_PACK_RE: OnceLock<Regex> = OnceLock::new();
+    static SEQ_NUM_RE: OnceLock<Regex> = OnceLock::new();
+
+    let bp =
+        BUNDLE_PLUS_RE.get_or_init(|| Regex::new(r"(?i)(?:\+|плюс|plus)\s*\d+\s*dlc\b").unwrap());
+    let bpar = BUNDLE_PAREN_RE.get_or_init(|| {
+        Regex::new(r"(?i)\(\s*\d+\s*(?:dlc|шт|ключ\p{L}*|игр\p{L}*)\s*\)").unwrap()
+    });
+    let noise_num =
+        NOISE_NUM_RE.get_or_init(|| Regex::new(r"\b(?:24\s*7|100|202\d|1000|500|0)\b").unwrap());
+    let four_pack = FOUR_PACK_RE.get_or_init(|| Regex::new(r"\b4\s*pack\b").unwrap());
+    let seq_num = SEQ_NUM_RE.get_or_init(|| Regex::new(r"\b([1-9]|1\d)\b").unwrap());
+
+    let bp_clean = bp.replace_all(title, " ");
+    let cleaned = bpar.replace_all(&bp_clean, " ");
+    let qn = normalize_text(query);
+    let tn = normalize_text(&cleaned);
+
+    for sp in ["silksong", "nightreign"] {
+        if tn.contains(sp) && !qn.contains(sp) {
+            return true;
+        }
+    }
+
+    let q_tokens: Vec<&str> = qn.split_whitespace().collect();
+    let t_tokens: Vec<&str> = tn.split_whitespace().collect();
+    let q_nums: HashSet<&str> = q_tokens
+        .iter()
+        .copied()
+        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
+        .collect();
+
+    if !q_nums.is_empty() {
+        for num in &q_nums {
+            if !t_tokens.contains(num) {
+                return true;
+            }
+        }
+    }
+
+    let noise_clean = noise_num.replace_all(&tn, " ");
+    let t_clean = four_pack.replace_all(&noise_clean, "pack");
+    let t_clean_toks: Vec<&str> = t_clean.split_whitespace().collect();
+
+    if !q_tokens.is_empty() && t_clean_toks.len() > q_tokens.len() {
+        for i in 0..=(t_clean_toks.len() - q_tokens.len() - 1) {
+            if t_clean_toks[i..i + q_tokens.len()] == q_tokens[..] {
+                let next_tok = t_clean_toks[i + q_tokens.len()];
+                if let Ok(n) = next_tok.parse::<u32>() {
+                    if (2..=19).contains(&n) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
+    if q_nums.is_empty() {
+        if let Some(&q_last) = q_tokens.last() {
+            for w in t_clean_toks.windows(2) {
+                if w[0] == q_last && matches!(w[1], "2" | "3" | "4" | "5" | "6" | "7") {
+                    return true;
+                }
+            }
+        }
+    }
+    let _ = seq_num;
+    false
+}
+
+const PREFIX_MARKETING_LATIN: &[&str] = &[
+    "buy",
+    "new",
+    "hot",
+    "top",
+    "sale",
+    "promo",
+    "vip",
+    "pro",
+    "best",
+    "cheap",
+    "official",
+    "original",
+    "instant",
+    "fast",
+    "auto",
+    "autodelivery",
+    "delivery",
+    "eu",
+    "ru",
+    "us",
+    "uk",
+    "kz",
+    "ua",
+    "tr",
+    "cis",
+    "ww",
+    "row",
+    "global",
+    "steam",
+    "pc",
+    "key",
+    "gift",
+];
+
+/// Detect singular/plural mismatches (`"Serial Cleaners"` vs `"Serial Cleaner"`)
+/// and foreign Latin title wrappers (`"Metro Exodus"` for `"EXODUS"`).
+pub fn has_title_mismatch(query: &str, title: &str) -> Option<&'static str> {
+    static POSS_RE: OnceLock<Regex> = OnceLock::new();
+    let poss_re = POSS_RE.get_or_init(|| Regex::new(r"[A-Za-z]+[’‘`']s\b").unwrap());
+
+    let qc = core_title(query);
+    let tc = core_title(title);
+    if qc.is_empty() || tc.is_empty() {
+        return None;
+    }
+    let q_tokens: Vec<&str> = qc.split_whitespace().collect();
+    let t_tokens: Vec<&str> = tc.split_whitespace().collect();
+    let t_set: HashSet<&str> = t_tokens.iter().copied().collect();
+
+    let possessive_norms: HashSet<String> = poss_re
+        .find_iter(query)
+        .map(|m| {
+            let s = m.as_str().to_ascii_lowercase();
+            let base = &s[..s.len() - 2];
+            format!("{}s", base.trim_end_matches(['’', '‘', '`', '\'']))
+        })
+        .collect();
+
+    for &qt in &q_tokens {
+        if qt.len() < 4 || !qt.is_ascii() || !qt.bytes().all(|b| b.is_ascii_alphabetic()) {
+            continue;
+        }
+        if possessive_norms.contains(qt) || t_set.contains(qt) {
+            continue;
+        }
+        if qt.ends_with('s') && qt.len() >= 5 && t_set.contains(&qt[..qt.len() - 1]) {
+            return Some("prefilter:plural_mismatch");
+        }
+        if !qt.ends_with('s') && t_set.contains(format!("{qt}s").as_str()) {
+            return Some("prefilter:plural_mismatch");
+        }
+    }
+
+    if q_tokens.len() <= 2 {
+        if let Some(first_idx) = t_tokens.iter().position(|&t| t == q_tokens[0]) {
+            let has_prefix = t_tokens[..first_idx].iter().any(|&tok| {
+                tok.len() >= 3
+                    && tok.is_ascii()
+                    && tok.bytes().all(|b| b.is_ascii_alphabetic())
+                    && !PREFIX_MARKETING_LATIN.contains(&tok)
+            });
+            if has_prefix {
+                return Some("prefilter:different_game_title");
+            }
+            if q_tokens.len() == 1 {
+                let qt = q_tokens[0];
+                let extra = t_tokens
+                    .iter()
+                    .filter(|&&tok| {
+                        tok != qt
+                            && tok.len() >= 3
+                            && tok.is_ascii()
+                            && tok.bytes().all(|b| b.is_ascii_alphabetic())
+                            && !PREFIX_MARKETING_LATIN.contains(&tok)
+                    })
+                    .count();
+                if extra >= 2 {
+                    return Some("prefilter:different_game_title");
+                }
+            }
+        }
+    }
+    None
+}
+
+fn reject_verdict(
+    offer_id: &str,
+    stage: &str,
+    delivery: &str,
+    tier: &str,
+    reason: String,
+) -> OfferVerdict {
+    OfferVerdict {
+        offer_id: offer_id.to_string(),
+        is_valid_steam_game: false,
+        is_compatible_with_account: false,
+        edition_tier: tier.to_string(),
+        delivery_type: delivery.to_string(),
+        region_tag: "OTHER".to_string(),
+        filter_stage: stage.to_string(),
+        reason,
+        matched_accounts: Vec::new(),
+    }
+}
+
+/// Conservative universal prefilter applied before sending offers to the LLM.
+pub fn hard_prefilter_offer(query: &str, offer: &Offer) -> Option<OfferVerdict> {
+    if offer.source == "steam_official" {
+        return None;
+    }
+    if offer.url.is_empty() {
+        return Some(reject_verdict(
+            &offer.offer_id,
+            "prefilter",
+            "other",
+            "other",
+            "prefilter:invalid_url".into(),
+        ));
+    }
+    let title = &offer.title;
+    if has_sequel_mismatch(query, title) {
+        return Some(reject_verdict(
+            &offer.offer_id,
+            "prefilter",
+            "other",
+            "other",
+            "prefilter:sequel_or_spinoff".into(),
+        ));
+    }
+    if let Some(reason) = has_title_mismatch(query, title) {
+        return Some(reject_verdict(
+            &offer.offer_id,
+            "prefilter",
+            "other",
+            "other",
+            reason.into(),
+        ));
+    }
+    if let Some(hint) = offer
+        .raw_meta
+        .get("slug_platform_hint")
+        .and_then(|v| v.as_str())
+    {
+        if !hint.is_empty() && !hint.eq_ignore_ascii_case("steam") {
+            return Some(reject_verdict(
+                &offer.offer_id,
+                "prefilter",
+                "other",
+                "other",
+                format!("prefilter:platform_{hint}"),
+            ));
+        }
+    }
+    if let Some(m) = non_steam_title_re().find(title) {
+        if !steam_positive_re().is_match(title) {
+            return Some(reject_verdict(
+                &offer.offer_id,
+                "prefilter",
+                "other",
+                "other",
+                format!("prefilter:non_steam_{}", m.as_str()),
+            ));
+        }
+    }
+    if hard_account_title_re().is_match(title) {
+        return Some(reject_verdict(
+            &offer.offer_id,
+            "prefilter",
+            "account_offline",
+            "other",
+            "prefilter:account_rental_or_service".into(),
+        ));
+    }
+    if offer.price_rub.is_none_or(|p| p <= 0.0) {
+        return Some(reject_verdict(
+            &offer.offer_id,
+            "prefilter",
+            "other",
+            "other",
+            "prefilter:missing_price".into(),
+        ));
+    }
+    None
+}
+
+/// Detect region activation tag from title, sanitized description, and URL slug.
+pub fn detect_region_tag_deterministic(title: &str, clean_desc: &str, slug: &str) -> &'static str {
+    static RE_RU_ONLY_CIS: OnceLock<Regex> = OnceLock::new();
+    static RE_KZ: OnceLock<Regex> = OnceLock::new();
+    static RE_UA: OnceLock<Regex> = OnceLock::new();
+    static RE_TR: OnceLock<Regex> = OnceLock::new();
+    static RE_RU_OPT: OnceLock<Regex> = OnceLock::new();
+    static RE_RU_EXCL: OnceLock<Regex> = OnceLock::new();
+    static RE_GLOBAL: OnceLock<Regex> = OnceLock::new();
+    static RE_RU_ONLY: OnceLock<Regex> = OnceLock::new();
+    static RE_RU_CIS: OnceLock<Regex> = OnceLock::new();
+
+    let blob = format!("{title}\n{clean_desc}\n{slug}").to_lowercase();
+    let re_ru_only_cis = RE_RU_ONLY_CIS.get_or_init(|| {
+        Regex::new(r"(?s)не\s+отправля\p{L}*\s+в\s+стран\p{L}*\s+снг.*кроме\s+росси").unwrap()
+    });
+    let re_kz = RE_KZ.get_or_init(|| {
+        Regex::new(r"(?:только|only)\s+(?:для\s+)?(?:казахстан\p{L}*|kz\b)|\bkz\s+only\b").unwrap()
+    });
+    let re_ua = RE_UA.get_or_init(|| {
+        Regex::new(r"(?:только|only)\s+(?:для\s+)?(?:украин\p{L}*|ua\b)|\bua\s+only\b").unwrap()
+    });
+    let re_tr = RE_TR.get_or_init(|| {
+        Regex::new(r"(?:только|only)\s+(?:для\s+)?(?:турци\p{L}*|tr\b)|\btr\s+only\b").unwrap()
+    });
+    let re_ru_opt =
+        RE_RU_OPT.get_or_init(|| Regex::new(r"1[.)]?\s*.*\(?\s*(?:россия|рф)\s*\)?").unwrap());
+    let re_ru_excl = RE_RU_EXCL.get_or_init(|| Regex::new(
+        r"кроме\s+(?:рф|ру|россии|ru|russia)|без\s+(?:рф|россии)|krome[-_]rf|bez[-_]rf|не\s+для\s+рф|не\s+отправляется\s+на\s+росси|недоступн\p{L}*\s+.*росси|excl(?:uding|\.)?\s*(?:ru|russia|рф)",
+    ).unwrap());
+    let re_global = RE_GLOBAL.get_or_init(|| Regex::new(r"global|worldwide|\bww\b|\brow\b|region\s*free|все\s+страны|ру\s*\+\s*мир|ru\s*/\s*мир|мир\s+авто").unwrap());
+    let re_ru_only = RE_RU_ONLY.get_or_init(|| {
+        Regex::new(r"только\s+для\s+росси|для\s+россии|steam\s+gift\s+россия").unwrap()
+    });
+    let re_ru_cis = RE_RU_CIS
+        .get_or_init(|| Regex::new(r"\bрф\b|\bросси[яию]\b|\bru\b|\bснг\b|\bcis\b").unwrap());
+
+    if re_ru_only_cis.is_match(&blob) {
+        return "RU_ONLY";
+    }
+    if re_kz.is_match(&blob) {
+        return "KZ_ONLY";
+    }
+    if re_ua.is_match(&blob) {
+        return "UA_ONLY";
+    }
+    if re_tr.is_match(&blob) {
+        return "TR_ONLY";
+    }
+    if re_ru_excl.is_match(&blob) && !re_ru_opt.is_match(&blob) {
+        return "CIS_NO_RU";
+    }
+    if re_global.is_match(&blob) {
+        return "GLOBAL";
+    }
+    if re_ru_only.is_match(&blob) {
+        return "RU_ONLY";
+    }
+    if re_ru_cis.is_match(&blob) {
+        return "RU_CIS";
+    }
+    "GLOBAL"
+}
+
+/// Evaluate an offer deterministically without calling an LLM.
+pub fn evaluate_offer_deterministic(
+    query: &str,
+    offer: &Offer,
+    allow_dlc: Option<bool>,
+) -> OfferVerdict {
+    if let Some(pre) = hard_prefilter_offer(query, offer) {
+        return pre;
+    }
+    let title = &offer.title;
+    let clean_desc = bonus_footer_re()
+        .replace(offer.description.as_str(), "")
+        .trim()
+        .to_string();
+    let slug = offer
+        .raw_meta
+        .get("href")
+        .or_else(|| offer.raw_meta.get("slug"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let is_dlc_target = allow_dlc.unwrap_or_else(|| query_targets_dlc(query));
+
+    let qc = core_title(query);
+    let tc = core_title(title);
+    let tc_cmp = if is_dlc_target {
+        static DLC_STRIP_RE: OnceLock<Regex> = OnceLock::new();
+        DLC_STRIP_RE
+            .get_or_init(|| Regex::new(r"(?i)\b(?:dlc|дополнени[ея]|addon)\b").unwrap())
+            .replace_all(&tc, " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        tc
+    };
+
+    let tsr = if !qc.is_empty() && !tc_cmp.is_empty() {
+        fuzz_token_set_ratio(&qc, &tc_cmp)
+    } else {
+        0.0
+    };
+    let ratio = if !qc.is_empty() && !tc_cmp.is_empty() {
+        fuzz_ratio(&qc, &tc_cmp)
+    } else {
+        0.0
+    };
+    if tsr < 75.0 && ratio < 72.0 {
+        return reject_verdict(
+            &offer.offer_id,
+            "deterministic",
+            "other",
+            "other",
+            format!("low_similarity:{:.0}", tsr.max(ratio)),
+        );
+    }
+    if qc.split_whitespace().count() == 1 && fuzz_token_sort_ratio(&qc, &tc_cmp) < 72.0 {
+        return reject_verdict(
+            &offer.offer_id,
+            "deterministic",
+            "other",
+            "other",
+            "different_game_title".into(),
+        );
+    }
+    let q_sig: Vec<&str> = qc
+        .split_whitespace()
+        .filter(|t| {
+            t.chars().count() >= 3 && !matches!(*t, "and" | "for" | "with" | "edition" | "dlc")
+        })
+        .collect();
+    if q_sig.len() >= 2 {
+        let tc_toks: Vec<&str> = tc_cmp.split_whitespace().collect();
+        let matched = q_sig
+            .iter()
+            .filter(|qt| tc_toks.iter().any(|tt| fuzz_ratio(qt, tt) >= 82.0))
+            .count();
+        if (matched as f64 / q_sig.len() as f64) < 0.74 {
+            return reject_verdict(
+                &offer.offer_id,
+                "deterministic",
+                "other",
+                "other",
+                "missing_query_subtitle".into(),
+            );
+        }
+    }
+    if let Some(m) = non_steam_body_line_re().find(&clean_desc) {
+        if !steam_positive_re().is_match(title) {
+            let snip: String = m.as_str().chars().take(30).collect();
+            return reject_verdict(
+                &offer.offer_id,
+                "deterministic",
+                "other",
+                "other",
+                format!("wrong_platform:{snip}"),
+            );
+        }
+    }
+    if account_body_re().is_match(&offer.description) || account_body_re().is_match(&clean_desc) {
+        return reject_verdict(
+            &offer.offer_id,
+            "deterministic",
+            "account_offline",
+            "other",
+            "body_account_or_region_swap".into(),
+        );
+    }
+    if strict_non_game_addon_re().is_match(title) && !strict_non_game_addon_re().is_match(query) {
+        return reject_verdict(
+            &offer.offer_id,
+            "deterministic",
+            "other",
+            "dlc",
+            "standalone_ost_or_upgrade".into(),
+        );
+    }
+    if !is_dlc_target {
+        static KEEP_BUNDLE_RE: OnceLock<Regex> = OnceLock::new();
+        static EXTRA_DLC_RE: OnceLock<Regex> = OnceLock::new();
+        let keep_bundle = KEEP_BUNDLE_RE.get_or_init(|| {
+            Regex::new(
+                r"(?i)(?:shadow\s+of\s+the\s+erdtree\s+edition|ultimate|complete|goty|royal|gold|deluxe\s+edition|\+\s*6\s*dlc|\+\s*dlc\s+steam\s+ключ)",
+            )
+            .unwrap()
+        });
+        if dlc_only_re().is_match(title) && !keep_bundle.is_match(title) {
+            return reject_verdict(
+                &offer.offer_id,
+                "deterministic",
+                "other",
+                "dlc",
+                "standalone_dlc".into(),
+            );
+        }
+        let extra_dlc = EXTRA_DLC_RE.get_or_init(|| {
+            Regex::new(
+                r"(?i)digital\s+deluxe\s+edition\s+dlc|weapon\s+exclusive\s+upgrade|treasures\s+of\s+the\s+past|premium\s+bundle",
+            )
+            .unwrap()
+        });
+        if extra_dlc.is_match(title) {
+            return reject_verdict(
+                &offer.offer_id,
+                "deterministic",
+                "other",
+                "dlc",
+                "standalone_dlc_title".into(),
+            );
+        }
+    }
+    static GIFT_RE: OnceLock<Regex> = OnceLock::new();
+    let delivery = if GIFT_RE
+        .get_or_init(|| Regex::new(r"(?i)gift|гифт|подарок|подарком").unwrap())
+        .is_match(&format!("{title} {clean_desc}"))
+    {
+        "gift"
+    } else {
+        "key"
+    };
+    let region_tag = detect_region_tag_deterministic(title, &clean_desc, slug);
+    let edition = if is_dlc_target {
+        "standard"
+    } else if expanded_edition_re().is_match(title) {
+        "expanded"
+    } else {
+        "standard"
+    };
+
+    OfferVerdict {
+        offer_id: offer.offer_id.clone(),
+        is_valid_steam_game: true,
+        is_compatible_with_account: false,
+        edition_tier: edition.to_string(),
+        delivery_type: delivery.to_string(),
+        region_tag: region_tag.to_string(),
+        filter_stage: "deterministic".to_string(),
+        reason: format!("det_ok:{region_tag}"),
+        matched_accounts: Vec::new(),
+    }
+}

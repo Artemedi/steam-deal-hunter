@@ -1,0 +1,346 @@
+//! Axum route handlers for stores, search, history, and wishlist endpoints.
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::api::{err_resp, slugify_store_id, AppState};
+use crate::db::wishlist::WishlistPriceUpdate;
+use crate::models::{SearchRequest, StoreConfig, WishlistItem};
+use crate::security::validate_public_http_url_syntax;
+
+fn default_terraria() -> String {
+    "Terraria".into()
+}
+
+pub(crate) async fn list_stores(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.service.db.list_stores()))
+}
+
+pub(crate) async fn create_store(
+    State(st): State<AppState>,
+    Json(mut store): Json<StoreConfig>,
+) -> Response {
+    if store.name.trim().is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "Название площадки обязательно.");
+    }
+    store.is_builtin = false;
+    if !matches!(store.kind.as_str(), "custom_html" | "custom_json") {
+        store.kind = "custom_html".into();
+    }
+    if store.url_template.trim().is_empty() {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Для своей площадки нужен URL-шаблон поиска с {query}.",
+        );
+    }
+    if let Err(e) =
+        validate_public_http_url_syntax(&store.url_template.replace("{query}", "Terraria"))
+    {
+        return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+    }
+    let explicit_id = !store.id.trim().is_empty();
+    let mut slug = slugify_store_id(if explicit_id { &store.id } else { &store.name });
+    if let Some(existing) = st.service.db.get_store(&slug) {
+        if existing.is_builtin {
+            return err_resp(
+                StatusCode::CONFLICT,
+                format!(
+                    "Идентификатор '{slug}' зарезервирован встроенной площадкой '{}'.",
+                    existing.name
+                ),
+            );
+        }
+        if explicit_id {
+            return err_resp(
+                StatusCode::CONFLICT,
+                format!("Площадка с идентификатором '{slug}' уже существует."),
+            );
+        }
+        let mut suffix = 2;
+        while st
+            .service
+            .db
+            .get_store(&format!("{slug}_{suffix}"))
+            .is_some()
+        {
+            suffix += 1;
+        }
+        slug = format!("{slug}_{suffix}");
+    }
+    store.id = slug;
+    match st.service.db.upsert_store(&store) {
+        Ok(saved) => Json(saved).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn update_store(
+    State(st): State<AppState>,
+    Path(store_id): Path<String>,
+    Json(mut store): Json<StoreConfig>,
+) -> Response {
+    let Some(existing) = st.service.db.get_store(&store_id) else {
+        return err_resp(StatusCode::NOT_FOUND, "Площадка не найдена.");
+    };
+    store.id = existing.id;
+    store.is_builtin = existing.is_builtin;
+    if existing.is_builtin {
+        store.kind = existing.kind;
+    } else {
+        if !matches!(store.kind.as_str(), "custom_html" | "custom_json") {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "Для пользовательской площадки допустимы только типы custom_html или custom_json.",
+            );
+        }
+        if store.url_template.trim().is_empty() {
+            return err_resp(
+                StatusCode::BAD_REQUEST,
+                "Для своей площадки нужен URL-шаблон поиска с {query}.",
+            );
+        }
+        if let Err(e) =
+            validate_public_http_url_syntax(&store.url_template.replace("{query}", "Terraria"))
+        {
+            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+        }
+    }
+    match st.service.db.upsert_store(&store) {
+        Ok(saved) => Json(saved).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn delete_store(
+    State(st): State<AppState>,
+    Path(store_id): Path<String>,
+) -> Response {
+    if st.service.db.delete_store(&store_id) {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        err_resp(
+            StatusCode::BAD_REQUEST,
+            "Нельзя удалить встроенную площадку или площадка не найдена.",
+        )
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StoreTestReq {
+    store: StoreConfig,
+    #[serde(default = "default_terraria")]
+    query: String,
+}
+
+pub(crate) async fn test_store(
+    State(st): State<AppState>,
+    Json(req): Json<StoreTestReq>,
+) -> Response {
+    if matches!(req.store.kind.as_str(), "custom_html" | "custom_json") {
+        if req.store.url_template.trim().is_empty() {
+            return err_resp(StatusCode::BAD_REQUEST, "Укажите URL-шаблон с {query}.");
+        }
+        if let Err(e) =
+            validate_public_http_url_syntax(&req.store.url_template.replace("{query}", "Terraria"))
+        {
+            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+        }
+    }
+    Json(
+        st.service
+            .test_store(
+                &req.store,
+                if req.query.trim().is_empty() {
+                    "Terraria"
+                } else {
+                    &req.query
+                },
+            )
+            .await,
+    )
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StoreAnalyzeReq {
+    #[serde(default)]
+    url: String,
+    #[serde(default = "default_terraria")]
+    query: String,
+    #[serde(default)]
+    raw_content: Option<String>,
+    #[serde(default)]
+    use_reader_fallback: bool,
+}
+
+pub(crate) async fn analyze_store(
+    State(st): State<AppState>,
+    Json(req): Json<StoreAnalyzeReq>,
+) -> Response {
+    if req.url.trim().is_empty()
+        && req
+            .raw_content
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return err_resp(
+            StatusCode::BAD_REQUEST,
+            "Укажите URL поиска площадки или вставьте HTML/JSON-код.",
+        );
+    }
+    Json(
+        st.service
+            .analyze_store_page(
+                &req.url,
+                &req.query,
+                req.raw_content.as_deref(),
+                req.use_reader_fallback,
+            )
+            .await,
+    )
+    .into_response()
+}
+
+pub(crate) async fn run_search(
+    State(st): State<AppState>,
+    Json(req): Json<SearchRequest>,
+) -> Response {
+    if req.query.trim().is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "Введите название игры.");
+    }
+    Json(st.service.search(&req).await).into_response()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct HistoryQuery {
+    limit: Option<i32>,
+}
+
+pub(crate) async fn list_history(
+    State(st): State<AppState>,
+    Query(q): Query<HistoryQuery>,
+) -> Json<Value> {
+    Json(json!(st.service.db.list_history(q.limit)))
+}
+
+pub(crate) async fn get_history_detail(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+) -> Response {
+    match st.service.db.get_history_detail(id) {
+        Some(r) => Json(r).into_response(),
+        None => err_resp(StatusCode::NOT_FOUND, "Запись истории не найдена."),
+    }
+}
+
+pub(crate) async fn list_wishlist(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.service.db.list_wishlist()))
+}
+
+pub(crate) async fn add_wishlist(
+    State(st): State<AppState>,
+    Json(item): Json<WishlistItem>,
+) -> Response {
+    if item.query.trim().is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "Введите название игры.");
+    }
+    match st.service.db.add_wishlist(&item) {
+        Ok(saved) => Json(saved).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ClearWishlistQuery {
+    account_id: Option<i64>,
+}
+
+pub(crate) async fn clear_wishlist(
+    State(st): State<AppState>,
+    Query(q): Query<ClearWishlistQuery>,
+) -> Json<Value> {
+    let deleted = st.service.db.clear_wishlist(q.account_id);
+    Json(json!({"ok": true, "deleted": deleted, "account_id": q.account_id}))
+}
+
+pub(crate) async fn delete_wishlist(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
+    if st.service.db.delete_wishlist(id) {
+        Json(json!({"ok": true})).into_response()
+    } else {
+        err_resp(StatusCode::NOT_FOUND, "Позиция вишлиста не найдена.")
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CheckWishlistQuery {
+    matcher_mode: Option<String>,
+}
+
+pub(crate) async fn check_wishlist_item(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<CheckWishlistQuery>,
+) -> Response {
+    let Some(target) = st.service.db.get_wishlist_item(id) else {
+        return err_resp(StatusCode::NOT_FOUND, "Позиция вишлиста не найдена.");
+    };
+    let raw = st.service.db.get_raw_settings();
+    let eff_matcher = q
+        .matcher_mode
+        .filter(|m| {
+            matches!(
+                m.as_str(),
+                "hybrid_all" | "openrouter_full" | "deterministic"
+            )
+        })
+        .unwrap_or(raw.default_matcher_mode);
+    let resp = st
+        .service
+        .search(&SearchRequest {
+            query: target.query,
+            account_id: target.account_id,
+            search_mode: "compare_all".into(),
+            custom_regions: Vec::new(),
+            matcher_mode: eff_matcher.clone(),
+            store_ids: None,
+            save_history: false,
+        })
+        .await;
+    let best = [resp.best_standard.as_ref(), resp.best_expanded.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter(|e| e.offer.price_rub.is_some())
+        .min_by(|a, b| {
+            a.offer
+                .price_rub
+                .unwrap_or(1e12)
+                .partial_cmp(&b.offer.price_rub.unwrap_or(1e12))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    let acc_steam = resp
+        .steam_baseline
+        .as_ref()
+        .and_then(|b| b.account_region_price.as_ref());
+    let used_fallback = resp.effective_matcher.contains("fallback")
+        || (eff_matcher != "deterministic" && resp.notice.is_some());
+
+    st.service.db.update_wishlist_price(WishlistPriceUpdate {
+        item_id: id,
+        best_price: best.and_then(|b| b.offer.price_rub),
+        store: best.map(|b| b.offer.source_name.as_str()).unwrap_or(""),
+        url: best.map(|b| b.offer.url.as_str()).unwrap_or(""),
+        region: best.map(|b| b.verdict.region_tag.as_str()).unwrap_or(""),
+        steam_price_rub: acc_steam.and_then(|s| s.price_rub),
+        steam_discount_pct: acc_steam.and_then(|s| s.discount_percent),
+        steam_app_id: resp.steam_app_id,
+        seller: best.and_then(|b| b.offer.seller.as_deref()).unwrap_or(""),
+        delivery: best.map(|b| b.verdict.delivery_type.as_str()).unwrap_or(""),
+        check_fallback: used_fallback,
+    });
+    let updated = st.service.db.get_wishlist_item(id);
+    Json(json!({"item": updated, "search": resp})).into_response()
+}
