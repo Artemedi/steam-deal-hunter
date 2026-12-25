@@ -5,12 +5,25 @@ cd "$(dirname "$0")"
 
 echo "Starting Steam Deal Hunter..."
 
+if [ -x "./steam-deal-hunter" ]; then
+  echo "Using standalone Rust binary: ./steam-deal-hunter"
+  exec ./steam-deal-hunter --host 127.0.0.1 --port 8765 --open "$@"
+fi
+
+if [ -x "./target/release/steam-deal-hunter" ]; then
+  echo "Using compiled Rust binary: ./target/release/steam-deal-hunter"
+  exec ./target/release/steam-deal-hunter --host 127.0.0.1 --port 8765 --open "$@"
+fi
+
+echo "Rust binary not found; falling back to Python backend..."
+
 if command -v uv >/dev/null 2>&1; then
   exec uv run python run.py --host 127.0.0.1 --port 8765 --open "$@"
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "[ERROR] Neither uv nor python3 (3.11+) found in PATH." >&2
+  echo "[ERROR] Neither steam-deal-hunter nor uv/python3 (3.11+) found." >&2
+  echo "Download a native binary from GitHub Releases, or install Python 3.11+ / uv." >&2
   exit 1
 fi
 
