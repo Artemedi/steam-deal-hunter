@@ -1,4 +1,4 @@
-//! Axum REST router exposing all Steam Deal Hunter v0.4.1 API endpoints.
+//! Axum REST router exposing all Steam Deal Hunter v0.4.2 API endpoints.
 
 use std::collections::HashSet;
 
@@ -24,8 +24,8 @@ use crate::security::{localhost_security_guard, SecurityConfig};
 use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
 
-/// Application version matching Python `v0.4.1`.
-pub const APP_VERSION: &str = "0.4.1";
+/// Application version matching Python `v0.4.2`.
+pub const APP_VERSION: &str = "0.4.2";
 
 #[derive(Clone)]
 pub struct AppState {

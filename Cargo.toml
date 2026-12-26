@@ -1,6 +1,6 @@
 [package]
 name = "steam-deal-hunter"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Steam Deal Hunter — 100% Safe Rust single-binary web service with embedded Svelte 5 UI"
 

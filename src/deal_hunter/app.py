@@ -133,7 +133,7 @@ def create_app(
         ensure_uvicorn_file_logging()
         yield
 
-    app = FastAPI(title="Steam Deal Hunter", version="0.4.1", lifespan=_lifespan)
+    app = FastAPI(title="Steam Deal Hunter", version="0.4.2", lifespan=_lifespan)
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
