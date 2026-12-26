@@ -25,8 +25,8 @@ use crate::matchers::normalize::canonicalize_search_query;
 use crate::matchers::rules::{
     account_body_re, account_region_to_cc, bonus_footer_re, evaluate_offer_deterministic,
     expand_custom_regions, expanded_edition_re, find_matching_accounts, hard_prefilter_offer,
-    is_offer_compatible_with_account, needs_llm_review, non_steam_body_line_re, query_targets_dlc,
-    steam_positive_re, strict_non_game_addon_re,
+    is_offer_compatible_with_account, is_unrequested_dlc_pack_or_subtitle, needs_llm_review,
+    non_steam_body_line_re, query_targets_dlc, steam_positive_re, strict_non_game_addon_re,
 };
 use crate::models::{
     round1, EvaluatedOffer, Offer, OfferVerdict, SearchRequest, SearchResponse, SteamAccount,
@@ -639,7 +639,25 @@ impl DealHunterService {
                                 reason: "guard:standalone_ost_or_upgrade".into(),
                                 matched_accounts: Vec::new(),
                             };
-                        } else if vc.is_valid_steam_game
+                        }
+                        if !is_dlc_query && vc.is_valid_steam_game {
+                            if let Some(dlc_reason) =
+                                is_unrequested_dlc_pack_or_subtitle(&query, &o.title)
+                            {
+                                vc = OfferVerdict {
+                                    offer_id: o.offer_id.clone(),
+                                    is_valid_steam_game: false,
+                                    is_compatible_with_account: false,
+                                    edition_tier: "dlc".into(),
+                                    delivery_type: "other".into(),
+                                    region_tag: "OTHER".into(),
+                                    filter_stage: "prefilter".into(),
+                                    reason: format!("guard:{dlc_reason}"),
+                                    matched_accounts: Vec::new(),
+                                };
+                            }
+                        }
+                        if vc.is_valid_steam_game
                             && matches!(vc.region_tag.as_str(), "RU_CIS" | "RU_ONLY" | "GLOBAL")
                         {
                             let blob_l = format!("{} {}", o.title, o.description).to_lowercase();

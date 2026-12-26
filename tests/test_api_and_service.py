@@ -603,3 +603,97 @@ async def test_price_anomaly_falls_back_to_other_steam_region_when_ru_unavailabl
             assert d["best_standard"]["offer"]["offer_id"] == "pl:ok1"
             assert d["account_offers"][0]["offer"]["offer_id"] == "pl:ok1"
             assert d["account_offers"][-1]["offer"]["offer_id"] == "pl:trap"
+
+
+@pytest.mark.asyncio
+async def test_post_llm_guard_rejects_emoji_prefixed_unrequested_subtitle_dlc(tmp_path: Path):
+    from deal_hunter.models import AppSettingsUpdate, OfferVerdict
+
+    fx = FxConverter()
+    app = create_app(db_path=tmp_path / "post_llm_dlc.db", fx_converter=fx)
+    app.state.db.update_settings(
+        AppSettingsUpdate(api_key="sk-test", api_base_url="https://api.example.com/v1", model="fast-model")
+    )
+    steam_rows = [
+        SteamRegionalPrice(
+            region="RU",
+            currency="RUB",
+            app_id=1941540,
+            native_price=2140.0,
+            price_rub=2140.0,
+            title="Mafia: The Old Country",
+            url="https://store.steampowered.com/app/1941540/",
+            available=True,
+        )
+    ]
+    plati_offers = [
+        Offer(
+            offer_id="pl:mafia_dlc",
+            query="Mafia: The Old Country",
+            source="plati",
+            source_name="Plati",
+            title="\ufe0fMafia: The Old Country - Man of Honor STEAM GIFT",
+            price_rub=893.01,
+            url="https://pl/mafia_dlc",
+        ),
+        Offer(
+            offer_id="pl:mafia_base",
+            query="Mafia: The Old Country",
+            source="plati",
+            source_name="Plati",
+            title="Mafia: The Old Country STEAM GIFT RU",
+            price_rub=1999.0,
+            url="https://pl/mafia_base",
+        ),
+    ]
+
+    async def fake_run(query: str, store: StoreConfig, rates: dict[str, float]):
+        if store.id == "steam_official":
+            return [], StoreRunMeta(store_id="steam_official", store_name="Steam", kind="builtin_steam", status="ok", offers_count=0), steam_rows
+        if store.id == "plati":
+            return plati_offers, StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=2), []
+        return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
+
+    async def fake_eval(**kwargs):
+        return {
+            "pl:mafia_dlc": OfferVerdict(
+                offer_id="pl:mafia_dlc",
+                is_valid_steam_game=True,
+                edition_tier="standard",
+                delivery_type="gift",
+                region_tag="RU_CIS",
+                filter_stage="llm",
+                reason="ok",
+            ),
+            "pl:mafia_base": OfferVerdict(
+                offer_id="pl:mafia_base",
+                is_valid_steam_game=True,
+                edition_tier="standard",
+                delivery_type="gift",
+                region_tag="RU_CIS",
+                filter_stage="llm",
+                reason="ok",
+            ),
+        }, {"calls": 1, "retries_429": 0, "errors": 0, "models_used": ["fast-model"], "latency_ms": 5.0}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-SDH-Client": "1"},
+    ) as client:
+        with (
+            patch.object(app.state.service, "_run_store", side_effect=fake_run),
+            patch.object(app.state.service.openrouter, "evaluate_offers", side_effect=fake_eval),
+            patch.object(fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))),
+        ):
+            r = await client.post(
+                "/api/search",
+                json={"query": "Mafia: The Old Country", "matcher_mode": "openrouter_full"},
+            )
+            assert r.status_code == 200
+            d = r.json()
+            rej = {e["offer"]["offer_id"]: e["verdict"] for e in d["rejected_offers"]}
+            assert "pl:mafia_dlc" in rej
+            assert rej["pl:mafia_dlc"]["edition_tier"] == "dlc"
+            assert rej["pl:mafia_dlc"]["reason"] == "guard:unrequested_subtitle_or_dlc"
+            assert d["best_standard"]["offer"]["offer_id"] == "pl:mafia_base"

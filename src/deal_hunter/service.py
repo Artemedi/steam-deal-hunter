@@ -45,6 +45,7 @@ from deal_hunter.matchers.rules import (
     find_matching_accounts,
     hard_prefilter_offer,
     is_offer_compatible_with_account,
+    is_unrequested_dlc_pack_or_subtitle,
     needs_llm_review,
     query_targets_dlc,
 )
@@ -361,6 +362,20 @@ class DealHunterService:
                                     region_tag="OTHER",
                                     filter_stage="prefilter",
                                     reason="guard:standalone_ost_or_upgrade",
+                                )
+                            elif (
+                                not is_dlc_query
+                                and v_cand.is_valid_steam_game
+                                and (dlc_reason := is_unrequested_dlc_pack_or_subtitle(query, o.title or "")) is not None
+                            ):
+                                v_cand = OfferVerdict(
+                                    offer_id=o.offer_id,
+                                    is_valid_steam_game=False,
+                                    edition_tier="dlc",
+                                    delivery_type="other",
+                                    region_tag="OTHER",
+                                    filter_stage="prefilter",
+                                    reason=f"guard:{dlc_reason}",
                                 )
                             elif v_cand.is_valid_steam_game and v_cand.region_tag in ("RU_CIS", "RU_ONLY", "GLOBAL"):
                                 blob_l = f"{o.title} {raw_desc}".lower()

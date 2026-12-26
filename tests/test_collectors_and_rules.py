@@ -230,6 +230,39 @@ def test_universal_dlc_pack_and_unrequested_subtitle():
     assert gr.edition_tier == "dlc"
     assert gr.reason == "unrequested_subtitle_or_dlc"
 
+    # Emoji and variation-selector prefixes must not bypass unrequested subtitle detection
+    achilles = evaluate_offer_deterministic(
+        "Achilles: Survivor",
+        Offer(
+            offer_id="p:ach",
+            query="Achilles: Survivor",
+            source="plati",
+            title="🚀 Achilles: Survivor - The Cursed Necromancer 🤖 Steam Gift",
+            price_rub=92.0,
+            url="https://x",
+        ),
+        allow_dlc=False,
+    )
+    assert achilles.is_valid_steam_game is False
+    assert achilles.edition_tier == "dlc"
+    assert achilles.reason == "unrequested_subtitle_or_dlc"
+
+    mafia = evaluate_offer_deterministic(
+        "Mafia: The Old Country",
+        Offer(
+            offer_id="p:maf",
+            query="Mafia: The Old Country",
+            source="plati",
+            title="\ufe0fMafia: The Old Country - Man of Honor STEAM GIFT",
+            price_rub=893.01,
+            url="https://x",
+        ),
+        allow_dlc=False,
+    )
+    assert mafia.is_valid_steam_game is False
+    assert mafia.edition_tier == "dlc"
+    assert mafia.reason == "unrequested_subtitle_or_dlc"
+
     # Positive guards
     deluxe = evaluate_offer_deterministic(
         "The Mound: Omen of Cthulhu",

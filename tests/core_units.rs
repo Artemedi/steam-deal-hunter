@@ -607,6 +607,31 @@ fn test_universal_dlc_pack_and_unrequested_subtitle() {
     assert_eq!(gr.edition_tier, "dlc");
     assert_eq!(gr.reason, "unrequested_subtitle_or_dlc");
 
+    // Emoji and variation-selector prefixes must not bypass unrequested subtitle detection
+    let achilles = evaluate_offer_deterministic(
+        "Achilles: Survivor",
+        &mk(
+            "🚀 Achilles: Survivor - The Cursed Necromancer 🤖 Steam Gift",
+            92.0,
+        ),
+        Some(false),
+    );
+    assert!(!achilles.is_valid_steam_game);
+    assert_eq!(achilles.edition_tier, "dlc");
+    assert_eq!(achilles.reason, "unrequested_subtitle_or_dlc");
+
+    let mafia = evaluate_offer_deterministic(
+        "Mafia: The Old Country",
+        &mk(
+            "\u{fe0f}Mafia: The Old Country - Man of Honor STEAM GIFT",
+            893.01,
+        ),
+        Some(false),
+    );
+    assert!(!mafia.is_valid_steam_game);
+    assert_eq!(mafia.edition_tier, "dlc");
+    assert_eq!(mafia.reason, "unrequested_subtitle_or_dlc");
+
     // Positive guards: base game, Deluxe Edition, 1 trailing word, and 4-Pack stay valid
     let deluxe = evaluate_offer_deterministic(
         "The Mound: Omen of Cthulhu",

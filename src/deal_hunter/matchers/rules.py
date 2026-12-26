@@ -499,6 +499,65 @@ def _detect_region_tag_deterministic(title: str, clean_desc: str, slug: str) -> 
     return "GLOBAL"
 
 
+_TAIL_ALLOWLIST = {
+    "buy", "new", "hot", "top", "sale", "promo", "vip", "pro", "best", "cheap",
+    "official", "original", "instant", "fast", "auto", "autodelivery", "delivery",
+    "online", "digital", "directors", "cut", "anniversary", "enhanced", "legendary",
+    "premium", "special", "collectors", "collector", "bundle", "collection", "trilogy",
+    "anthology", "franchise", "super", "citizen", "royal", "preorder", "bonus", "free",
+    "worldwide", "global", "russia", "cis", "europe", "turkey", "ukraine", "kazakhstan",
+    "and", "the", "for", "with", "from", "into",
+}
+
+_PACK_WORD_RE = re.compile(r"\bpack\b", re.I)
+_ALLOWED_PACK_RE = re.compile(
+    r"(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super|dual)\s+pack\b)",
+    re.I,
+)
+
+
+def _trim_alnum_tokens(text: str) -> list[str]:
+    out: list[str] = []
+    for raw in text.split():
+        i = 0
+        j = len(raw)
+        while i < j and not raw[i].isalnum():
+            i += 1
+        while j > i and not raw[j - 1].isalnum():
+            j -= 1
+        tok = raw[i:j].lower()
+        if tok:
+            out.append(tok)
+    return out
+
+
+def is_unrequested_dlc_pack_or_subtitle(query: str, title: str) -> str | None:
+    """Detect unrequested DLC/item packs ('... Pack') or unrequested multi-word ASCII subtitles
+    (emoji/variation-selector resilient) when searching for a base game."""
+    if not _PACK_WORD_RE.search(query) and _PACK_WORD_RE.search(title) and not _ALLOWED_PACK_RE.search(title):
+        return "standalone_dlc_pack"
+
+    q_toks = _trim_alnum_tokens(_core(query))
+    if (
+        len(q_toks) >= 2
+        and any(t.isascii() and t.isalpha() for t in q_toks)
+        and not EXPANDED_EDITION_RE.search(title)
+    ):
+        t_toks = _trim_alnum_tokens(_core(title))
+        q_len = len(q_toks)
+        for pos in range(len(t_toks) - q_len + 1):
+            if t_toks[pos : pos + q_len] == q_toks:
+                extra_latin_tail = [
+                    w
+                    for w in t_toks[pos + q_len :]
+                    if len(w) >= 3 and w.isascii() and w.isalpha() and w not in _TAIL_ALLOWLIST
+                ]
+                if len(extra_latin_tail) >= 2:
+                    return "unrequested_subtitle_or_dlc"
+                break
+    return None
+
+
 def evaluate_offer_deterministic(
     query: str,
     offer: Offer,
@@ -637,17 +696,8 @@ def evaluate_offer_deterministic(
                 filter_stage="deterministic",
                 reason="standalone_dlc_title",
             )
-        # Universal "... Pack" rule: reject DLC/item packs when user did not search for "pack",
-        # preserving multi-copy packs (2-Pack..6-Pack) and collection/bundle packs.
-        if (
-            not re.search(r"\bpack\b", query, re.I)
-            and re.search(r"\bpack\b", title, re.I)
-            and not re.search(
-                r"(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super|dual)\s+pack\b)",
-                title,
-                re.I,
-            )
-        ):
+        dlc_reason = is_unrequested_dlc_pack_or_subtitle(query, title)
+        if dlc_reason is not None:
             return OfferVerdict(
                 offer_id=offer.offer_id,
                 is_valid_steam_game=False,
@@ -655,32 +705,8 @@ def evaluate_offer_deterministic(
                 delivery_type="other",
                 region_tag="OTHER",
                 filter_stage="deterministic",
-                reason="standalone_dlc_pack",
+                reason=dlc_reason,
             )
-        # Universal unrequested-subtitle rule for multi-word ASCII games:
-        q_toks = qc.split()
-        if (
-            len(q_toks) >= 2
-            and any(t.isascii() and t.isalpha() for t in q_toks)
-            and not EXPANDED_EDITION_RE.search(title)
-            and tc_cmp.startswith(f"{qc} ")
-        ):
-            tail = tc_cmp[len(qc) + 1 :]
-            extra_latin_tail = [
-                w
-                for w in tail.split()
-                if len(w) >= 3 and w.isascii() and w.isalpha() and w not in _TAIL_ALLOWLIST
-            ]
-            if len(extra_latin_tail) >= 2:
-                return OfferVerdict(
-                    offer_id=offer.offer_id,
-                    is_valid_steam_game=False,
-                    edition_tier="dlc",
-                    delivery_type="other",
-                    region_tag="OTHER",
-                    filter_stage="deterministic",
-                    reason="unrequested_subtitle_or_dlc",
-                )
 
     delivery: DeliveryType = "key"
     if re.search(r"gift|гифт|подарок|подарком", f"{title} {clean_desc}", re.I):
@@ -704,16 +730,6 @@ def evaluate_offer_deterministic(
         reason=f"det_ok:{region_tag}",
     )
 
-
-_TAIL_ALLOWLIST = {
-    "buy", "new", "hot", "top", "sale", "promo", "vip", "pro", "best", "cheap",
-    "official", "original", "instant", "fast", "auto", "autodelivery", "delivery",
-    "online", "digital", "directors", "cut", "anniversary", "enhanced", "legendary",
-    "premium", "special", "collectors", "collector", "bundle", "collection", "trilogy",
-    "anthology", "franchise", "super", "citizen", "royal", "preorder", "bonus", "free",
-    "worldwide", "global", "russia", "cis", "europe", "turkey", "ukraine", "kazakhstan",
-    "and", "the", "for", "with", "from", "into",
-}
 
 _EXPLICIT_GLOBAL_RE = re.compile(
     r"(?:global|worldwide|region\s*free|все\s+страны|\bww\b|\brow\b)",

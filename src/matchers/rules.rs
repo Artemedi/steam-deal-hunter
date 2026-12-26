@@ -674,6 +674,117 @@ pub fn detect_region_tag_deterministic(title: &str, clean_desc: &str, slug: &str
     "GLOBAL"
 }
 
+const TAIL_ALLOWLIST: &[&str] = &[
+    "buy",
+    "new",
+    "hot",
+    "top",
+    "sale",
+    "promo",
+    "vip",
+    "pro",
+    "best",
+    "cheap",
+    "official",
+    "original",
+    "instant",
+    "fast",
+    "auto",
+    "autodelivery",
+    "delivery",
+    "online",
+    "digital",
+    "directors",
+    "cut",
+    "anniversary",
+    "enhanced",
+    "legendary",
+    "premium",
+    "special",
+    "collectors",
+    "collector",
+    "bundle",
+    "collection",
+    "trilogy",
+    "anthology",
+    "franchise",
+    "super",
+    "citizen",
+    "royal",
+    "preorder",
+    "bonus",
+    "free",
+    "worldwide",
+    "global",
+    "russia",
+    "cis",
+    "europe",
+    "turkey",
+    "ukraine",
+    "kazakhstan",
+    "and",
+    "the",
+    "for",
+    "with",
+    "from",
+    "into",
+];
+
+fn trim_alnum_tokens(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Detect unrequested DLC/item packs (`... Pack`) or unrequested multi-word ASCII subtitles
+/// (emoji/variation-selector resilient) when searching for a base game.
+pub fn is_unrequested_dlc_pack_or_subtitle(query: &str, title: &str) -> Option<&'static str> {
+    // Universal "... Pack" rule: reject DLC/item packs when user did not search for "pack",
+    // preserving multi-copy packs (2-Pack..6-Pack) and collection/bundle packs.
+    static PACK_WORD_RE: OnceLock<Regex> = OnceLock::new();
+    static ALLOWED_PACK_RE: OnceLock<Regex> = OnceLock::new();
+    let pack_re = PACK_WORD_RE.get_or_init(|| Regex::new(r"(?i)\bpack\b").unwrap());
+    let allowed_pack_re = ALLOWED_PACK_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super|dual)\s+pack\b)",
+        )
+        .unwrap()
+    });
+    if !pack_re.is_match(query) && pack_re.is_match(title) && !allowed_pack_re.is_match(title) {
+        return Some("standalone_dlc_pack");
+    }
+
+    // Universal unrequested-subtitle rule for multi-word ASCII games:
+    // tokenize after stripping leading/trailing non-alphanumeric chars (emojis, variation selectors)
+    // and check for >= 2 unknown ASCII words immediately after the full core query sequence.
+    let q_toks = trim_alnum_tokens(&core_title(query));
+    if q_toks.len() >= 2
+        && q_toks.iter().any(|t| is_ascii_alpha(t))
+        && !expanded_edition_re().is_match(title)
+    {
+        let t_toks = trim_alnum_tokens(&core_title(title));
+        if let Some(pos) = t_toks
+            .windows(q_toks.len())
+            .position(|w| w == q_toks.as_slice())
+        {
+            let extra_latin_tail = t_toks[pos + q_toks.len()..]
+                .iter()
+                .filter(|w| {
+                    w.len() >= 3 && is_ascii_alpha(w) && !TAIL_ALLOWLIST.contains(&w.as_str())
+                })
+                .count();
+            if extra_latin_tail >= 2 {
+                return Some("unrequested_subtitle_or_dlc");
+            }
+        }
+    }
+    None
+}
+
 /// Evaluate an offer deterministically without calling an LLM.
 pub fn evaluate_offer_deterministic(
     query: &str,
@@ -836,103 +947,14 @@ pub fn evaluate_offer_deterministic(
                 "standalone_dlc_title".into(),
             );
         }
-        // Universal "... Pack" rule: reject DLC/item packs when user did not search for "pack",
-        // preserving multi-copy packs (2-Pack..6-Pack) and collection/bundle packs.
-        static PACK_WORD_RE: OnceLock<Regex> = OnceLock::new();
-        static ALLOWED_PACK_RE: OnceLock<Regex> = OnceLock::new();
-        let pack_re = PACK_WORD_RE.get_or_init(|| Regex::new(r"(?i)\bpack\b").unwrap());
-        let allowed_pack_re = ALLOWED_PACK_RE.get_or_init(|| {
-            Regex::new(
-                r"(?i)(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super|dual)\s+pack\b)",
-            )
-            .unwrap()
-        });
-        if !pack_re.is_match(query) && pack_re.is_match(title) && !allowed_pack_re.is_match(title) {
+        if let Some(dlc_reason) = is_unrequested_dlc_pack_or_subtitle(query, title) {
             return reject_verdict(
                 &offer.offer_id,
                 "deterministic",
                 "other",
                 "dlc",
-                "standalone_dlc_pack".into(),
+                dlc_reason.into(),
             );
-        }
-        // Universal unrequested-subtitle rule for multi-word ASCII games:
-        // if title starts with full core query followed by >= 2 unknown Latin words (not edition/marketing),
-        // treat as unrequested DLC/expansion/spin-off instead of Standard base game.
-        const TAIL_ALLOWLIST: &[&str] = &[
-            "buy",
-            "new",
-            "hot",
-            "top",
-            "sale",
-            "promo",
-            "vip",
-            "pro",
-            "best",
-            "cheap",
-            "official",
-            "original",
-            "instant",
-            "fast",
-            "auto",
-            "autodelivery",
-            "delivery",
-            "online",
-            "digital",
-            "directors",
-            "cut",
-            "anniversary",
-            "enhanced",
-            "legendary",
-            "premium",
-            "special",
-            "collectors",
-            "collector",
-            "bundle",
-            "collection",
-            "trilogy",
-            "anthology",
-            "franchise",
-            "super",
-            "citizen",
-            "royal",
-            "preorder",
-            "bonus",
-            "free",
-            "worldwide",
-            "global",
-            "russia",
-            "cis",
-            "europe",
-            "turkey",
-            "ukraine",
-            "kazakhstan",
-            "and",
-            "the",
-            "for",
-            "with",
-            "from",
-            "into",
-        ];
-        if qc.split_whitespace().count() >= 2
-            && qc.split_whitespace().any(is_ascii_alpha)
-            && !expanded_edition_re().is_match(title)
-        {
-            if let Some(tail) = tc_cmp.strip_prefix(&format!("{qc} ")) {
-                let extra_latin_tail = tail
-                    .split_whitespace()
-                    .filter(|&w| w.len() >= 3 && is_ascii_alpha(w) && !TAIL_ALLOWLIST.contains(&w))
-                    .count();
-                if extra_latin_tail >= 2 {
-                    return reject_verdict(
-                        &offer.offer_id,
-                        "deterministic",
-                        "other",
-                        "dlc",
-                        "unrequested_subtitle_or_dlc".into(),
-                    );
-                }
-            }
         }
     }
     static GIFT_RE: OnceLock<Regex> = OnceLock::new();
