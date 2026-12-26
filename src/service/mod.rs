@@ -24,7 +24,7 @@ use crate::matchers::llm::{is_local_url, sanitize_log, LlmMeta, OpenRouterClient
 use crate::matchers::normalize::canonicalize_search_query;
 use crate::matchers::rules::{
     account_body_re, account_region_to_cc, bonus_footer_re, evaluate_offer_deterministic,
-    expand_custom_regions, find_matching_accounts, hard_prefilter_offer,
+    expand_custom_regions, expanded_edition_re, find_matching_accounts, hard_prefilter_offer,
     is_offer_compatible_with_account, needs_llm_review, non_steam_body_line_re, query_targets_dlc,
     steam_positive_re, strict_non_game_addon_re,
 };
@@ -650,6 +650,13 @@ impl DealHunterService {
                                 vc.region_tag = "CIS_NO_RU".into();
                             }
                         }
+                        if vc.is_valid_steam_game
+                            && vc.edition_tier == "expanded"
+                            && !expanded_edition_re().is_match(&o.title)
+                            && !expanded_edition_re().is_match(&clean_desc)
+                        {
+                            vc.edition_tier = "standard".into();
+                        }
                         vc
                     } else {
                         evaluate_offer_deterministic(&query, o, Some(is_dlc_query))
@@ -775,6 +782,13 @@ impl DealHunterService {
         }
 
         let baseline_rub = acc_steam_row.and_then(|r| r.price_rub).filter(|&p| p > 0.0);
+        let cheapest_steam_rub = available_steam
+            .iter()
+            .filter_map(|r| r.price_rub)
+            .filter(|&p| p > 0.0)
+            .reduce(f64::min);
+        let anomaly_base_rub = baseline_rub.or(cheapest_steam_rub);
+
         if let Some(base) = baseline_rub {
             for eo in account_offers
                 .iter_mut()
@@ -788,8 +802,16 @@ impl DealHunterService {
                     }
                 }
             }
-            // Lone >80% price anomaly guard (checked for both account_offers and other_region_offers)
-            if base >= 200.0 {
+        }
+        // Lone price anomaly guard (uses account Steam baseline when available, or cheapest
+        // other official Steam region as fallback when the game is delisted in account region).
+        if let Some(abase) = anomaly_base_rub {
+            if abase >= 200.0 {
+                let (drop_thr, confirm_pct, confirm_mult) = if baseline_rub.is_some() {
+                    (-80.0, -75.0, 2.5)
+                } else {
+                    (-65.0, -60.0, 2.2)
+                };
                 let mark_anomalies = |list: &mut [EvaluatedOffer]| {
                     let snapshot: Vec<(String, f64, f64)> = list
                         .iter()
@@ -797,22 +819,22 @@ impl DealHunterService {
                             if e.offer.source == "steam_official" {
                                 return None;
                             }
-                            Some((
-                                e.offer.offer_id.clone(),
-                                e.offer.price_rub?,
-                                e.vs_steam_pct?,
-                            ))
+                            let p = e.offer.price_rub?;
+                            let pct = ((p - abase) / abase) * 100.0;
+                            Some((e.offer.offer_id.clone(), p, pct))
                         })
                         .collect();
                     for e in list.iter_mut() {
                         if e.offer.source == "steam_official" {
                             continue;
                         }
-                        if let (Some(p), Some(pct)) = (e.offer.price_rub, e.vs_steam_pct) {
-                            if pct <= -80.0 {
+                        if let Some(p) = e.offer.price_rub {
+                            let pct = ((p - abase) / abase) * 100.0;
+                            if pct <= drop_thr {
                                 let confirmed = snapshot.iter().any(|(oid, op, opct)| {
                                     oid != &e.offer.offer_id
-                                        && (*opct <= -75.0 || (p > 0.0 && *op <= p * 2.5))
+                                        && (*opct <= confirm_pct
+                                            || (p > 0.0 && *op <= p * confirm_mult))
                                 });
                                 if !confirmed {
                                     e.price_anomaly = true;
@@ -839,7 +861,7 @@ impl DealHunterService {
                 })
                 .filter_map(|e| e.offer.price_rub)
                 .reduce(f64::min);
-            let base_floor = [min_std_rub, baseline_rub]
+            let base_floor = [min_std_rub, anomaly_base_rub]
                 .into_iter()
                 .flatten()
                 .filter(|&p| p >= 200.0)

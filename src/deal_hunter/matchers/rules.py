@@ -129,9 +129,10 @@ STRICT_NON_GAME_ADDON_RE = re.compile(
 )
 
 EXPANDED_EDITION_RE = re.compile(
-    r"\b(?:ultimate|deluxe|goty|game\s+of\s+the\s+year|complete|royal|gold|"
+    r"(?:\b(?:ultimate|deluxe|goty|game\s+of\s+the\s+year|complete|royal|gold|"
     r"definitive|super\s+citizen|super\s+edition|collector'?s?|special\s+edition|"
-    r"shadow\s+of\s+the\s+erdtree\s+edition|4[\s-]?pack)\b",
+    r"anniversary|legendary|premium|director'?s?\s+cut|enhanced|supporter|founder'?s?|"
+    r"shadow\s+of\s+the\s+erdtree\s+edition|4[\s-]?pack)\b|\+\s*(?:\d+\s*)?dlc\b)",
     re.I,
 )
 
@@ -642,7 +643,7 @@ def evaluate_offer_deterministic(
             not re.search(r"\bpack\b", query, re.I)
             and re.search(r"\bpack\b", title, re.I)
             and not re.search(
-                r"(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super)\s+pack\b)",
+                r"(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super|dual)\s+pack\b)",
                 title,
                 re.I,
             )

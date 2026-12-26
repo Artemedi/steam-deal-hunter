@@ -510,6 +510,7 @@ async def test_expanded_edition_cheaper_than_base_is_demoted_to_dlc(tmp_path: Pa
         Offer(offer_id="pl:sup", query="over the hill", source="plati", source_name="Plati", title="over the hill - Supporter Edition Steam Gift RU", price_rub=372.0, url="https://pl/1"),
         Offer(offer_id="rt:std", query="over the hill", source="igrovoy_rt", source_name="RT", title="over the hill", price_rub=630.0, url="https://rt/2"),
         Offer(offer_id="rt:dlx", query="over the hill", source="igrovoy_rt", source_name="RT", title="over the hill - Deluxe Edition", price_rub=858.0, url="https://rt/3"),
+        Offer(offer_id="pl:halluc", query="over the hill", source="plati", source_name="Plati", title="over the hill✅STEAM GIFT AUTO✅RU+МИР", price_rub=859.0, url="https://pl/2"),
     ]
 
     async def fake_run(query: str, store: StoreConfig, rates: dict[str, float]):
@@ -532,6 +533,7 @@ async def test_expanded_edition_cheaper_than_base_is_demoted_to_dlc(tmp_path: Pa
             "pl:sup": OfferVerdict(offer_id="pl:sup", is_valid_steam_game=True, edition_tier="expanded", delivery_type="gift", region_tag="RU_CIS", filter_stage="llm", reason="ok"),
             "rt:std": OfferVerdict(offer_id="rt:std", is_valid_steam_game=True, edition_tier="standard", delivery_type="key", region_tag="GLOBAL", filter_stage="llm", reason="ok"),
             "rt:dlx": OfferVerdict(offer_id="rt:dlx", is_valid_steam_game=True, edition_tier="expanded", delivery_type="key", region_tag="GLOBAL", filter_stage="llm", reason="ok"),
+            "pl:halluc": OfferVerdict(offer_id="pl:halluc", is_valid_steam_game=True, edition_tier="expanded", delivery_type="gift", region_tag="RU_CIS", filter_stage="llm", reason="ok"),
         }, {"calls": 1, "retries_429": 0, "errors": 0, "models_used": ["fast-model"], "latency_ms": 5.0}
 
     async with httpx.AsyncClient(
@@ -558,3 +560,46 @@ async def test_expanded_edition_cheaper_than_base_is_demoted_to_dlc(tmp_path: Pa
             assert "rt:std" in acc_ids
             assert "rt:dlx" in acc_ids
             assert "rt:sup" not in acc_ids
+            halluc_eval = next(e for e in d["account_offers"] if e["offer"]["offer_id"] == "pl:halluc")
+            assert halluc_eval["verdict"]["edition_tier"] == "standard"
+
+
+@pytest.mark.asyncio
+async def test_price_anomaly_falls_back_to_other_steam_region_when_ru_unavailable(tmp_path: Path):
+    fx = FxConverter()
+    app = create_app(db_path=tmp_path / "ng4.db", fx_converter=fx)
+    steam_rows = [
+        SteamRegionalPrice(region="RU", currency="RUB", app_id=2627260, native_price=None, price_rub=None, title="", available=False),
+        SteamRegionalPrice(region="UA", currency="UAH", app_id=2627260, native_price=999.0, price_rub=2093.0, title="NINJA GAIDEN 4", url="https://store.steampowered.com/app/2627260/", available=True),
+        SteamRegionalPrice(region="KZ", currency="KZT", app_id=2627260, native_price=12000.0, price_rub=2318.0, title="NINJA GAIDEN 4", url="https://store.steampowered.com/app/2627260/", available=True),
+    ]
+    plati_offers = [
+        Offer(offer_id="pl:trap", query="NINJA GAIDEN 4", source="plati", source_name="Plati", title="NINJA GAIDEN 4 | Steam Gift", price_rub=657.0, url="https://pl/trap"),
+        Offer(offer_id="pl:ok1", query="NINJA GAIDEN 4", source="plati", source_name="Plati", title="NINJA GAIDEN 4 Steam Gift RU", price_rub=2043.0, url="https://pl/ok1"),
+        Offer(offer_id="pl:ok2", query="NINJA GAIDEN 4", source="plati", source_name="Plati", title="NINJA GAIDEN 4 Steam Gift RU", price_rub=2044.0, url="https://pl/ok2"),
+    ]
+
+    async def fake_run(query: str, store: StoreConfig, rates: dict[str, float]):
+        if store.id == "steam_official":
+            return [], StoreRunMeta(store_id="steam_official", store_name="Steam", kind="builtin_steam", status="ok", offers_count=0), steam_rows
+        if store.id == "plati":
+            return plati_offers, StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=3), []
+        return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-SDH-Client": "1"},
+    ) as client:
+        with (
+            patch.object(app.state.service, "_run_store", side_effect=fake_run),
+            patch.object(fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))),
+        ):
+            r = await client.post("/api/search", json={"query": "NINJA GAIDEN 4", "matcher_mode": "deterministic"})
+            assert r.status_code == 200
+            d = r.json()
+            trap = next(e for e in d["account_offers"] if e["offer"]["offer_id"] == "pl:trap")
+            assert trap["price_anomaly"] is True
+            assert d["best_standard"]["offer"]["offer_id"] == "pl:ok1"
+            assert d["account_offers"][0]["offer"]["offer_id"] == "pl:ok1"
+            assert d["account_offers"][-1]["offer"]["offer_id"] == "pl:trap"

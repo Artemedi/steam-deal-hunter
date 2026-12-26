@@ -144,13 +144,14 @@ pub fn strict_non_game_addon_re() -> &'static Regex {
     })
 }
 
-fn expanded_edition_re() -> &'static Regex {
+pub fn expanded_edition_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?i)\b(?:ultimate|deluxe|goty|game\s+of\s+the\s+year|complete|royal|gold|",
+            r"(?i)(?:\b(?:ultimate|deluxe|goty|game\s+of\s+the\s+year|complete|royal|gold|",
             r"definitive|super\s+citizen|super\s+edition|collector'?s?|special\s+edition|",
-            r"shadow\s+of\s+the\s+erdtree\s+edition|4[\s-]?pack)\b"
+            r"anniversary|legendary|premium|director'?s?\s+cut|enhanced|supporter|founder'?s?|",
+            r"shadow\s+of\s+the\s+erdtree\s+edition|4[\s-]?pack)\b|\+\s*(?:\d+\s*)?dlc\b)"
         ))
         .unwrap()
     })
@@ -842,7 +843,7 @@ pub fn evaluate_offer_deterministic(
         let pack_re = PACK_WORD_RE.get_or_init(|| Regex::new(r"(?i)\bpack\b").unwrap());
         let allowed_pack_re = ALLOWED_PACK_RE.get_or_init(|| {
             Regex::new(
-                r"(?i)(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super)\s+pack\b)",
+                r"(?i)(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super|dual)\s+pack\b)",
             )
             .unwrap()
         });

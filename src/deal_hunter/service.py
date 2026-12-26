@@ -35,6 +35,7 @@ from deal_hunter.matchers.openrouter import OpenRouterClient, _sanitize, is_loca
 from deal_hunter.matchers.rules import (
     ACCOUNT_BODY_RE,
     BONUS_FOOTER_RE,
+    EXPANDED_EDITION_RE,
     NON_STEAM_BODY_LINE_RE,
     STEAM_POSITIVE_RE,
     STRICT_NON_GAME_ADDON_RE,
@@ -368,6 +369,13 @@ class DealHunterService:
                                     and "варианты региона:" not in blob_l
                                 ):
                                     v_cand.region_tag = "CIS_NO_RU"
+                            if (
+                                v_cand.is_valid_steam_game
+                                and v_cand.edition_tier == "expanded"
+                                and not EXPANDED_EDITION_RE.search(o.title or "")
+                                and not EXPANDED_EDITION_RE.search(clean_desc)
+                            ):
+                                v_cand.edition_tier = "standard"
                             verdict_map[o.offer_id] = v_cand
                         else:
                             verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
@@ -474,6 +482,12 @@ class DealHunterService:
             else None
         )
         baseline_rub = float(acc_steam_row.price_rub) if acc_steam_row and acc_steam_row.price_rub is not None else None
+        cheapest_steam_rub = (
+            float(cheapest_steam_row.price_rub)
+            if cheapest_steam_row and cheapest_steam_row.price_rub is not None and float(cheapest_steam_row.price_rub) > 0
+            else None
+        )
+        anomaly_base_rub = baseline_rub if (baseline_rub is not None and baseline_rub > 0) else cheapest_steam_rub
 
         if baseline_rub is not None and baseline_rub > 0:
             for eo in account_offers + other_region_offers:
@@ -482,21 +496,26 @@ class DealHunterService:
                     eo.vs_steam_rub = round(diff, 1)
                     eo.vs_steam_pct = round((diff / baseline_rub) * 100.0, 1)
 
-        # Lone price anomaly guard: flag offers >80% below Steam ONLY when unconfirmed by a 2nd offer/store
-        if baseline_rub is not None and baseline_rub >= 200.0:
+        # Lone price anomaly guard (uses account Steam baseline when available, or cheapest
+        # other official Steam region as fallback when the game is delisted in account region).
+        if anomaly_base_rub is not None and anomaly_base_rub >= 200.0:
+            has_acc_base = baseline_rub is not None and baseline_rub > 0
+            drop_thr = -80.0 if has_acc_base else -65.0
+            confirm_pct = -75.0 if has_acc_base else -60.0
+            confirm_mult = 2.5 if has_acc_base else 2.2
             for offer_list in (account_offers, other_region_offers):
                 tp_list = [
-                    e for e in offer_list
-                    if e.offer.source != "steam_official" and e.offer.price_rub is not None and e.vs_steam_pct is not None
+                    (e, float(e.offer.price_rub), ((float(e.offer.price_rub) - anomaly_base_rub) / anomaly_base_rub) * 100.0)
+                    for e in offer_list
+                    if e.offer.source != "steam_official" and e.offer.price_rub is not None
                 ]
-                for e in tp_list:
-                    if e.vs_steam_pct is not None and e.vs_steam_pct <= -80.0:
-                        p = float(e.offer.price_rub or 0)
+                for e, p, pct in tp_list:
+                    if pct <= drop_thr:
                         confirming = [
-                            other for other in tp_list
+                            other
+                            for other, op, opct in tp_list
                             if other.offer.offer_id != e.offer.offer_id
-                            and other.vs_steam_pct is not None
-                            and (other.vs_steam_pct <= -75.0 or (p > 0 and float(other.offer.price_rub or 0) <= p * 2.5))
+                            and (opct <= confirm_pct or (p > 0 and op <= p * confirm_mult))
                         ]
                         if not confirming:
                             e.price_anomaly = True
@@ -513,7 +532,7 @@ class DealHunterService:
                 and e.offer.price_rub is not None
                 and float(e.offer.price_rub) > 0.0
             ]
-            floor_candidates = [p for p in ([min(std_prices)] if std_prices else []) + ([baseline_rub] if baseline_rub is not None else []) if p >= 200.0]
+            floor_candidates = [p for p in ([min(std_prices)] if std_prices else []) + ([anomaly_base_rub] if anomaly_base_rub is not None else []) if p >= 200.0]
             if floor_candidates:
                 threshold = min(floor_candidates) * 0.70
 
