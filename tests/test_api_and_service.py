@@ -394,3 +394,83 @@ async def test_lone_price_anomaly_excluded_but_confirmed_deep_discount_kept(tmp_
             low1_eval = next(e for e in d2["account_offers"] if e["offer"]["offer_id"] == "plati:low1")
             assert low1_eval["price_anomaly"] is False
             assert d2["best_standard"]["offer"]["offer_id"] == "plati:low1"
+
+
+@pytest.mark.asyncio
+async def test_wishlist_check_batch_packs_multi_game_llm_and_chunks(tmp_path: Path):
+    fx = FxConverter()
+    app = create_app(db_path=tmp_path / "batch.db", fx_converter=fx)
+    from deal_hunter.models import AppSettingsUpdate, OfferVerdict
+
+    app.state.db.update_settings(
+        AppSettingsUpdate(api_key="sk-test", api_base_url="https://api.example.com/v1", model="fast-model")
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-SDH-Client": "1"},
+    ) as client:
+        w1 = (await client.post("/api/wishlist", json={"query": "AlphaGame"})).json()
+        w2 = (await client.post("/api/wishlist", json={"query": "BetaGame"})).json()
+
+        async def fake_run_store(query: str, store: StoreConfig, rates: dict[str, float]):
+            if store.id == "plati":
+                return [
+                    Offer(
+                        offer_id=f"plati:{query}:1",
+                        query=query,
+                        source="plati",
+                        source_name="Plati",
+                        title=f"{query} Steam Key",
+                        description="Быстро.",
+                        price_rub=500.0,
+                        url=f"https://plati.market/itm/{query}",
+                    )
+                ], StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=1), []
+            return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
+
+        async def fake_multi(games, **kwargs):
+            # Both games packed into one multi-game call
+            assert len(games) == 2
+            return [
+                {
+                    "plati:AlphaGame:1": OfferVerdict(
+                        offer_id="plati:AlphaGame:1",
+                        is_valid_steam_game=True,
+                        edition_tier="standard",
+                        delivery_type="key",
+                        region_tag="GLOBAL",
+                        filter_stage="llm",
+                        reason="ok",
+                    )
+                },
+                {
+                    "plati:BetaGame:1": OfferVerdict(
+                        offer_id="plati:BetaGame:1",
+                        is_valid_steam_game=True,
+                        edition_tier="standard",
+                        delivery_type="key",
+                        region_tag="RU_CIS",
+                        filter_stage="llm",
+                        reason="ok",
+                    )
+                },
+            ], {"calls": 1, "retries_429": 0, "errors": 0, "models_used": ["fast-model"], "latency_ms": 12.0}
+
+        with (
+            patch.object(app.state.service, "_run_store", side_effect=fake_run_store),
+            patch.object(app.state.service.openrouter, "evaluate_offers_multi_game", side_effect=fake_multi) as mock_multi,
+            patch.object(fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))),
+        ):
+            r = await client.post(
+                "/api/wishlist/check-batch",
+                json={"item_ids": [w1["id"], w2["id"]], "matcher_mode": "hybrid_all"},
+            )
+            assert r.status_code == 200
+            data = r.json()
+            assert len(data["results"]) == 2
+            assert mock_multi.await_count == 1
+            by_id = {x["item_id"]: x for x in data["results"]}
+            assert by_id[w1["id"]]["item"]["last_best_price_rub"] == 500.0
+            assert by_id[w2["id"]]["item"]["last_best_region"] == "RU_CIS"

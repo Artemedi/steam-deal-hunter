@@ -358,3 +358,96 @@ pub(crate) async fn check_wishlist_item(
     let updated = st.service.db.get_wishlist_item(id);
     Json(json!({"item": updated, "search": resp})).into_response()
 }
+
+#[derive(Deserialize)]
+pub(crate) struct WishlistBatchCheckRequest {
+    item_ids: Vec<i64>,
+    matcher_mode: Option<String>,
+}
+
+pub(crate) async fn check_wishlist_batch(
+    State(st): State<AppState>,
+    Json(body): Json<WishlistBatchCheckRequest>,
+) -> Response {
+    let ids: Vec<i64> = body.item_ids.into_iter().take(8).collect();
+    if ids.is_empty() {
+        return Json(json!({"results": []})).into_response();
+    }
+    let raw = st.service.db.get_raw_settings();
+    let eff_matcher = body
+        .matcher_mode
+        .filter(|m| {
+            matches!(
+                m.as_str(),
+                "hybrid_all" | "openrouter_full" | "deterministic"
+            )
+        })
+        .unwrap_or(raw.default_matcher_mode);
+
+    let mut targets = Vec::new();
+    for id in ids {
+        if let Some(t) = st.service.db.get_wishlist_item(id) {
+            targets.push(t);
+        }
+    }
+    if targets.is_empty() {
+        return Json(json!({"results": []})).into_response();
+    }
+    let reqs: Vec<SearchRequest> = targets
+        .iter()
+        .map(|target| SearchRequest {
+            query: target.query.clone(),
+            account_id: target.account_id,
+            search_mode: "compare_all".into(),
+            custom_regions: Vec::new(),
+            matcher_mode: eff_matcher.clone(),
+            store_ids: None,
+            save_history: false,
+        })
+        .collect();
+    let responses = st.service.search_batch(&reqs).await;
+    let mut results = Vec::with_capacity(responses.len());
+    for (target, resp) in targets.into_iter().zip(responses) {
+        let Some(item_id) = target.id else {
+            continue;
+        };
+        let best = [resp.best_standard.as_ref(), resp.best_expanded.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|e| e.offer.price_rub.is_some())
+            .min_by(|a, b| {
+                a.offer
+                    .price_rub
+                    .unwrap_or(1e12)
+                    .partial_cmp(&b.offer.price_rub.unwrap_or(1e12))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+        let acc_steam = resp
+            .steam_baseline
+            .as_ref()
+            .and_then(|b| b.account_region_price.as_ref());
+        let used_fallback = resp.effective_matcher.contains("fallback")
+            || (eff_matcher != "deterministic" && resp.notice.is_some());
+
+        st.service.db.update_wishlist_price(WishlistPriceUpdate {
+            item_id,
+            best_price: best.and_then(|b| b.offer.price_rub),
+            store: best.map(|b| b.offer.source_name.as_str()).unwrap_or(""),
+            url: best.map(|b| b.offer.url.as_str()).unwrap_or(""),
+            region: best.map(|b| b.verdict.region_tag.as_str()).unwrap_or(""),
+            steam_price_rub: acc_steam.and_then(|s| s.price_rub),
+            steam_discount_pct: acc_steam.and_then(|s| s.discount_percent),
+            steam_app_id: resp.steam_app_id,
+            seller: best.and_then(|b| b.offer.seller.as_deref()).unwrap_or(""),
+            delivery: best.map(|b| b.verdict.delivery_type.as_str()).unwrap_or(""),
+            check_fallback: used_fallback,
+        });
+        let updated = st.service.db.get_wishlist_item(item_id);
+        results.push(json!({
+            "item_id": item_id,
+            "item": updated,
+            "search": resp,
+        }));
+    }
+    Json(json!({"results": results})).into_response()
+}

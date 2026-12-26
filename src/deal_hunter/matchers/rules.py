@@ -658,3 +658,70 @@ def evaluate_offer_deterministic(
         filter_stage="deterministic",
         reason=f"det_ok:{region_tag}",
     )
+
+
+_EXPLICIT_GLOBAL_RE = re.compile(
+    r"(?:global|worldwide|region\s*free|все\s+страны|\bww\b|\brow\b)",
+    re.I,
+)
+
+_AMBIGUOUS_GRAY_ZONE_RE = re.compile(
+    r"(?:выбор\s+региона|варианты|кроме|без\s+рф|"
+    r"аккаунт|account|офф?лайн|offline|логин|почт|аренда|"
+    r"\bdlc\b|season|upgrade|deluxe|ultimate|gold)",
+    re.I,
+)
+
+
+def needs_llm_review(
+    query: str,
+    offer: Offer,
+    det: OfferVerdict,
+    baseline_rub: float | None = None,
+) -> bool:
+    """Return True when an offer is ambiguous ('gray zone') and should be reviewed by the LLM
+    in `hybrid_all` mode. High-confidence rejects and clean 'green-zone' accepts skip the LLM."""
+    if offer.source == "steam_official" or det.filter_stage == "prefilter":
+        return False
+
+    if not det.is_valid_steam_game:
+        reason = det.reason or ""
+        if reason.startswith(
+            (
+                "body_account",
+                "wrong_platform:",
+                "standalone_ost_or_upgrade",
+                "standalone_dlc",
+                "missing_query_subtitle",
+                "different_game_title",
+            )
+        ):
+            return False
+        if reason.startswith("low_similarity:"):
+            try:
+                if float(reason.split(":", 1)[1].strip()) < 60.0:
+                    return False
+            except ValueError:
+                pass
+        return True
+
+    # 1. Price sanity vs Steam baseline (not suspiciously cheap <= -65%)
+    if baseline_rub is None or offer.price_rub is None or baseline_rub < 200.0 or offer.price_rub < baseline_rub * 0.35:
+        return True
+
+    # 2. Strong title match
+    qc = _core(query)
+    tc = _core(offer.title or "")
+    if not qc or not tc or fuzz.token_set_ratio(qc, tc) < 96.0 or fuzz.ratio(qc, tc) < 80.0:
+        return True
+
+    # 3. Explicit region (not silent fallback to GLOBAL)
+    blob = f"{offer.title or ''} {offer.description or ''}"
+    if det.region_tag == "GLOBAL" and not _EXPLICIT_GLOBAL_RE.search(blob):
+        return True
+
+    # 4. Short, clean text without ambiguous triggers
+    if len(offer.description or "") > 220 or _AMBIGUOUS_GRAY_ZONE_RE.search(blob):
+        return True
+
+    return False

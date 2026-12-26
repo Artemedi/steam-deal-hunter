@@ -27,7 +27,7 @@ use steam_deal_hunter::matchers::llm::{extract_json_obj, parse_retry_after};
 use steam_deal_hunter::matchers::normalize::{canonicalize_search_query, normalize_game_title};
 use steam_deal_hunter::matchers::rules::{
     evaluate_offer_deterministic, hard_prefilter_offer, is_offer_compatible_with_account,
-    is_region_compatible,
+    is_region_compatible, needs_llm_review,
 };
 use steam_deal_hunter::matchers::soa_scorer::{
     fuzz_ratio, fuzz_token_set_ratio, fuzz_token_sort_ratio, SoaOfferBatch,
@@ -529,4 +529,44 @@ fn test_compound_plural_accounts_and_utf8_apostrophe() {
     assert!(!is_exact_steam_game("Starfield", "Star Fields", "game"));
     assert!(!is_exact_steam_game("Star Field", "Star Fields", "game"));
     assert!(is_exact_steam_game("Starfield", "Starfield", "game"));
+}
+
+#[test]
+fn test_needs_llm_review_gray_zone() {
+    let mk = |title: &str, desc: &str, price: f64| Offer {
+        offer_id: "plati:gz".into(),
+        source: "plati".into(),
+        title: title.into(),
+        description: desc.into(),
+        price_rub: Some(price),
+        url: "https://plati.market/itm/7".into(),
+        ..Default::default()
+    };
+
+    // Clean green-zone accept -> skips LLM
+    let green = mk("Returnal Steam Gift RU", "Автодоставка.", 1500.0);
+    let vg = evaluate_offer_deterministic("Returnal", &green, Some(false));
+    assert!(!needs_llm_review("Returnal", &green, &vg, Some(2000.0)));
+
+    // Suspiciously cheap (<= -65%) -> goes to LLM
+    let cheap = mk("Returnal Steam Gift RU", "Автодоставка.", 200.0);
+    let vc = evaluate_offer_deterministic("Returnal", &cheap, Some(false));
+    assert!(needs_llm_review("Returnal", &cheap, &vc, Some(2000.0)));
+
+    // Silent default GLOBAL (no explicit region keyword) -> goes to LLM
+    let silent = mk("Returnal Steam Key", "Быстрая доставка", 1500.0);
+    let vs = evaluate_offer_deterministic("Returnal", &silent, Some(false));
+    assert_eq!(vs.region_tag, "GLOBAL");
+    assert!(needs_llm_review("Returnal", &silent, &vs, Some(2000.0)));
+
+    // Long description -> goes to LLM
+    let long_desc = mk("Returnal Steam Gift RU", &"a".repeat(250), 1500.0);
+    let vl = evaluate_offer_deterministic("Returnal", &long_desc, Some(false));
+    assert!(needs_llm_review("Returnal", &long_desc, &vl, Some(2000.0)));
+
+    // Clear deterministic reject -> skips LLM
+    let dlc = mk("Returnal - Soundtrack OST Steam Key", "", 200.0);
+    let vd = evaluate_offer_deterministic("Returnal", &dlc, Some(false));
+    assert!(!vd.is_valid_steam_game);
+    assert!(!needs_llm_review("Returnal", &dlc, &vd, Some(2000.0)));
 }

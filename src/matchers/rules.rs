@@ -866,3 +866,80 @@ pub fn evaluate_offer_deterministic(
         matched_accounts: Vec::new(),
     }
 }
+
+/// Return `true` when an offer is ambiguous ("gray zone") and should be reviewed by the LLM
+/// in `hybrid_all` mode. High-confidence rejects and clean "green-zone" accepts skip the LLM.
+pub fn needs_llm_review(
+    query: &str,
+    offer: &Offer,
+    det: &OfferVerdict,
+    baseline_rub: Option<f64>,
+) -> bool {
+    if offer.source == "steam_official" || det.filter_stage == "prefilter" {
+        return false;
+    }
+    if !det.is_valid_steam_game {
+        if det.reason.starts_with("body_account")
+            || det.reason.starts_with("wrong_platform:")
+            || det.reason.starts_with("standalone_ost_or_upgrade")
+            || det.reason.starts_with("standalone_dlc")
+            || det.reason.starts_with("missing_query_subtitle")
+            || det.reason.starts_with("different_game_title")
+        {
+            return false;
+        }
+        if let Some(rest) = det.reason.strip_prefix("low_similarity:") {
+            if rest.trim().parse::<f64>().is_ok_and(|s| s < 60.0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Green-zone accept requirements (all must hold to skip LLM):
+    // 1. Price sanity vs Steam baseline (not suspiciously cheap <= -65%)
+    let (Some(base), Some(p)) = (baseline_rub, offer.price_rub) else {
+        return true;
+    };
+    if base < 200.0 || p < base * 0.35 {
+        return true;
+    }
+    // 2. Strong title match
+    let qc = core_title(query);
+    let tc = core_title(&offer.title);
+    if qc.is_empty()
+        || tc.is_empty()
+        || fuzz_token_set_ratio(&qc, &tc) < 96.0
+        || fuzz_ratio(&qc, &tc) < 80.0
+    {
+        return true;
+    }
+    // 3. Explicit region (not silent fallback to GLOBAL)
+    static EXPLICIT_GLOBAL_RE: OnceLock<Regex> = OnceLock::new();
+    let blob = format!("{} {}", offer.title, offer.description);
+    let explicit_global = EXPLICIT_GLOBAL_RE
+        .get_or_init(|| {
+            Regex::new(r"(?i)(?:global|worldwide|region\s*free|все\s+страны|\bww\b|\brow\b)")
+                .unwrap()
+        })
+        .is_match(&blob);
+    if det.region_tag == "GLOBAL" && !explicit_global {
+        return true;
+    }
+    // 4. Short, clean text without ambiguous triggers
+    static AMBIGUOUS_RE: OnceLock<Regex> = OnceLock::new();
+    let ambiguous = AMBIGUOUS_RE
+        .get_or_init(|| {
+            Regex::new(concat!(
+                r"(?i)(?:выбор\s+региона|варианты|кроме|без\s+рф|",
+                r"аккаунт|account|офф?лайн|offline|логин|почт|аренда|",
+                r"\bdlc\b|season|upgrade|deluxe|ultimate|gold)"
+            ))
+            .unwrap()
+        })
+        .is_match(&blob);
+    if offer.description.chars().count() > 220 || ambiguous {
+        return true;
+    }
+    false
+}

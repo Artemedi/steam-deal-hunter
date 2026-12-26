@@ -44,6 +44,7 @@ from deal_hunter.matchers.rules import (
     find_matching_accounts,
     hard_prefilter_offer,
     is_offer_compatible_with_account,
+    needs_llm_review,
     query_targets_dlc,
 )
 from deal_hunter.models import (
@@ -119,7 +120,13 @@ class DealHunterService:
             "steam_regional": [r.model_dump() for r in steam_rows],
         }
 
-    async def search(self, req: SearchRequest) -> SearchResponse:
+    async def search(
+        self,
+        req: SearchRequest,
+        *,
+        _pre_llm: tuple[dict[str, OfferVerdict], dict] | None = None,
+        _pre_collected: tuple[list[Offer], list[Offer], list[StoreRunMeta], list[SteamRegionalPrice], dict[str, float], str, float] | None = None,
+    ) -> SearchResponse:
         started = time.perf_counter()
         display_query = req.query.strip()
         query = canonicalize_search_query(display_query) or display_query
@@ -133,71 +140,74 @@ class DealHunterService:
         else:
             selected_stores = [s for s in all_stores if s.enabled]
 
-        logger.info(
-            "Search start: query=%r canonical=%r account=%s(%s) mode=%s matcher=%s stores=%s",
-            display_query,
-            query,
-            active_account.name,
-            active_account.region,
-            req.search_mode,
-            req.matcher_mode,
-            [s.id for s in selected_stores],
-        )
+        if _pre_collected is not None:
+            raw_offers, steam_official_offers, store_runs, steam_regional, rates, fx_source, started = _pre_collected
+        else:
+            logger.info(
+                "Search start: query=%r canonical=%r account=%s(%s) mode=%s matcher=%s stores=%s",
+                display_query,
+                query,
+                active_account.name,
+                active_account.region,
+                req.search_mode,
+                req.matcher_mode,
+                [s.id for s in selected_stores],
+            )
 
-        async def _run_store_bounded(st: StoreConfig):
-            t0 = time.perf_counter()
-            try:
-                return await asyncio.wait_for(self._run_store(query, st, rates), timeout=20.0)
-            except asyncio.TimeoutError:
-                logger.warning("Store %s timed out (>20s) for query=%r", st.id, query)
-                return (
-                    [],
-                    StoreRunMeta(
-                        store_id=st.id,
-                        store_name=st.name,
-                        kind=st.kind,
-                        status="error",
-                        latency_ms=round((time.perf_counter() - t0) * 1000, 1),
-                        error_detail="Таймаут запроса площадки (>20с)",
-                    ),
-                    [],
-                )
+            async def _run_store_bounded(st: StoreConfig):
+                t0 = time.perf_counter()
+                try:
+                    return await asyncio.wait_for(self._run_store(query, st, rates), timeout=20.0)
+                except asyncio.TimeoutError:
+                    logger.warning("Store %s timed out (>20s) for query=%r", st.id, query)
+                    return (
+                        [],
+                        StoreRunMeta(
+                            store_id=st.id,
+                            store_name=st.name,
+                            kind=st.kind,
+                            status="error",
+                            latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                            error_detail="Таймаут запроса площадки (>20с)",
+                        ),
+                        [],
+                    )
 
-        rates, fx_source = await self.fx.get_rates()
-        results = await asyncio.gather(*(_run_store_bounded(st) for st in selected_stores))
+            rates, fx_source = await self.fx.get_rates()
+            results = await asyncio.gather(*(_run_store_bounded(st) for st in selected_stores))
 
-        raw_offers: list[Offer] = []
-        steam_official_offers: list[Offer] = []
-        store_runs: list[StoreRunMeta] = []
-        steam_regional: list[SteamRegionalPrice] = []
+            raw_offers = []
+            steam_official_offers = []
+            store_runs = []
+            steam_regional = []
 
-        for offers, meta, srows in results:
-            store_runs.append(meta)
-            if meta.status in ("error", "blocked_antibot"):
-                clean_detail = re.sub(r"[\r\n\t]+", " ", str(meta.error_detail or "")).strip()[:240]
-                logger.warning(
-                    "Store %s status=%s http=%s offers=%d latency=%.1fms detail=%s",
-                    meta.store_id,
-                    meta.status,
-                    meta.http_status,
-                    meta.offers_count,
-                    meta.latency_ms,
-                    clean_detail,
-                )
-            else:
-                logger.debug(
-                    "Store %s status=%s offers=%d latency=%.1fms",
-                    meta.store_id,
-                    meta.status,
-                    meta.offers_count,
-                    meta.latency_ms,
-                )
-            if srows:
-                steam_regional.extend(srows)
-            if meta.kind == "builtin_steam":
-                steam_official_offers.extend(offers)
-            else:
-                raw_offers.extend(offers)
+            for offers, meta, srows in results:
+                store_runs.append(meta)
+                if meta.status in ("error", "blocked_antibot"):
+                    clean_detail = re.sub(r"[\r\n\t]+", " ", str(meta.error_detail or "")).strip()[:240]
+                    logger.warning(
+                        "Store %s status=%s http=%s offers=%d latency=%.1fms detail=%s",
+                        meta.store_id,
+                        meta.status,
+                        meta.http_status,
+                        meta.offers_count,
+                        meta.latency_ms,
+                        clean_detail,
+                    )
+                else:
+                    logger.debug(
+                        "Store %s status=%s offers=%d latency=%.1fms",
+                        meta.store_id,
+                        meta.status,
+                        meta.offers_count,
+                        meta.latency_ms,
+                    )
+                if srows:
+                    steam_regional.extend(srows)
+                if meta.kind == "builtin_steam":
+                    steam_official_offers.extend(offers)
+                else:
+                    raw_offers.extend(offers)
 
         # Deduplicate offer_id
         seen_ids: set[str] = set()
@@ -224,24 +234,7 @@ class DealHunterService:
                 "Введите API-ключ (или выберите локальную Ollama/LM Studio) во вкладке «5. Настройки ИИ / API»."
             )
 
-        verdict_map: dict[str, OfferVerdict] = {}
-        prefiltered_count = 0
-        llm_candidates: list[Offer] = []
-        llm_meta: dict = {"calls": 0, "retries_429": 0, "errors": 0, "models_used": [], "latency_ms": 0.0}
-
-        if effective_matcher in ("hybrid_all", "openrouter_full"):
-            for o in dedup_offers:
-                pre = hard_prefilter_offer(query, o)
-                if pre is not None:
-                    prefiltered_count += 1
-                    verdict_map[o.offer_id] = pre
-                else:
-                    llm_candidates.append(o)
-        else:
-            for o in dedup_offers:
-                verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
-
-        # Resolve Steam AppID & account-region row early so historical low can run concurrently with LLM
+        # Resolve Steam AppID & account-region row early so gray-zone pricing & historical low can use it
         acc_cc = region_to_steam_cc(active_account.region)
         available_steam = [r for r in steam_regional if r.available and r.price_rub is not None]
         acc_steam_row = next((r for r in available_steam if r.region.upper() == acc_cc), None)
@@ -255,6 +248,36 @@ class DealHunterService:
                 (int(o.raw_meta["steam_app_id"]) for o in steam_official_offers if (o.raw_meta or {}).get("steam_app_id")),
                 None,
             )
+        ref_row_early = acc_steam_row or (available_steam[0] if available_steam else None)
+        baseline_rub_early = (
+            float(ref_row_early.price_rub)
+            if ref_row_early and ref_row_early.price_rub is not None and float(ref_row_early.price_rub) > 0
+            else None
+        )
+
+        verdict_map: dict[str, OfferVerdict] = {}
+        prefiltered_count = 0
+        llm_candidates: list[Offer] = []
+        llm_meta: dict = {"calls": 0, "retries_429": 0, "errors": 0, "models_used": [], "latency_ms": 0.0}
+
+        if effective_matcher in ("hybrid_all", "openrouter_full"):
+            for o in dedup_offers:
+                pre = hard_prefilter_offer(query, o)
+                if pre is not None:
+                    prefiltered_count += 1
+                    verdict_map[o.offer_id] = pre
+                elif effective_matcher == "hybrid_all":
+                    det = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
+                    if needs_llm_review(query, o, det, baseline_rub_early):
+                        llm_candidates.append(o)
+                    else:
+                        prefiltered_count += 1
+                        verdict_map[o.offer_id] = det
+                else:
+                    llm_candidates.append(o)
+        else:
+            for o in dedup_offers:
+                verdict_map[o.offer_id] = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
 
         hist_task = (
             asyncio.create_task(
@@ -273,27 +296,30 @@ class DealHunterService:
 
         try:
             if llm_candidates and effective_matcher in ("hybrid_all", "openrouter_full"):
-                ref_row = acc_steam_row or (available_steam[0] if available_steam else None)
-                steam_ref = (
-                    {
-                        "title": ref_row.title,
-                        "app_id": ref_row.app_id,
-                        "region": ref_row.region,
-                        "price_rub": ref_row.price_rub,
-                    }
-                    if ref_row
-                    else None
-                )
-                llm_verdicts, llm_meta = await self.openrouter.evaluate_offers(
-                    query=query,
-                    offers=llm_candidates,
-                    api_key=raw_settings["api_key"],
-                    model=raw_settings["model"],
-                    fallback_models=list(raw_settings.get("fallback_models") or []),
-                    free_only=raw_settings["free_only"],
-                    base_url=raw_settings["api_base_url"],
-                    steam_reference=steam_ref,
-                )
+                if _pre_llm is not None:
+                    llm_verdicts, llm_meta = _pre_llm
+                else:
+                    ref_row = ref_row_early
+                    steam_ref = (
+                        {
+                            "title": ref_row.title,
+                            "app_id": ref_row.app_id,
+                            "region": ref_row.region,
+                            "price_rub": ref_row.price_rub,
+                        }
+                        if ref_row
+                        else None
+                    )
+                    llm_verdicts, llm_meta = await self.openrouter.evaluate_offers(
+                        query=query,
+                        offers=llm_candidates,
+                        api_key=raw_settings["api_key"],
+                        model=raw_settings["model"],
+                        fallback_models=list(raw_settings.get("fallback_models") or []),
+                        free_only=raw_settings["free_only"],
+                        base_url=raw_settings["api_base_url"],
+                        steam_reference=steam_ref,
+                    )
                 if llm_verdicts:
                     for o in llm_candidates:
                         if o.offer_id in llm_verdicts:
@@ -687,6 +713,142 @@ class DealHunterService:
             response.latency_total_ms,
         )
         return response
+
+    async def search_batch(self, reqs: list[SearchRequest]) -> list[SearchResponse]:
+        """Run multiple searches sharing multi-game LLM calls (<= 15 offers, <= 5 games per call)."""
+        if not reqs:
+            return []
+        if len(reqs) == 1:
+            return [await self.search(reqs[0])]
+
+        raw_settings = self.db.get_raw_settings()
+        has_llm = bool(raw_settings["api_key"]) or is_local_url(raw_settings["api_base_url"])
+        rates, fx_source = await self.fx.get_rates()
+        all_stores = self.db.list_stores()
+
+        async def _collect_one(req: SearchRequest):
+            t_start = time.perf_counter()
+            display_query = req.query.strip()
+            query = canonicalize_search_query(display_query) or display_query
+            active_account = self.db.get_account(req.account_id)
+            if req.store_ids is not None:
+                wanted = set(req.store_ids)
+                selected_stores = [s for s in all_stores if s.id in wanted]
+            else:
+                selected_stores = [s for s in all_stores if s.enabled]
+
+            async def _run_bounded(st: StoreConfig):
+                t0 = time.perf_counter()
+                try:
+                    return await asyncio.wait_for(self._run_store(query, st, rates), timeout=20.0)
+                except asyncio.TimeoutError:
+                    return (
+                        [],
+                        StoreRunMeta(
+                            store_id=st.id,
+                            store_name=st.name,
+                            kind=st.kind,
+                            status="error",
+                            latency_ms=round((time.perf_counter() - t0) * 1000, 1),
+                            error_detail="Таймаут запроса площадки (>20с)",
+                        ),
+                        [],
+                    )
+
+            results = await asyncio.gather(*(_run_bounded(st) for st in selected_stores))
+            raw_offers: list[Offer] = []
+            steam_official_offers: list[Offer] = []
+            store_runs: list[StoreRunMeta] = []
+            steam_regional: list[SteamRegionalPrice] = []
+            for offers, meta, srows in results:
+                store_runs.append(meta)
+                if srows:
+                    steam_regional.extend(srows)
+                if meta.kind == "builtin_steam":
+                    steam_official_offers.extend(offers)
+                else:
+                    raw_offers.extend(offers)
+
+            seen_ids: set[str] = set()
+            dedup_offers: list[Offer] = []
+            for o in raw_offers:
+                if o.offer_id not in seen_ids:
+                    seen_ids.add(o.offer_id)
+                    dedup_offers.append(o)
+
+            is_dlc_query = query_targets_dlc(query) or (
+                bool(steam_official_offers)
+                and all((so.raw_meta or {}).get("steam_item_type") == "dlc" for so in steam_official_offers)
+            )
+            acc_cc = region_to_steam_cc(active_account.region)
+            available_steam = [r for r in steam_regional if r.available and r.price_rub is not None]
+            acc_steam_row = next((r for r in available_steam if r.region.upper() == acc_cc), None)
+            ref_row = acc_steam_row or (available_steam[0] if available_steam else None)
+            baseline_rub = (
+                float(ref_row.price_rub)
+                if ref_row and ref_row.price_rub is not None and float(ref_row.price_rub) > 0
+                else None
+            )
+            steam_ref = (
+                {
+                    "title": ref_row.title,
+                    "app_id": ref_row.app_id,
+                    "region": ref_row.region,
+                    "price_rub": ref_row.price_rub,
+                }
+                if ref_row
+                else None
+            )
+            llm_cands: list[Offer] = []
+            if has_llm and req.matcher_mode in ("hybrid_all", "openrouter_full"):
+                for o in dedup_offers:
+                    if hard_prefilter_offer(query, o) is not None:
+                        continue
+                    if req.matcher_mode == "hybrid_all":
+                        det = evaluate_offer_deterministic(query, o, allow_dlc=is_dlc_query)
+                        if not needs_llm_review(query, o, det, baseline_rub):
+                            continue
+                    llm_cands.append(o)
+            return (
+                req,
+                query,
+                steam_ref,
+                llm_cands,
+                (raw_offers, steam_official_offers, store_runs, steam_regional, rates, fx_source, t_start),
+            )
+
+        collected = await asyncio.gather(*(_collect_one(r) for r in reqs))
+
+        llm_indices: list[int] = []
+        llm_games: list[tuple[str, list[Offer], dict | None]] = []
+        for idx, (_req, q, sref, cands, _pre) in enumerate(collected):
+            if cands:
+                llm_indices.append(idx)
+                llm_games.append((q, cands, sref))
+
+        llm_per_idx: list[tuple[dict[str, OfferVerdict], dict] | None] = [None] * len(collected)
+        if llm_games:
+            vlist, lmeta = await self.openrouter.evaluate_offers_multi_game(
+                games=llm_games,
+                api_key=raw_settings["api_key"],
+                model=raw_settings["model"],
+                fallback_models=list(raw_settings.get("fallback_models") or []),
+                free_only=raw_settings["free_only"],
+                base_url=raw_settings["api_base_url"],
+            )
+            for pos, vmap in enumerate(vlist):
+                llm_per_idx[llm_indices[pos]] = (vmap, dict(lmeta))
+
+        responses: list[SearchResponse] = []
+        for idx, (req, _q, _sref, _cands, pre_col) in enumerate(collected):
+            responses.append(
+                await self.search(
+                    req,
+                    _pre_llm=llm_per_idx[idx],
+                    _pre_collected=pre_col,
+                )
+            )
+        return responses
 
     async def sync_account_library(self, account_id: int) -> dict:
         acc = self.db.get_account_by_id(account_id)

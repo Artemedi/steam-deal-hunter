@@ -8,6 +8,7 @@ from deal_hunter.matchers.rules import (
     evaluate_offer_deterministic,
     hard_prefilter_offer,
     is_region_compatible,
+    needs_llm_review,
 )
 from deal_hunter.models import Offer, StoreConfig
 
@@ -175,4 +176,33 @@ def test_compound_plural_accounts_and_dlc_tier():
     assert _is_exact_steam_game("Starfield", "Star Fields", "game") is False
     assert _is_exact_steam_game("Star Field", "Star Fields", "game") is False
     assert _is_exact_steam_game("Starfield", "Starfield", "game") is True
+
+
+def test_needs_llm_review_gray_zone():
+    # Clean green-zone accept -> skips LLM
+    green = Offer(offer_id="p:1", query="Returnal", source="plati", title="Returnal Steam Gift RU", description="Автодоставка.", price_rub=1500, url="https://x")
+    vg = evaluate_offer_deterministic("Returnal", green, allow_dlc=False)
+    assert needs_llm_review("Returnal", green, vg, baseline_rub=2000.0) is False
+
+    # Suspiciously cheap (<= -65%) -> goes to LLM
+    cheap = Offer(offer_id="p:2", query="Returnal", source="plati", title="Returnal Steam Gift RU", description="Автодоставка.", price_rub=200, url="https://x")
+    vc = evaluate_offer_deterministic("Returnal", cheap, allow_dlc=False)
+    assert needs_llm_review("Returnal", cheap, vc, baseline_rub=2000.0) is True
+
+    # Silent default GLOBAL -> goes to LLM
+    silent = Offer(offer_id="p:3", query="Returnal", source="plati", title="Returnal Steam Key", description="Быстрая доставка", price_rub=1500, url="https://x")
+    vs = evaluate_offer_deterministic("Returnal", silent, allow_dlc=False)
+    assert vs.region_tag == "GLOBAL"
+    assert needs_llm_review("Returnal", silent, vs, baseline_rub=2000.0) is True
+
+    # Long description -> goes to LLM
+    long_d = Offer(offer_id="p:4", query="Returnal", source="plati", title="Returnal Steam Gift RU", description="a" * 250, price_rub=1500, url="https://x")
+    vl = evaluate_offer_deterministic("Returnal", long_d, allow_dlc=False)
+    assert needs_llm_review("Returnal", long_d, vl, baseline_rub=2000.0) is True
+
+    # Clear deterministic reject -> skips LLM
+    ost = Offer(offer_id="p:5", query="Returnal", source="plati", title="Returnal - Soundtrack OST Steam Key", price_rub=200, url="https://x")
+    vo = evaluate_offer_deterministic("Returnal", ost, allow_dlc=False)
+    assert vo.is_valid_steam_game is False
+    assert needs_llm_review("Returnal", ost, vo, baseline_rub=2000.0) is False
 

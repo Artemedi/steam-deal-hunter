@@ -12,9 +12,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::api_stores_wishlist::{
-    add_wishlist, analyze_store, check_wishlist_item, clear_wishlist, create_store, delete_store,
-    delete_wishlist, get_history_detail, list_history, list_stores, list_wishlist,
-    restore_builtin_stores, run_search, test_store, update_store,
+    add_wishlist, analyze_store, check_wishlist_batch, check_wishlist_item, clear_wishlist,
+    create_store, delete_store, delete_wishlist, get_history_detail, list_history, list_stores,
+    list_wishlist, restore_builtin_stores, run_search, test_store, update_store,
 };
 use crate::db::{url_origin, validate_llm_base_url, Database};
 use crate::fx::FxConverter;
@@ -161,6 +161,7 @@ pub fn build_router(db: Database, allowed_hosts: impl IntoIterator<Item = String
             get(list_wishlist).post(add_wishlist).delete(clear_wishlist),
         )
         .route("/api/wishlist/:item_id", delete(delete_wishlist))
+        .route("/api/wishlist/check-batch", post(check_wishlist_batch))
         .route("/api/wishlist/:item_id/check", post(check_wishlist_item))
         .layer(middleware::from_fn_with_state(
             sec_cfg,

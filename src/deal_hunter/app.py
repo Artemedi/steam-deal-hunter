@@ -108,6 +108,11 @@ class ConfigImportRequest(BaseModel):
     import_keys: bool = True
 
 
+class WishlistBatchCheckRequest(BaseModel):
+    item_ids: list[int] = Field(default_factory=list)
+    matcher_mode: str | None = None
+
+
 def create_app(
     db_path: Path | None = None,
     openrouter_client: OpenRouterClient | None = None,
@@ -630,5 +635,68 @@ def create_app(
         )
         updated = db.get_wishlist_item(item_id)
         return {"item": updated.model_dump() if updated else None, "search": resp.model_dump()}
+
+    @app.post("/api/wishlist/check-batch")
+    async def check_wishlist_batch(body: WishlistBatchCheckRequest):
+        ids = list(body.item_ids)[:8]
+        if not ids:
+            return {"results": []}
+        raw = db.get_raw_settings()
+        eff_matcher = (
+            body.matcher_mode
+            if body.matcher_mode in ("hybrid_all", "openrouter_full", "deterministic")
+            else raw["default_matcher_mode"]
+        )
+        targets = []
+        for iid in ids:
+            t = db.get_wishlist_item(iid)
+            if t:
+                targets.append(t)
+        if not targets:
+            return {"results": []}
+        reqs = [
+            SearchRequest(
+                query=t.query,
+                account_id=t.account_id,
+                search_mode="compare_all",
+                matcher_mode=eff_matcher,
+                save_history=False,
+            )
+            for t in targets
+        ]
+        responses = await service.search_batch(reqs)
+        results = []
+        for target, resp in zip(targets, responses):
+            if target.id is None:
+                continue
+            candidates = [x for x in (resp.best_standard, resp.best_expanded) if x and x.offer.price_rub is not None]
+            best = min(candidates, key=lambda x: float(x.offer.price_rub)) if candidates else None
+            acc_steam = resp.steam_baseline.account_region_price if resp.steam_baseline else None
+            used_fallback = (
+                "fallback" in str(resp.effective_matcher or "")
+                or (eff_matcher != "deterministic" and bool(resp.notice))
+            )
+            db.update_wishlist_price(
+                item_id=target.id,
+                best_price=best.offer.price_rub if best else None,
+                store=best.offer.source_name if best else "",
+                url=best.offer.url if best else "",
+                region=best.verdict.region_tag if best else "",
+                steam_price_rub=acc_steam.price_rub if acc_steam else None,
+                steam_discount_pct=acc_steam.discount_percent if acc_steam else None,
+                steam_app_id=resp.steam_app_id,
+                seller=(best.offer.seller or "") if best else "",
+                delivery=best.verdict.delivery_type if best else "",
+                check_fallback=used_fallback,
+            )
+            updated = db.get_wishlist_item(target.id)
+            results.append(
+                {
+                    "item_id": target.id,
+                    "item": updated.model_dump() if updated else None,
+                    "search": resp.model_dump(),
+                }
+            )
+        return {"results": results}
 
     return app

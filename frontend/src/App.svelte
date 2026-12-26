@@ -685,6 +685,53 @@
     let llmErrMsg = null;
     let nextIdx = 0;
 
+    const useLlmBatch = !fastDeterministic && mode !== 'deterministic';
+
+    async function runMultiGameBatch() {
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+        if (wlStopRequested || ctrl.signal.aborted) break;
+        const slice = targets
+          .slice(i, i + BATCH_SIZE)
+          .filter((it) => wishlist.some((w) => w.id === it.id));
+        if (slice.length === 0) continue;
+        try {
+          const resp = await api('/api/wishlist/check-batch', {
+            method: 'POST',
+            signal: ctrl.signal,
+            body: JSON.stringify({
+              item_ids: slice.map((it) => it.id),
+              matcher_mode: mode,
+            }),
+          });
+          if (wlStopRequested || ctrl.signal.aborted) break;
+          const results = resp?.results || [];
+          const byId = new Map(results.map((r) => [r.item_id, r]));
+          for (const it of slice) {
+            wlBatchDone += 1;
+            const entry = byId.get(it.id);
+            if (entry?.item) {
+              wishlist = wishlist.map((w) => (w.id === it.id ? entry.item : w));
+              checkedOk += 1;
+              if (!llmErrMsg && entry.search) {
+                const errMsg = getLlmFallbackToastMessage(entry.search);
+                if (errMsg) {
+                  llmErrMsg = errMsg;
+                  showToast(errMsg, 'err');
+                }
+              }
+            } else {
+              failedCount += 1;
+            }
+          }
+        } catch (e) {
+          if (ctrl.signal.aborted || wlStopRequested) break;
+          wlBatchDone += slice.length;
+          failedCount += slice.length;
+        }
+      }
+    }
+
     async function worker() {
       while (true) {
         if (wlStopRequested || ctrl.signal.aborted) break;
@@ -717,8 +764,12 @@
     }
 
     try {
-      const workerCount = Math.min(concurrency, targets.length);
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      if (useLlmBatch) {
+        await runMultiGameBatch();
+      } else {
+        const workerCount = Math.min(concurrency, targets.length);
+        await Promise.all(Array.from({ length: workerCount }, () => worker()));
+      }
       try {
         history = await api('/api/history');
       } catch {
@@ -2697,6 +2748,9 @@
                 </button>
               </div>
               <input class="ed-input font-mono text-xs" bind:value={setModel} placeholder="nvidia/nemotron-3.5-super-vl:free" />
+              <p class="text-[11px] leading-snug" style="color: var(--muted)">
+                Для быстрого сканирования вишлиста рекомендуется выбирать быстрые модели <strong>без thinking/reasoning</strong> — задача классификации не требует длинных рассуждений и реже упирается в таймаут.
+              </p>
 
               {#if loadedModels.length > 0}
                 <select

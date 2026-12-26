@@ -16,22 +16,49 @@ use crate::collectors::custom_store::collect_custom_store;
 use crate::collectors::plati::collect_plati;
 use crate::collectors::steam_history::SteamHistoryClient;
 use crate::collectors::steam_store::{fetch_steam_regional_prices, DEFAULT_REGIONS};
+use crate::db::settings::RawSettings;
 use crate::db::Database;
 use crate::fx::FxConverter;
 use crate::logging::{log_msg, LogLevel};
-use crate::matchers::llm::{is_local_url, sanitize_log, OpenRouterClient};
+use crate::matchers::llm::{is_local_url, sanitize_log, LlmMeta, OpenRouterClient};
 use crate::matchers::normalize::canonicalize_search_query;
 use crate::matchers::rules::{
     account_body_re, account_region_to_cc, bonus_footer_re, evaluate_offer_deterministic,
     expand_custom_regions, find_matching_accounts, hard_prefilter_offer,
-    is_offer_compatible_with_account, non_steam_body_line_re, query_targets_dlc, steam_positive_re,
-    strict_non_game_addon_re,
+    is_offer_compatible_with_account, needs_llm_review, non_steam_body_line_re, query_targets_dlc,
+    steam_positive_re, strict_non_game_addon_re,
 };
 use crate::models::{
-    round1, EvaluatedOffer, Offer, OfferVerdict, SearchRequest, SearchResponse, SteamRegionalPrice,
-    StoreConfig, StoreRunMeta,
+    round1, EvaluatedOffer, Offer, OfferVerdict, SearchRequest, SearchResponse, SteamAccount,
+    SteamHistoricalLow, SteamRegionalPrice, StoreConfig, StoreRunMeta,
 };
 use crate::service::baseline::compute_steam_baseline;
+
+struct PreparedSearch {
+    t0: Instant,
+    display_query: String,
+    query: String,
+    req: SearchRequest,
+    raw_settings: RawSettings,
+    accounts: Vec<SteamAccount>,
+    active_account: SteamAccount,
+    acc_cc: &'static str,
+    fx_source: String,
+    rates: HashMap<String, f64>,
+    store_runs: Vec<StoreRunMeta>,
+    steam_regional: Vec<SteamRegionalPrice>,
+    steam_official_offers: Vec<Offer>,
+    dedup_offers: Vec<Offer>,
+    is_dlc_query: bool,
+    effective_matcher: String,
+    notice: Option<String>,
+    verdict_map: HashMap<String, OfferVerdict>,
+    prefiltered_count: usize,
+    llm_candidates: Vec<Offer>,
+    steam_unavailable_for_account: bool,
+    steam_app_id: Option<i64>,
+    steam_ref: Option<Value>,
+}
 
 /// Main application service owning database, LLM client, FX converter, and Steam history cache.
 #[derive(Clone)]
@@ -139,9 +166,178 @@ impl DealHunterService {
 
     /// Full multi-store search, LLM/deterministic classification, Steam baseline & history low.
     pub async fn search(&self, req: &SearchRequest) -> SearchResponse {
-        static RU_EXCL_CHECK: OnceLock<Regex> = OnceLock::new();
-        static RU_MENTION_RE: OnceLock<Regex> = OnceLock::new();
+        let prep = self.prepare_search(req).await;
+        let acc_steam_row = prep.steam_regional.iter().find(|r| {
+            r.available && r.price_rub.is_some() && r.region.eq_ignore_ascii_case(prep.acc_cc)
+        });
+        let hist_fut = async {
+            if let Some(aid) = prep.steam_app_id {
+                self.history
+                    .fetch_historical_low(
+                        aid,
+                        &prep.active_account.region,
+                        acc_steam_row,
+                        &self.fx,
+                        &prep.rates,
+                        Some(&self.db),
+                    )
+                    .await
+            } else {
+                None
+            }
+        };
+        let llm_fut = async {
+            if !prep.llm_candidates.is_empty()
+                && matches!(
+                    prep.effective_matcher.as_str(),
+                    "hybrid_all" | "openrouter_full"
+                )
+            {
+                Some(
+                    self.openrouter
+                        .evaluate_offers(
+                            &prep.query,
+                            &prep.llm_candidates,
+                            &prep.raw_settings.api_key,
+                            &prep.raw_settings.model,
+                            &prep.raw_settings.fallback_models,
+                            prep.raw_settings.free_only,
+                            &prep.raw_settings.api_base_url,
+                            prep.steam_ref.clone(),
+                        )
+                        .await,
+                )
+            } else {
+                None
+            }
+        };
+        let (steam_historical_low, llm_res) = tokio::join!(hist_fut, llm_fut);
+        self.finalize_search(prep, steam_historical_low, llm_res)
+    }
 
+    /// Run a batch of searches sharing multi-game LLM calls (<= 15 offers, <= 5 games per call).
+    pub async fn search_batch(&self, reqs: &[SearchRequest]) -> Vec<SearchResponse> {
+        if reqs.is_empty() {
+            return Vec::new();
+        }
+        if reqs.len() == 1 {
+            return vec![self.search(&reqs[0]).await];
+        }
+        let mut prep_handles = Vec::with_capacity(reqs.len());
+        for r in reqs {
+            let svc = self.clone();
+            let req_c = r.clone();
+            prep_handles.push(tokio::spawn(
+                async move { svc.prepare_search(&req_c).await },
+            ));
+        }
+        let mut preps: Vec<PreparedSearch> = Vec::with_capacity(reqs.len());
+        for h in prep_handles {
+            if let Ok(p) = h.await {
+                preps.push(p);
+            }
+        }
+        if preps.is_empty() {
+            return Vec::new();
+        }
+
+        let raw_settings = preps[0].raw_settings.clone();
+        let mut llm_indices = Vec::new();
+        let mut llm_games: Vec<(String, Vec<Offer>, Option<Value>)> = Vec::new();
+        for (i, p) in preps.iter().enumerate() {
+            if !p.llm_candidates.is_empty()
+                && matches!(
+                    p.effective_matcher.as_str(),
+                    "hybrid_all" | "openrouter_full"
+                )
+            {
+                llm_indices.push(i);
+                llm_games.push((
+                    p.query.clone(),
+                    p.llm_candidates.clone(),
+                    p.steam_ref.clone(),
+                ));
+            }
+        }
+
+        let mut hist_handles = Vec::with_capacity(preps.len());
+        for p in &preps {
+            let svc = self.clone();
+            let aid = p.steam_app_id;
+            let region = p.active_account.region.clone();
+            let acc_row = p
+                .steam_regional
+                .iter()
+                .find(|r| {
+                    r.available && r.price_rub.is_some() && r.region.eq_ignore_ascii_case(p.acc_cc)
+                })
+                .cloned();
+            let rates = p.rates.clone();
+            hist_handles.push(tokio::spawn(async move {
+                if let Some(id) = aid {
+                    svc.history
+                        .fetch_historical_low(
+                            id,
+                            &region,
+                            acc_row.as_ref(),
+                            &svc.fx,
+                            &rates,
+                            Some(&svc.db),
+                        )
+                        .await
+                } else {
+                    None
+                }
+            }));
+        }
+
+        let llm_fut = async {
+            if !llm_games.is_empty() {
+                Some(
+                    self.openrouter
+                        .evaluate_offers_multi_game(
+                            &llm_games,
+                            &raw_settings.api_key,
+                            &raw_settings.model,
+                            &raw_settings.fallback_models,
+                            raw_settings.free_only,
+                            &raw_settings.api_base_url,
+                        )
+                        .await,
+                )
+            } else {
+                None
+            }
+        };
+
+        let (hist_results, batch_llm) = tokio::join!(
+            async {
+                let mut res = Vec::with_capacity(hist_handles.len());
+                for h in hist_handles {
+                    res.push(h.await.ok().flatten());
+                }
+                res
+            },
+            llm_fut
+        );
+
+        let mut llm_per_idx: Vec<Option<(HashMap<String, OfferVerdict>, LlmMeta)>> =
+            (0..preps.len()).map(|_| None).collect();
+        if let Some((verdicts_vec, meta)) = batch_llm {
+            for (pos, vmap) in verdicts_vec.into_iter().enumerate() {
+                let target_i = llm_indices[pos];
+                llm_per_idx[target_i] = Some((vmap, meta.clone()));
+            }
+        }
+
+        let mut out = Vec::with_capacity(preps.len());
+        for ((prep, hist), llm_opt) in preps.into_iter().zip(hist_results).zip(llm_per_idx) {
+            out.push(self.finalize_search(prep, hist, llm_opt));
+        }
+        out
+    }
+
+    async fn prepare_search(&self, req: &SearchRequest) -> PreparedSearch {
         let t0 = Instant::now();
         let display_query = req.query.trim().to_string();
         let canon = canonicalize_search_query(&display_query);
@@ -239,37 +435,6 @@ impl DealHunterService {
                     o.raw_meta.get("steam_item_type").and_then(Value::as_str) == Some("dlc")
                 }));
 
-        let has_llm = !raw_settings.api_key.is_empty() || is_local_url(&raw_settings.api_base_url);
-        let mut effective_matcher = req.matcher_mode.clone();
-        let mut notice = None;
-        if matches!(req.matcher_mode.as_str(), "hybrid_all" | "openrouter_full") && !has_llm {
-            effective_matcher = "deterministic".into();
-            notice = Some(
-                "API-ключ LLM ещё не указан — использован локальный детерминированный фильтр. Введите API-ключ (или выберите локальную Ollama/LM Studio) во вкладке «5. Настройки ИИ / API».".into(),
-            );
-        }
-
-        let mut verdict_map: HashMap<String, OfferVerdict> = HashMap::new();
-        let mut prefiltered_count = 0usize;
-        let mut llm_candidates = Vec::new();
-        if matches!(effective_matcher.as_str(), "hybrid_all" | "openrouter_full") {
-            for o in &dedup_offers {
-                if let Some(pre) = hard_prefilter_offer(&query, o) {
-                    prefiltered_count += 1;
-                    verdict_map.insert(o.offer_id.clone(), pre);
-                } else {
-                    llm_candidates.push(o.clone());
-                }
-            }
-        } else {
-            for o in &dedup_offers {
-                verdict_map.insert(
-                    o.offer_id.clone(),
-                    evaluate_offer_deterministic(&query, o, Some(is_dlc_query)),
-                );
-            }
-        }
-
         let acc_cc = account_region_to_cc(&active_account.region);
         let available_steam: Vec<&SteamRegionalPrice> = steam_regional
             .iter()
@@ -288,57 +453,125 @@ impl DealHunterService {
                     .iter()
                     .find_map(|o| o.raw_meta.get("steam_app_id").and_then(Value::as_i64))
             });
+        let ref_row = acc_steam_row.or_else(|| available_steam.first().copied());
+        let baseline_rub = ref_row.and_then(|r| r.price_rub).filter(|&p| p > 0.0);
+        let steam_ref = ref_row.map(|r| {
+            json!({
+                "title": r.title,
+                "app_id": r.app_id,
+                "region": r.region,
+                "price_rub": r.price_rub,
+            })
+        });
 
-        let hist_fut = async {
-            if let Some(aid) = steam_app_id {
-                self.history
-                    .fetch_historical_low(
-                        aid,
-                        &active_account.region,
-                        acc_steam_row,
-                        &self.fx,
-                        &rates,
-                        Some(&self.db),
-                    )
-                    .await
-            } else {
-                None
+        let has_llm = !raw_settings.api_key.is_empty() || is_local_url(&raw_settings.api_base_url);
+        let mut effective_matcher = req.matcher_mode.clone();
+        let mut notice = None;
+        if matches!(req.matcher_mode.as_str(), "hybrid_all" | "openrouter_full") && !has_llm {
+            effective_matcher = "deterministic".into();
+            notice = Some(
+                "API-ключ LLM ещё не указан — использован локальный детерминированный фильтр. Введите API-ключ (или выберите локальную Ollama/LM Studio) во вкладке «5. Настройки ИИ / API».".into(),
+            );
+        }
+
+        let mut verdict_map: HashMap<String, OfferVerdict> = HashMap::new();
+        let mut prefiltered_count = 0usize;
+        let mut llm_candidates = Vec::new();
+        if matches!(effective_matcher.as_str(), "hybrid_all" | "openrouter_full") {
+            for o in &dedup_offers {
+                if let Some(pre) = hard_prefilter_offer(&query, o) {
+                    prefiltered_count += 1;
+                    verdict_map.insert(o.offer_id.clone(), pre);
+                } else if effective_matcher == "hybrid_all" {
+                    let det = evaluate_offer_deterministic(&query, o, Some(is_dlc_query));
+                    if needs_llm_review(&query, o, &det, baseline_rub) {
+                        llm_candidates.push(o.clone());
+                    } else {
+                        prefiltered_count += 1;
+                        verdict_map.insert(o.offer_id.clone(), det);
+                    }
+                } else {
+                    llm_candidates.push(o.clone());
+                }
             }
-        };
-
-        let llm_fut = async {
-            if !llm_candidates.is_empty()
-                && matches!(effective_matcher.as_str(), "hybrid_all" | "openrouter_full")
-            {
-                let ref_row = acc_steam_row.or_else(|| available_steam.first().copied());
-                let steam_ref = ref_row.map(|r| {
-                    json!({
-                        "title": r.title,
-                        "app_id": r.app_id,
-                        "region": r.region,
-                        "price_rub": r.price_rub,
-                    })
-                });
-                Some(
-                    self.openrouter
-                        .evaluate_offers(
-                            &query,
-                            &llm_candidates,
-                            &raw_settings.api_key,
-                            &raw_settings.model,
-                            &[],
-                            raw_settings.free_only,
-                            &raw_settings.api_base_url,
-                            steam_ref,
-                        )
-                        .await,
-                )
-            } else {
-                None
+        } else {
+            for o in &dedup_offers {
+                verdict_map.insert(
+                    o.offer_id.clone(),
+                    evaluate_offer_deterministic(&query, o, Some(is_dlc_query)),
+                );
             }
-        };
+        }
 
-        let (steam_historical_low, llm_res) = tokio::join!(hist_fut, llm_fut);
+        PreparedSearch {
+            t0,
+            display_query,
+            query,
+            req: req.clone(),
+            raw_settings,
+            accounts,
+            active_account,
+            acc_cc,
+            fx_source,
+            rates,
+            store_runs,
+            steam_regional,
+            steam_official_offers,
+            dedup_offers,
+            is_dlc_query,
+            effective_matcher,
+            notice,
+            verdict_map,
+            prefiltered_count,
+            llm_candidates,
+            steam_unavailable_for_account,
+            steam_app_id,
+            steam_ref,
+        }
+    }
+
+    fn finalize_search(
+        &self,
+        prep: PreparedSearch,
+        steam_historical_low: Option<SteamHistoricalLow>,
+        llm_res: Option<(HashMap<String, OfferVerdict>, LlmMeta)>,
+    ) -> SearchResponse {
+        static RU_EXCL_CHECK: OnceLock<Regex> = OnceLock::new();
+        static RU_MENTION_RE: OnceLock<Regex> = OnceLock::new();
+
+        let PreparedSearch {
+            t0,
+            display_query,
+            query,
+            req,
+            raw_settings,
+            accounts,
+            active_account,
+            acc_cc,
+            fx_source,
+            rates,
+            store_runs,
+            steam_regional,
+            steam_official_offers,
+            dedup_offers,
+            is_dlc_query,
+            mut effective_matcher,
+            mut notice,
+            mut verdict_map,
+            prefiltered_count,
+            llm_candidates,
+            steam_unavailable_for_account,
+            steam_app_id,
+            ..
+        } = prep;
+        let available_steam: Vec<&SteamRegionalPrice> = steam_regional
+            .iter()
+            .filter(|r| r.available && r.price_rub.is_some())
+            .collect();
+        let acc_steam_row = available_steam
+            .iter()
+            .copied()
+            .find(|r| r.region.eq_ignore_ascii_case(acc_cc));
         let mut llm_calls = 0;
         let mut llm_retries_429 = 0;
         let mut llm_errors = 0;
