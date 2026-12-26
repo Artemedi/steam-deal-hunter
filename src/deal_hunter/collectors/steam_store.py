@@ -56,7 +56,7 @@ def _is_exact_steam_game(query: str, name: str, item_type: str = "") -> bool:
         return False
 
     if not is_dlc_q:
-        if itype in ("dlc", "music", "demo"):
+        if itype in ("music", "demo") or (itype == "dlc" and qn != nn):
             return False
         if DLC_ONLY_RE.search(name) and qn != nn:
             return False
@@ -167,6 +167,42 @@ async def fetch_steam_regional_prices(
 
     async with httpx.AsyncClient(timeout=timeout, headers=DEFAULT_HEADERS, transport=transport) as client:
         regional_rows = list(await asyncio.gather(*(_fetch_cc(client, cc) for cc in target_regions)))
+        if not any(r.available and r.price_rub is not None for r in regional_rows):
+            fallback_row = next((r for r in regional_rows if not r.available and r.app_id), None)
+            if fallback_row is not None and fallback_row.app_id:
+                aid = fallback_row.app_id
+                try:
+                    ad_url = (
+                        f"https://store.steampowered.com/api/appdetails"
+                        f"?appids={aid}&cc={fallback_row.region}&filters=basic,release_date,price_overview"
+                    )
+                    ad_resp = await client.get(ad_url, timeout=8.0)
+                    if ad_resp.status_code == 200:
+                        ent = (ad_resp.json() or {}).get(str(aid)) or {}
+                        data = ent.get("data") if ent.get("success") else None
+                        if isinstance(data, dict):
+                            is_dlc = str(data.get("type") or "").lower() == "dlc"
+                            rd = data.get("release_date") if isinstance(data.get("release_date"), dict) else {}
+                            coming_soon = bool(rd.get("coming_soon"))
+                            rel_date = str(rd.get("date") or "").strip()
+                            is_free = bool(data.get("is_free"))
+                            if coming_soon:
+                                if is_dlc:
+                                    status_note = f"DLC · Ещё не вышло ({rel_date})" if rel_date else "DLC · Ещё не вышло"
+                                else:
+                                    status_note = f"Ещё не вышла ({rel_date})" if rel_date else "Ещё не вышла"
+                            elif is_free:
+                                status_note = "Бесплатное DLC в Steam" if is_dlc else "Бесплатная игра в Steam"
+                            elif is_dlc:
+                                status_note = "DLC · Цена не указана"
+                            else:
+                                status_note = ""
+                            if status_note:
+                                for r in regional_rows:
+                                    if not r.available and r.app_id == aid:
+                                        r.note = status_note
+                except Exception:
+                    pass
 
     for row in regional_rows:
         if row.available and row.price_rub is not None:

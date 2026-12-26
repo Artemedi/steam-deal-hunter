@@ -207,10 +207,35 @@
                 </a>
               {/if}
             {:else}
-              <div class="text-xs py-2" style="color: var(--rose)">
-                Недоступно в регионе {sr.region}
-                {#if sr.note}
-                  <div class="text-[11px] mt-0.5" style="color: var(--muted)">{sr.note}</div>
+              <div class="flex flex-col gap-2">
+                {#if sr.note && sr.note.includes('Ещё не выш')}
+                  <div class="text-xs font-semibold py-1" style="color: var(--amber)">
+                    {sr.note}
+                  </div>
+                {:else if sr.note && sr.note.includes('Бесплатн')}
+                  <div class="text-xs font-semibold py-1" style="color: var(--ok)">
+                    {sr.note}
+                  </div>
+                {:else}
+                  <div class="text-xs py-1" style="color: var(--rose)">
+                    Недоступно в регионе {sr.region}
+                    {#if sr.note}
+                      <div class="text-[11px] mt-0.5" style="color: var(--muted)">{sr.note}</div>
+                    {/if}
+                  </div>
+                {/if}
+                {#if sr.title}
+                  <div class="text-xs truncate" style="color: var(--muted)" title={sr.title}>{sr.title}</div>
+                {/if}
+                {#if safeExternalUrl(sr.url)}
+                  <a
+                    href={safeExternalUrl(sr.url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="ed-btn !py-1.5 text-xs w-full"
+                  >
+                    Открыть в Steam ↗
+                  </a>
                 {/if}
               </div>
             {/if}
@@ -225,6 +250,8 @@
       Подходящих ключей или гифтов для выбранного аккаунта не найдено. Проверьте вкладку «Другие регионы» или «Steam по регионам».
     {:else if mode === 'other'}
       Лотов для других регионов не найдено.
+    {:else if mode === 'dlc'}
+      Дополнений (DLC) по этому запросу не найдено.
     {:else}
       В этом поиске не было отсеянного мусора.
     {/if}
@@ -237,9 +264,9 @@
           <th class="py-2.5 pr-2.5">Площадка</th>
           <th class="py-2.5 px-2.5">Предложение</th>
           <th class="py-2.5 px-2.5 text-right whitespace-nowrap">Цена</th>
-          {#if mode !== 'rejected'}
+          {#if mode !== 'rejected' && mode !== 'dlc'}
             <th class="py-2.5 px-2.5 text-left whitespace-nowrap">vs Steam</th>
-          {:else}
+          {:else if mode === 'rejected'}
             <th class="py-2.5 px-2.5">Причина отсева</th>
           {/if}
           <th class="py-2.5 px-2.5 whitespace-nowrap">Тип / Регион</th>
@@ -393,7 +420,7 @@
               </td>
 
               <!-- 4. CENTER AXIS: vs Steam (both ₽ and %) / База Steam -->
-              {#if mode !== 'rejected'}
+              {#if mode !== 'rejected' && mode !== 'dlc'}
                 <td class="py-2.5 px-2.5 align-middle font-mono tabular whitespace-nowrap">
                   {#if entry.isSteamRow}
                     <span
@@ -413,7 +440,7 @@
                     <span style="color: var(--muted)">—</span>
                   {/if}
                 </td>
-              {:else}
+              {:else if mode === 'rejected'}
                 <td class="py-2.5 px-2.5 align-middle text-[11px]" style="color: var(--rose)">
                   {entry.row.verdict.reason || 'Отфильтровано правилами'}
                 </td>

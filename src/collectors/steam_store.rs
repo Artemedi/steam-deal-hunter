@@ -43,7 +43,7 @@ pub fn is_exact_steam_game(query: &str, name: &str, item_type: &str) -> bool {
         }
     }
     if !is_dlc_q {
-        if matches!(itype.as_str(), "dlc" | "music" | "demo") {
+        if matches!(itype.as_str(), "music" | "demo") || (itype == "dlc" && qn != nn) {
             return false;
         }
         if dlc_only_re().is_match(name) && qn != nn {
@@ -292,6 +292,85 @@ pub async fn fetch_steam_regional_prices(
             }
         }
         regional_rows.push(row);
+    }
+
+    // When Steam matched an app_id without a price across all regions, query appdetails once
+    // to label unreleased ("coming_soon"), free-to-play, or DLC items accurately.
+    if offers.is_empty() {
+        if let Some((aid, cc)) = regional_rows.iter().find_map(|r| {
+            (!r.available)
+                .then_some(r.app_id.map(|id| (id, r.region.clone())))
+                .flatten()
+        }) {
+            let ad_url = format!(
+                "https://store.steampowered.com/api/appdetails?appids={aid}&cc={cc}&filters=basic,release_date,price_overview"
+            );
+            if let Ok(resp) = client
+                .get(&ad_url)
+                .timeout(Duration::from_secs(8))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(body) = resp.json::<Value>().await {
+                        let key = aid.to_string();
+                        if body
+                            .get(&key)
+                            .and_then(|v| v.get("success"))
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false)
+                        {
+                            if let Some(data) = body.get(&key).and_then(|v| v.get("data")) {
+                                let is_dlc = data
+                                    .get("type")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| s.eq_ignore_ascii_case("dlc"));
+                                let coming_soon = data
+                                    .get("release_date")
+                                    .and_then(|rd| rd.get("coming_soon"))
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                let rel_date = data
+                                    .get("release_date")
+                                    .and_then(|rd| rd.get("date"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .trim();
+                                let is_free = data
+                                    .get("is_free")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false);
+                                let status_note = if coming_soon {
+                                    match (is_dlc, rel_date.is_empty()) {
+                                        (true, false) => format!("DLC · Ещё не вышло ({rel_date})"),
+                                        (true, true) => "DLC · Ещё не вышло".to_string(),
+                                        (false, false) => format!("Ещё не вышла ({rel_date})"),
+                                        (false, true) => "Ещё не вышла".to_string(),
+                                    }
+                                } else if is_free {
+                                    if is_dlc {
+                                        "Бесплатное DLC в Steam".to_string()
+                                    } else {
+                                        "Бесплатная игра в Steam".to_string()
+                                    }
+                                } else if is_dlc {
+                                    "DLC · Цена не указана".to_string()
+                                } else {
+                                    String::new()
+                                };
+                                if !status_note.is_empty() {
+                                    for r in &mut regional_rows {
+                                        if !r.available && r.app_id == Some(aid) {
+                                            r.note = status_note.clone();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     let status = if !offers.is_empty() {

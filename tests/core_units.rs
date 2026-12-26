@@ -529,6 +529,42 @@ fn test_compound_plural_accounts_and_utf8_apostrophe() {
     assert!(!is_exact_steam_game("Starfield", "Star Fields", "game"));
     assert!(!is_exact_steam_game("Star Field", "Star Fields", "game"));
     assert!(is_exact_steam_game("Starfield", "Starfield", "game"));
+
+    // Account bundle titles ("+ ИГРЫ Steam") and shared-account body instructions rejected
+    let v_bundle_acc = hard_prefilter_offer(
+        "Vampire Syndicate: Gangs of MoonFall",
+        &mk(
+            "💎Vampire Syndicate: Gangs of MoonFall + ИГРЫ Steam ✔️",
+            "",
+            166.16,
+        ),
+    )
+    .unwrap();
+    assert_eq!(v_bundle_acc.reason, "prefilter:account_rental_or_service");
+
+    let v_body_acc = evaluate_offer_deterministic(
+        "Vampire Syndicate: Gangs of MoonFall",
+        &mk(
+            "Vampire Syndicate: Gangs of MoonFall Steam",
+            "Login:Password от общего аккаунта steam с игрой. Доступ к аккаунту остается навсегда.",
+            166.16,
+        ),
+        Some(false),
+    );
+    assert!(!v_body_acc.is_valid_steam_game);
+    assert_eq!(v_body_acc.reason, "body_account_or_region_swap");
+
+    // Exact-name DLC match allowed in Steam Store lookup; partial base->DLC match rejected
+    assert!(is_exact_steam_game(
+        "Hotel Tales - Thunderbound Vixens",
+        "Hotel Tales - Thunderbound Vixens",
+        "dlc"
+    ));
+    assert!(!is_exact_steam_game(
+        "Hotel Tales",
+        "Hotel Tales - Thunderbound Vixens",
+        "dlc"
+    ));
 }
 
 #[test]

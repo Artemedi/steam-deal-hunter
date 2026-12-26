@@ -76,7 +76,7 @@ pub fn hard_account_title_re() -> &'static Regex {
             r"семейн\p{L}*\s+доступ|family\s+sharing|полн\p{L}*\s+перепривязк|",
             r"аренда|rental|\brent\b|подписк\p{L}*|смена\s+региона|region\s+change|",
             r"пополнени[ея]\s+баланс|top[\s-]?up|рандомн?\p{L}*\s+ключ|случайн\p{L}*\s+игр|",
-            r"random\s+(?:key|game)|супер\s*кредиты|super\s*credits)"
+            r"random\s+(?:key|game)|супер\s*кредиты|super\s*credits|\+\s*(?:игр[ыа]|games)\b)"
         ))
         .unwrap()
     })
@@ -102,13 +102,13 @@ pub fn account_body_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?i)(?:логин\s*[:и/]\s*пароль|общий\s+аккаунт|вход\s+в\s+офф?лайн|",
+            r"(?i)(?:логин\s*[:и/]\s*пароль|login\s*[:/&]\s*password|общ\p{L}*\s+аккаунт|вход\s+в\s+офф?лайн|",
             r"офф?лайн[\s-]*активаци|offline[\s-]*activat|",
             r"офф?лайн\s+режим|автономн\p{L}*\s+режим|offline\s+mode|",
             r"передача\s+аккаунта|я\s+зайду\s+на\s+ваш\s+аккаунт|",
             r"данные\s+(?:от\s+аккаунта|для\s+входа)|смена\s+почты|родная\s+почта|",
             r"вы\s+получаете\s+аккаунт|семейн\p{L}*\s+библиотек|family\s+sharing|",
-            r"изменяем\s+регион|аренда\s+аккаунта|доступ\s+к\s+аккаунту\s+предоставляется)"
+            r"изменяем\s+регион|аренда\s+аккаунта|доступ\s+к\s+аккаунту|войти\s+в\s+(?:полученн\p{L}*\s+)?аккаунт|аккаунт\s+steam\s+с\s+игрой)"
         ))
         .unwrap()
     })

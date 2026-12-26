@@ -177,6 +177,40 @@ def test_compound_plural_accounts_and_dlc_tier():
     assert _is_exact_steam_game("Star Field", "Star Fields", "game") is False
     assert _is_exact_steam_game("Starfield", "Starfield", "game") is True
 
+    # Account bundle titles ("+ ИГРЫ Steam") and shared-account body instructions rejected
+    v_bundle_acc = hard_prefilter_offer(
+        "Vampire Syndicate: Gangs of MoonFall",
+        Offer(
+            offer_id="p:vs",
+            query="Vampire Syndicate: Gangs of MoonFall",
+            source="plati",
+            title="💎Vampire Syndicate: Gangs of MoonFall + ИГРЫ Steam ✔️",
+            price_rub=166.16,
+            url="https://x",
+        ),
+    )
+    assert v_bundle_acc is not None and v_bundle_acc.reason == "prefilter:account_rental_or_service"
+
+    v_body_acc = evaluate_offer_deterministic(
+        "Vampire Syndicate: Gangs of MoonFall",
+        Offer(
+            offer_id="p:vsb",
+            query="Vampire Syndicate: Gangs of MoonFall",
+            source="plati",
+            title="Vampire Syndicate: Gangs of MoonFall Steam",
+            description="Login:Password от общего аккаунта steam с игрой. Доступ к аккаунту остается навсегда.",
+            price_rub=166.16,
+            url="https://x",
+        ),
+        allow_dlc=False,
+    )
+    assert v_body_acc.is_valid_steam_game is False
+    assert v_body_acc.reason == "body_account_or_region_swap"
+
+    # Exact-name DLC match allowed in Steam Store lookup; partial base->DLC match rejected
+    assert _is_exact_steam_game("Hotel Tales - Thunderbound Vixens", "Hotel Tales - Thunderbound Vixens", "dlc") is True
+    assert _is_exact_steam_game("Hotel Tales", "Hotel Tales - Thunderbound Vixens", "dlc") is False
+
 
 def test_needs_llm_review_gray_zone():
     # Clean green-zone accept -> skips LLM

@@ -179,6 +179,16 @@
   });
 
   let heroDeluxe = $derived(searchResult?.best_expanded ? deluxeDeltaInfo(searchResult) : null);
+  let dlcOffers = $derived((searchResult?.rejected_offers || []).filter((e) => e.verdict?.edition_tier === 'dlc'));
+  let trashOffers = $derived((searchResult?.rejected_offers || []).filter((e) => e.verdict?.edition_tier !== 'dlc'));
+  let unpricedSteamNote = $derived.by(() => {
+    const sb = searchResult?.steam_baseline;
+    if (!sb || sb.available_in_account_region) return '';
+    const rows = searchResult?.steam_regional || [];
+    const accRow = rows.find((r) => (r.region || '').toUpperCase() === (sb.region || '').toUpperCase());
+    const candidate = accRow?.note || rows.find((r) => /Ещё не выш|Бесплатн/.test(r.note || ''))?.note || '';
+    return candidate;
+  });
 
   // Sidebar collapsible "Ящик стола" (collapsed by default)
   let sidebarDrawerOpen = $state(localStorage.getItem('sdh_sidebar_drawer') === '1');
@@ -1660,7 +1670,13 @@
                   </div>
                 {:else}
                   <div class="flex flex-col gap-1 text-xs">
-                    <span class="font-semibold" style="color: var(--rose)">Не продаётся напрямую в Steam {searchResult.steam_baseline.region}</span>
+                    {#if unpricedSteamNote.includes('Ещё не выш')}
+                      <span class="font-semibold" style="color: var(--amber)">{unpricedSteamNote}</span>
+                    {:else if unpricedSteamNote.includes('Бесплатн')}
+                      <span class="font-semibold" style="color: var(--ok)">{unpricedSteamNote}</span>
+                    {:else}
+                      <span class="font-semibold" style="color: var(--rose)">Не продаётся напрямую в Steam {searchResult.steam_baseline.region}</span>
+                    {/if}
                     {#if searchResult.steam_baseline.cheapest_steam_price}
                       <span class="text-[11px] font-mono" style="color: var(--muted)">
                         Мин. в Steam {searchResult.steam_baseline.cheapest_steam_price.region}: {fmtRub(searchResult.steam_baseline.cheapest_steam_price.price_rub)}
@@ -1670,9 +1686,9 @@
                 {/if}
 
                 <div class="flex items-center gap-2">
-                  {#if safeExternalUrl(searchResult.steam_baseline.account_region_price?.url)}
+                  {#if safeExternalUrl(searchResult.steam_baseline.account_region_price?.url || searchResult.steam_regional?.find((r) => r.url)?.url)}
                     <a
-                      href={safeExternalUrl(searchResult.steam_baseline.account_region_price.url)}
+                      href={safeExternalUrl(searchResult.steam_baseline.account_region_price?.url || searchResult.steam_regional?.find((r) => r.url)?.url)}
                       target="_blank"
                       rel="noopener noreferrer"
                       class="ed-btn !py-1.5 text-xs flex-1"
@@ -1820,8 +1836,9 @@
               {#each [
                 { id: 'account', label: `Для аккаунта (${searchResult.account?.region})`, count: searchResult.account_offers?.length || 0 },
                 { id: 'other', label: 'Другие регионы', count: searchResult.other_region_offers?.length || 0 },
+                { id: 'dlc', label: 'DLC', count: dlcOffers.length },
                 { id: 'steam', label: 'Steam по регионам', count: searchResult.steam_regional?.length || 0 },
-                { id: 'rejected', label: 'Отсеянный мусор', count: searchResult.rejected_offers?.length || 0 },
+                { id: 'rejected', label: 'Отсеянный мусор', count: trashOffers.length },
               ] as sub (sub.id)}
                 <button
                   type="button"
@@ -1841,7 +1858,9 @@
                 ? searchResult.account_offers
                 : resultTab === 'other'
                   ? searchResult.other_region_offers
-                  : searchResult.rejected_offers}
+                  : resultTab === 'dlc'
+                    ? dlcOffers
+                    : trashOffers}
               steamRegional={searchResult.steam_regional}
               accountRegion={searchResult.account?.region || 'RU'}
               fxRates={effectiveSearchFx}
