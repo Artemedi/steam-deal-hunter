@@ -20,6 +20,7 @@ use steam_deal_hunter::collectors::page_reader::{
 use steam_deal_hunter::collectors::plati::{apply_digiseller_region_options, is_ru_variant_text};
 use steam_deal_hunter::collectors::steam_history::build_historical_low;
 use steam_deal_hunter::collectors::steam_profile::{parse_owned_games_xml, parse_profile_input};
+use steam_deal_hunter::collectors::steam_store::is_exact_steam_game;
 use steam_deal_hunter::fx::{fallback_rates, FxConverter};
 use steam_deal_hunter::logging::{DailyDateLogger, LogLevel};
 use steam_deal_hunter::matchers::llm::{extract_json_obj, parse_retry_after};
@@ -431,4 +432,101 @@ proptest! {
         }
         prop_assert!(!c.is_empty());
     }
+}
+
+#[test]
+fn test_compound_plural_accounts_and_utf8_apostrophe() {
+    let mk = |title: &str, desc: &str, price: f64| Offer {
+        offer_id: "plati:t".into(),
+        source: "plati".into(),
+        title: title.into(),
+        description: desc.into(),
+        price_rub: Some(price),
+        url: "https://plati.market/itm/99".into(),
+        ..Default::default()
+    };
+
+    // Compound-word plural mismatches: Star Field <-> Starfields, Starfield <-> Star Fields
+    let v1 = hard_prefilter_offer("Star Field", &mk("Starfields Steam Key", "", 99.0)).unwrap();
+    assert_eq!(v1.reason, "prefilter:plural_mismatch");
+    let v2 = hard_prefilter_offer("Starfield", &mk("Star Fields Steam Key", "", 99.0)).unwrap();
+    assert_eq!(v2.reason, "prefilter:plural_mismatch");
+    let v3 = hard_prefilter_offer("Starfields", &mk("Star Field Steam Key", "", 99.0)).unwrap();
+    assert_eq!(v3.reason, "prefilter:plural_mismatch");
+
+    // Typographic apostrophe must never panic (UTF-8 slicing regression)
+    assert!(hard_prefilter_offer(
+        "Baldur’s Gate 3",
+        &mk("Baldur's Gate 3 Steam Gift", "", 1999.0)
+    )
+    .is_none());
+
+    // Account seller leaks rejected
+    for acc_title in [
+        "Outcast - A New Beginning | STEAM АККАУНТ",
+        "Outcast - A New Beginning Личный аккаунт",
+        "Outcast - A New Beginning Офлайн-активация",
+        "Outcast - A New Beginning Семейный доступ",
+    ] {
+        let vr = hard_prefilter_offer("Outcast - A New Beginning", &mk(acc_title, "", 99.0));
+        assert!(vr.is_some(), "expected rejection for: {acc_title}");
+        assert_eq!(vr.unwrap().reason, "prefilter:account_rental_or_service");
+    }
+
+    // Valid gift "на ваш аккаунт" must NOT be rejected
+    assert!(hard_prefilter_offer(
+        "Outcast - A New Beginning",
+        &mk(
+            "Outcast - A New Beginning Гифт на ваш аккаунт РФ",
+            "",
+            1200.0
+        )
+    )
+    .is_none());
+
+    // Words ending in "rent" must NOT be rejected
+    assert!(
+        hard_prefilter_offer("Different", &mk("Different Steam Key Global", "", 400.0)).is_none()
+    );
+    assert!(hard_prefilter_offer("Torrent", &mk("Torrent Steam Key Global", "", 400.0)).is_none());
+
+    // Bonus footer stripped so key is not misclassified as gift
+    let kv = evaluate_offer_deterministic(
+        "Returnal",
+        &mk(
+            "Returnal Steam Ключ РФ",
+            "Официальный ключ активации. Подарок за отзыв!",
+            1499.0,
+        ),
+        None,
+    );
+    assert_eq!(kv.delivery_type, "key");
+
+    // Deluxe Edition - Season Pass must NOT bypass standalone DLC filter
+    let sp = evaluate_offer_deterministic(
+        "Outcast A New Beginning",
+        &mk(
+            "Outcast - A New Beginning Deluxe Edition - Season Pass Steam Key",
+            "",
+            300.0,
+        ),
+        Some(false),
+    );
+    assert!(!sp.is_valid_steam_game);
+    assert_eq!(sp.edition_tier, "dlc");
+    assert_eq!(sp.reason, "standalone_dlc");
+
+    // Explicit DLC target keeps edition_tier == "dlc"
+    let dlc_ok = evaluate_offer_deterministic(
+        "Outcast Keepers DLC",
+        &mk("Outcast Keepers DLC Steam Key RU", "", 350.0),
+        Some(true),
+    );
+    assert!(dlc_ok.is_valid_steam_game);
+    assert_eq!(dlc_ok.edition_tier, "dlc");
+
+    // Official Steam store match must reject plural/compound mismatches like Star Fields
+    assert!(!is_exact_steam_game("Starfield", "Star Fields", "game"));
+    assert!(!is_exact_steam_game("Star Field", "Star Fields", "game"));
+    assert!(is_exact_steam_game("Starfield", "Starfield", "game"));
 }

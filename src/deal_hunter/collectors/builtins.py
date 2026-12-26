@@ -75,7 +75,9 @@ def _strip_html(raw: str) -> str:
 def _plati_match_rank(search_term: str, title: str, en_title: str = "") -> tuple[int, int, float]:
     """Prioritize exact token matches over Digiseller morphological stemming noise
     (e.g. 'Returnal' before 'Alice Madness Returns' / 'Shadowrun Returns')."""
-    q_tokens = [t for t in re.findall(r"[a-zа-яё0-9]+", search_term.lower()) if t and t != "the"]
+    all_q_tokens = [t for t in re.findall(r"[a-zа-яё0-9]+", search_term.lower()) if t]
+    non_stop = [t for t in all_q_tokens if t not in {"the", "a", "an", "of"}]
+    q_tokens = non_stop if len(non_stop) >= 2 else [t for t in all_q_tokens if t != "the"]
     hay = f"{title} {en_title}".lower()
     h_tokens = set(re.findall(r"[a-zа-яё0-9]+", hay))
     if not q_tokens:
@@ -215,9 +217,10 @@ async def collect_plati(
 
         gift_term = search_term if re.search(r"\bgift\b", search_term, re.I) else f"{search_term} Steam Gift"
         steam_term = search_term if re.search(r"\bsteam\b", search_term, re.I) else f"{search_term} Steam"
-        res_slices = await asyncio.gather(_elastic_fetch(steam_term), _elastic_fetch(gift_term))
+        res_slices = list(await asyncio.gather(_elastic_fetch(steam_term), _elastic_fetch(gift_term)))
 
-        for status_code, items, err_msg in res_slices:
+        def _merge_slice(status_code: int, items: list, err_msg: str | None) -> None:
+            nonlocal elastic_ok, elastic_antibot, last_err, last_status
             if status_code == 200:
                 elastic_ok = True
                 for it in items:
@@ -239,6 +242,23 @@ async def collect_plati(
             elif err_msg:
                 last_err = err_msg
                 last_status = status_code or last_status
+
+        for status_code, items, err_msg in res_slices:
+            _merge_slice(status_code, items, err_msg)
+
+        if elastic_ok and search_term != steam_term and search_term != gift_term:
+            has_exact_clean = any(
+                _plati_match_rank(
+                    search_term,
+                    _pick_localized(it.get("name"), "ru-RU"),
+                    _pick_localized(it.get("name"), "en-US"),
+                )[0] == 0
+                for it in raw_candidates.values()
+                if _pick_localized(it.get("name"), "ru-RU") or _pick_localized(it.get("name"), "en-US")
+            )
+            if not has_exact_clean:
+                b_code, b_items, b_err = await _elastic_fetch(search_term)
+                _merge_slice(b_code, b_items, b_err)
 
         offers: list[Offer] = []
         if elastic_ok and raw_candidates:
@@ -420,6 +440,8 @@ async def collect_plati(
                     )
                 fallback_pool.sort(key=lambda x: x[0])
                 offers = [o for _, o in fallback_pool[: store.limit]]
+                if not offers and "plati.io" in base:
+                    continue
                 return offers, StoreRunMeta(
                     store_id=store.id,
                     store_name=store.name,

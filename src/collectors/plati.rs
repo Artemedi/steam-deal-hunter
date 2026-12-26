@@ -78,11 +78,17 @@ fn plati_match_rank(search_term: &str, title: &str, en_title: &str) -> (u8, u8) 
     let gift_re = GIFT_RE.get_or_init(|| Regex::new(r"(?i)\b(?:gift|гифт|подарок)\b").unwrap());
 
     let ql = search_term.to_lowercase();
-    let q_tokens: Vec<&str> = tok_re
-        .find_iter(&ql)
-        .map(|m| m.as_str())
-        .filter(|&t| t != "the")
+    let all_q_tokens: Vec<&str> = tok_re.find_iter(&ql).map(|m| m.as_str()).collect();
+    let non_stop: Vec<&str> = all_q_tokens
+        .iter()
+        .copied()
+        .filter(|&t| !matches!(t, "the" | "a" | "an" | "of"))
         .collect();
+    let q_tokens: Vec<&str> = if non_stop.len() >= 2 {
+        non_stop
+    } else {
+        all_q_tokens.into_iter().filter(|&t| t != "the").collect()
+    };
     if q_tokens.is_empty() {
         return (1, 1);
     }
@@ -331,16 +337,25 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
         }
     };
 
-    let (r1, r2) = tokio::join!(fetch_slice(steam_term), fetch_slice(gift_term));
+    let bare_term = search_term.clone();
+    let (r1, r2) = tokio::join!(
+        fetch_slice(steam_term.clone()),
+        fetch_slice(gift_term.clone())
+    );
     let mut elastic_ok = false;
     let mut raw_candidates: HashMap<String, Value> = HashMap::new();
     let mut antibot: Option<StoreRunMeta> = None;
     let mut last_err: Option<String> = None;
     let mut last_status: Option<u16> = None;
 
-    for (code, items, err) in [r1, r2] {
+    let merge_slice = |(code, items, err): (u16, Vec<Value>, Option<String>),
+                       elastic_ok: &mut bool,
+                       raw_candidates: &mut HashMap<String, Value>,
+                       antibot: &mut Option<StoreRunMeta>,
+                       last_err: &mut Option<String>,
+                       last_status: &mut Option<u16>| {
         if code == 200 {
-            elastic_ok = true;
+            *elastic_ok = true;
             for it in items {
                 let pid = it
                     .get("product_id")
@@ -355,7 +370,7 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
             }
         } else if let Some(msg) = err {
             if matches!(code, 401 | 403 | 429 | 503) {
-                antibot = Some(StoreRunMeta {
+                *antibot = Some(StoreRunMeta {
                     store_id: store.id.clone(),
                     store_name: store.name.clone(),
                     kind: store.kind.clone(),
@@ -366,11 +381,48 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
                     error_detail: Some(msg),
                 });
             } else {
-                last_err = Some(msg);
+                *last_err = Some(msg);
                 if code > 0 {
-                    last_status = Some(code);
+                    *last_status = Some(code);
                 }
             }
+        }
+    };
+    merge_slice(
+        r1,
+        &mut elastic_ok,
+        &mut raw_candidates,
+        &mut antibot,
+        &mut last_err,
+        &mut last_status,
+    );
+    merge_slice(
+        r2,
+        &mut elastic_ok,
+        &mut raw_candidates,
+        &mut antibot,
+        &mut last_err,
+        &mut last_status,
+    );
+
+    // Fallback to bare search_term on Digiseller Elastic when suffixed slices yield no exact clean match
+    if elastic_ok && bare_term != steam_term && bare_term != gift_term {
+        let has_exact_clean = raw_candidates.values().any(|it| {
+            let nr = pick_localized(it.get("name"), "ru-RU");
+            let ne = pick_localized(it.get("name"), "en-US");
+            let nm = if !nr.is_empty() { &nr } else { &ne };
+            !nm.is_empty() && plati_match_rank(&search_term, &nr, &ne).0 == 0
+        });
+        if !has_exact_clean {
+            let r_bare = fetch_slice(bare_term).await;
+            merge_slice(
+                r_bare,
+                &mut elastic_ok,
+                &mut raw_candidates,
+                &mut antibot,
+                &mut last_err,
+                &mut last_status,
+            );
         }
     }
 
@@ -578,7 +630,14 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
                     .unwrap_or_default();
                 let mut fb_pool = Vec::new();
                 for item in items {
-                    let id_str = item.get("id").map(|v| v.to_string()).unwrap_or_default();
+                    let id_str = item
+                        .get("id")
+                        .and_then(|v| match v {
+                            Value::String(s) => Some(s.trim().to_string()),
+                            Value::Number(n) => Some(n.to_string()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
                     let name = item
                         .get("name")
                         .or_else(|| item.get("name_eng"))
@@ -634,6 +693,9 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
                     .map(|(_, o)| o)
                     .collect();
                 let count_out = offers.len();
+                if count_out == 0 && base.contains("plati.io") {
+                    continue;
+                }
                 return (
                     offers,
                     StoreRunMeta {

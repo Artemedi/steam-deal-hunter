@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use crate::fx::FxConverter;
 use crate::matchers::normalize::{canonicalize_search_query, normalize_text};
-use crate::matchers::rules::{dlc_only_re, has_sequel_mismatch, query_targets_dlc};
+use crate::matchers::rules::{
+    dlc_only_re, has_sequel_mismatch, has_title_mismatch, query_targets_dlc,
+};
 use crate::matchers::soa_scorer::fuzz_ratio;
 use crate::models::{Offer, SteamRegionalPrice, StoreRunMeta};
 use crate::security::DEFAULT_USER_AGENT;
@@ -17,7 +19,7 @@ use crate::security::DEFAULT_USER_AGENT;
 pub const STEAM_SEARCH_URL: &str = "https://store.steampowered.com/api/storesearch/";
 pub const DEFAULT_REGIONS: &[&str] = &["RU", "KZ", "UA", "US"];
 
-fn is_exact_steam_game(query: &str, name: &str, item_type: &str) -> bool {
+pub fn is_exact_steam_game(query: &str, name: &str, item_type: &str) -> bool {
     static TAIL_RE: OnceLock<Regex> = OnceLock::new();
     let tail_re = TAIL_RE.get_or_init(|| {
         Regex::new(concat!(
@@ -49,6 +51,9 @@ fn is_exact_steam_game(query: &str, name: &str, item_type: &str) -> bool {
         }
     }
     if has_sequel_mismatch(query, name) {
+        return false;
+    }
+    if has_title_mismatch(query, name).is_some() {
         return false;
     }
     if qn == nn {

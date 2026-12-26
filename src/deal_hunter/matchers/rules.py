@@ -48,7 +48,9 @@ ACCOUNT_REGION_TO_CC: dict[str, str] = {
 }
 
 BONUS_FOOTER_RE = re.compile(
-    r"(?:^|\n)\s*(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*(?:случайн\w*|random|рандом\w*)[^\n]*$",
+    r"(?:(?:^|[\n.!?]\s*)\s*(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*"
+    r"(?:случайн\w*|random|рандом\w*)[^\n]*$"
+    r"|(?:бонус|подарок|gift)\s+за\s+(?:положительн\w*\s+)?отзыв[^\n]*$)",
     re.I,
 )
 
@@ -70,17 +72,32 @@ NON_STEAM_BODY_LINE_RE = re.compile(
 STEAM_POSITIVE_RE = re.compile(r"\bsteam\b|\bстим\b", re.I)
 
 HARD_ACCOUNT_TITLE_RE = re.compile(
-    r"(?:офф?лайн\s*активаци|offline\s*activat|общий\s*аккаунт|shared\s*account|"
-    r"steam\s*account|аккаунт\s*steam|аккаунт\s+с\s+игрой|готов\w*\s+аккаунт|"
-    r"аренда|rental|rent\b|подписк\w*|смена\s+региона|region\s+change|"
+    r"(?:офф?лайн(?:[\s-]*активаци|\b)|offline(?:[\s-]*activat|\b)|"
+    r"общ\w*\s+аккаунт|shared\s*account|"
+    r"steam\s*(?:account|аккаунт)|аккаунт\s*steam|аккаунт\s+с\s+игрой|"
+    r"(?:готов|личн|нов)\w*\s+аккаунт|аккаунт\s*\+\s*почт|"
+    r"семейн\w*\s+доступ|family\s+sharing|полн\w*\s+перепривязк|"
+    r"аренда|rental|\brent\b|подписк\w*|смена\s+региона|region\s+change|"
     r"пополнени[ея]\s+баланс|top[\s-]?up|рандомн?\w*\s+ключ|случайн\w*\s+игр|"
     r"random\s+(?:key|game)|супер\s*кредиты|super\s*credits)",
     re.I,
 )
 
+STANDALONE_ACCOUNT_TITLE_RE = re.compile(r"\b(?:аккаунт\w*|account)\b", re.I)
+
+SAFE_GIFT_TO_ACCOUNT_RE = re.compile(
+    r"(?:(?:gift|гифт|подарок|подарком|отправка|доставка).{0,35}на\s+ваш\s+аккаунт|"
+    r"на\s+ваш\s+аккаунт.{0,25}(?:gift|гифт|подарок))",
+    re.I,
+)
+
 ACCOUNT_BODY_RE = re.compile(
     r"(?:логин\s*[:и/]\s*пароль|общий\s+аккаунт|вход\s+в\s+офф?лайн|"
-    r"офф?лайн\s+режим|передача\s+аккаунта|я\s+зайду\s+на\s+ваш\s+аккаунт|"
+    r"офф?лайн[\s-]*активаци|offline[\s-]*activat|"
+    r"офф?лайн\s+режим|автономн\w*\s+режим|offline\s+mode|"
+    r"передача\s+аккаунта|я\s+зайду\s+на\s+ваш\s+аккаунт|"
+    r"данные\s+(?:от\s+аккаунта|для\s+входа)|смена\s+почты|родная\s+почта|"
+    r"вы\s+получаете\s+аккаунт|семейн\w*\s+библиотек|family\s+sharing|"
     r"изменяем\s+регион|аренда\s+аккаунта|доступ\s+к\s+аккаунту\s+предоставляется)",
     re.I,
 )
@@ -95,9 +112,10 @@ KNOWN_EXPANSION_SUBTITLES_RE = re.compile(
 )
 
 DLC_ONLY_RE = re.compile(
-    r"(?:\bdlc\b|\bдополнени[ея]\b|\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|"
+    r"(?:\bdlc\b|\badd[\s-]?on\b|\bдополнени[ея]\b|\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|"
     r"\bартбук\b|\bseason\s+pass\b|\bexpansion\s+pass\b|\bupgrade\s+pack\b|"
     r"\bdeluxe\s+upgrade\b|\bweapon\s+exclusive\s+upgrade\s+ticket\b|\bpremium\s+bundle\b|"
+    r"\b(?:supporter|starter|skin|cosmetic|character|content|map)\s+pack\b|"
     + KNOWN_EXPANSION_SUBTITLES_RE.pattern
     + r")",
     re.I,
@@ -280,10 +298,23 @@ _PREFIX_MARKETING_LATIN = {
 }
 
 
+def _is_plural_pair(a: str, b: str) -> bool:
+    if len(a) < 4 or len(b) < 4 or a == b or not a.isascii() or not a.isalpha() or not b.isascii() or not b.isalpha():
+        return False
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    if len(long_) == len(short) + 1 and long_.startswith(short) and long_.endswith("s"):
+        return True
+    if len(long_) == len(short) + 2 and long_.startswith(short) and long_.endswith("es"):
+        return True
+    if short.endswith("y") and len(long_) == len(short) + 2 and long_.endswith("ies") and long_[:-3] == short[:-1]:
+        return True
+    return False
+
+
 def has_title_mismatch(query: str, title: str) -> str | None:
-    """Catch exact singular/plural mismatches ('Serial Cleaners' vs 'Serial Cleaner')
-    and foreign game-title wrappers ('Wartorn' inside 'Quest For Wartorn Brotherhood',
-    'EXODUS' inside 'Metro Exodus')."""
+    """Catch exact singular/plural mismatches ('Serial Cleaners' vs 'Serial Cleaner',
+    'Star Field' vs 'Starfields') and foreign game-title wrappers ('Wartorn' inside
+    'Quest For Wartorn Brotherhood', 'EXODUS' inside 'Metro Exodus')."""
     qc = _core(query)
     tc = _core(title)
     if not qc or not tc:
@@ -306,10 +337,21 @@ def has_title_mismatch(query: str, title: str) -> str | None:
             continue
         if qt in t_set:
             continue
-        if qt.endswith("s") and len(qt) >= 5 and qt[:-1] in t_set:
+        if any(_is_plural_pair(qt, tt) for tt in t_tokens):
             return "prefilter:plural_mismatch"
-        if not qt.endswith("s") and f"{qt}s" in t_set:
+
+    # Compound-word plural check: "Star Field" <-> "Starfields", "Starfield" <-> "Star Fields"
+    if len(q_tokens) >= 2 and all(t.isascii() and t.isalpha() for t in q_tokens) and not all(t in t_set for t in q_tokens):
+        q_compact = "".join(q_tokens)
+        if any(_is_plural_pair(q_compact, tt) for tt in t_tokens):
             return "prefilter:plural_mismatch"
+    if len(q_tokens) == 1:
+        qt = q_tokens[0]
+        if len(qt) >= 5 and qt.isascii() and qt.isalpha() and qt not in possessive_norms and qt not in t_set:
+            for i in range(len(t_tokens) - 1):
+                if t_tokens[i].isascii() and t_tokens[i].isalpha() and t_tokens[i + 1].isascii() and t_tokens[i + 1].isalpha():
+                    if _is_plural_pair(qt, f"{t_tokens[i]}{t_tokens[i + 1]}"):
+                        return "prefilter:plural_mismatch"
 
     # 2. Foreign Latin title prefix/wrapper for short queries (1-2 words)
     if len(q_tokens) <= 2 and q_tokens[0] in t_set:
@@ -399,7 +441,9 @@ def hard_prefilter_offer(query: str, offer: Offer) -> OfferVerdict | None:
             reason=f"prefilter:non_steam_{m.group(0) if m else 'other'}",
         )
 
-    if HARD_ACCOUNT_TITLE_RE.search(title):
+    if HARD_ACCOUNT_TITLE_RE.search(title) or (
+        STANDALONE_ACCOUNT_TITLE_RE.search(title) and not SAFE_GIFT_TO_ACCOUNT_RE.search(title)
+    ):
         return OfferVerdict(
             offer_id=offer.offer_id,
             is_valid_steam_game=False,
@@ -557,11 +601,18 @@ def evaluate_offer_deterministic(
         )
 
     if not is_dlc_target:
-        if DLC_ONLY_RE.search(title) and not re.search(
+        keep_bundle = re.search(
             r"(?:shadow\s+of\s+the\s+erdtree\s+edition|ultimate|complete|goty|royal|gold|deluxe\s+edition|\+\s*6\s*dlc|\+\s*dlc\s+steam\s+ключ)",
             title,
             re.I,
-        ):
+        )
+        addon_marker = re.search(
+            r"\b(?:season\s+pass|expansion\s+pass|upgrade|soundtrack|ost|artbook|артбук|add[\s-]?on)\b|(?:\b(?:dlc|дополнени[ея])\b)",
+            title,
+            re.I,
+        )
+        has_plus_bundle = bool(re.search(r"\+\s*(?:\d+\s*)?dlc\b", title, re.I))
+        if DLC_ONLY_RE.search(title) and (not keep_bundle or (addon_marker and not has_plus_bundle)):
             return OfferVerdict(
                 offer_id=offer.offer_id,
                 is_valid_steam_game=False,
@@ -591,8 +642,8 @@ def evaluate_offer_deterministic(
         delivery = "gift"
 
     region_tag = _detect_region_tag_deterministic(title, clean_desc, slug)
-    if is_dlc_target:
-        edition: EditionTier = "standard"
+    if is_dlc_target or DLC_ONLY_RE.search(title):
+        edition: EditionTier = "dlc"
     else:
         edition = "expanded" if EXPANDED_EDITION_RE.search(title) else "standard"
         if re.search(r"super\s+citizen|shadow\s+of\s+the\s+erdtree\s+edition", title, re.I):

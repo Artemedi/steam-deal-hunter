@@ -90,6 +90,7 @@
       row,
       isSteamRow: row.offer?.source === 'steam_official',
       isExpanded: row.verdict?.edition_tier === 'expanded',
+      isDlc: row.verdict?.edition_tier === 'dlc',
       regCompat: Boolean(row.verdict?.is_compatible_with_account),
       hasVsSteam:
         row.vs_steam_rub !== null &&
@@ -351,7 +352,7 @@
                 <div class="flex flex-wrap items-center gap-1.5 mt-1">
                   <span
                     class="px-2 py-0.5 rounded-full text-[10.5px] font-mono"
-                    style={entry.isExpanded
+                    style={entry.isExpanded || entry.isDlc
                       ? 'background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-bd); font-weight: 700;'
                       : 'background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);'}
                   >

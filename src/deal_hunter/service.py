@@ -208,8 +208,9 @@ class DealHunterService:
                 dedup_offers.append(o)
 
         # Determine whether the user is explicitly searching for a DLC / expansion
-        is_dlc_query = query_targets_dlc(query) or any(
-            (so.raw_meta or {}).get("steam_item_type") == "dlc" for so in steam_official_offers
+        is_dlc_query = query_targets_dlc(query) or (
+            bool(steam_official_offers)
+            and all((so.raw_meta or {}).get("steam_item_type") == "dlc" for so in steam_official_offers)
         )
 
         # Determine effective matcher
@@ -288,7 +289,7 @@ class DealHunterService:
                     offers=llm_candidates,
                     api_key=raw_settings["api_key"],
                     model=raw_settings["model"],
-                    fallback_models=[],
+                    fallback_models=list(raw_settings.get("fallback_models") or []),
                     free_only=raw_settings["free_only"],
                     base_url=raw_settings["api_base_url"],
                     steam_reference=steam_ref,
@@ -432,8 +433,6 @@ class DealHunterService:
                         # Always populate valid other-region listings in the "Другие регионы" tab
                         other_region_offers.append(eo)
 
-            account_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
-            other_region_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
             rejected_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
 
             owned_on_accounts = self.db.find_owned_accounts(steam_app_id, query)
@@ -459,23 +458,37 @@ class DealHunterService:
 
         # Lone price anomaly guard: flag offers >80% below Steam ONLY when unconfirmed by a 2nd offer/store
         if baseline_rub is not None and baseline_rub >= 200.0:
-            tp_acc = [
-                e for e in account_offers
-                if e.offer.source != "steam_official" and e.offer.price_rub is not None and e.vs_steam_pct is not None
-            ]
-            for e in tp_acc:
-                if e.vs_steam_pct is not None and e.vs_steam_pct <= -80.0:
-                    p = float(e.offer.price_rub or 0)
-                    confirming = [
-                        other for other in tp_acc
-                        if other.offer.offer_id != e.offer.offer_id
-                        and other.vs_steam_pct is not None
-                        and (other.vs_steam_pct <= -75.0 or (p > 0 and float(other.offer.price_rub or 0) <= p * 2.5))
-                    ]
-                    if not confirming:
-                        e.price_anomaly = True
+            for offer_list in (account_offers, other_region_offers):
+                tp_list = [
+                    e for e in offer_list
+                    if e.offer.source != "steam_official" and e.offer.price_rub is not None and e.vs_steam_pct is not None
+                ]
+                for e in tp_list:
+                    if e.vs_steam_pct is not None and e.vs_steam_pct <= -80.0:
+                        p = float(e.offer.price_rub or 0)
+                        confirming = [
+                            other for other in tp_list
+                            if other.offer.offer_id != e.offer.offer_id
+                            and other.vs_steam_pct is not None
+                            and (other.vs_steam_pct <= -75.0 or (p > 0 and float(other.offer.price_rub or 0) <= p * 2.5))
+                        ]
+                        if not confirming:
+                            e.price_anomaly = True
 
-        # Prefer same-tier (standard/dlc) non-anomalous third-party offer for Steam baseline comparison
+        def _offer_sort_key(e: EvaluatedOffer) -> tuple[bool, bool, float]:
+            dlc_last = (not is_dlc_query) and (e.verdict.edition_tier == "dlc")
+            return (
+                bool(e.price_anomaly),
+                dlc_last,
+                float(e.offer.price_rub if e.offer.price_rub is not None else 1e12),
+            )
+
+        account_offers.sort(key=_offer_sort_key)
+        other_region_offers.sort(key=_offer_sort_key)
+
+        base_tiers = ("standard", "dlc") if is_dlc_query else ("standard",)
+
+        # Prefer same-tier non-anomalous third-party offer for Steam baseline comparison
         best_third_party = (
             next(
                 (
@@ -484,7 +497,18 @@ class DealHunterService:
                     if e.offer.source != "steam_official"
                     and not e.price_anomaly
                     and e.offer.price_rub is not None
-                    and e.verdict.edition_tier in ("standard", "dlc")
+                    and e.verdict.edition_tier in base_tiers
+                ),
+                None,
+            )
+            or next(
+                (
+                    e
+                    for e in account_offers
+                    if e.offer.source != "steam_official"
+                    and not e.price_anomaly
+                    and e.offer.price_rub is not None
+                    and (is_dlc_query or e.verdict.edition_tier != "dlc")
                 ),
                 None,
             )
@@ -513,7 +537,7 @@ class DealHunterService:
                     reg_rub = self.fx.to_rub(acc_steam_row.original_native_price, acc_steam_row.currency, rates)
                 else:
                     reg_rub = float(acc_steam_row.price_rub)
-                # Compare standard/dlc best third-party offer (never compare expanded Deluxe against standard regular!)
+                # Compare standard best third-party offer (never compare expanded Deluxe or DLC against standard regular!)
                 best_tp_std = next(
                     (
                         e
@@ -521,7 +545,7 @@ class DealHunterService:
                         if e.offer.source != "steam_official"
                         and not e.price_anomaly
                         and e.offer.price_rub is not None
-                        and e.verdict.edition_tier in ("standard", "dlc")
+                        and e.verdict.edition_tier in base_tiers
                     ),
                     None,
                 )
@@ -559,14 +583,22 @@ class DealHunterService:
                     e
                     for e in account_offers
                     if not e.price_anomaly
-                    and e.verdict.edition_tier in ("standard", "dlc")
+                    and e.verdict.edition_tier in base_tiers
                     and e.offer.price_rub is not None
                 ),
                 None,
             )
             or next(
-                (e for e in account_offers if e.verdict.edition_tier in ("standard", "dlc") and e.offer.price_rub is not None),
+                (e for e in account_offers if e.verdict.edition_tier in base_tiers and e.offer.price_rub is not None),
                 None,
+            )
+            or (
+                next(
+                    (e for e in account_offers if e.verdict.edition_tier in ("standard", "dlc") and e.offer.price_rub is not None),
+                    None,
+                )
+                if is_dlc_query
+                else None
             )
         )
         best_exp = (
@@ -751,7 +783,7 @@ class DealHunterService:
                 digest=digest,
                 api_key=raw_settings["api_key"],
                 model=raw_settings["model"],
-                fallback_models=[],
+                fallback_models=list(raw_settings.get("fallback_models") or []),
                 free_only=raw_settings["free_only"],
                 base_url=raw_settings["api_base_url"],
             )

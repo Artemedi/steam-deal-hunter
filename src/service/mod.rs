@@ -234,9 +234,10 @@ impl DealHunterService {
         }
 
         let is_dlc_query = query_targets_dlc(&query)
-            || steam_official_offers
-                .iter()
-                .any(|o| o.raw_meta.get("steam_item_type").and_then(Value::as_str) == Some("dlc"));
+            || (!steam_official_offers.is_empty()
+                && steam_official_offers.iter().all(|o| {
+                    o.raw_meta.get("steam_item_type").and_then(Value::as_str) == Some("dlc")
+                }));
 
         let has_llm = !raw_settings.api_key.is_empty() || is_local_url(&raw_settings.api_base_url);
         let mut effective_matcher = req.matcher_mode.clone();
@@ -540,15 +541,6 @@ impl DealHunterService {
             }
         }
 
-        let sort_price = |a: &EvaluatedOffer, b: &EvaluatedOffer| {
-            let pa = a.offer.price_rub.unwrap_or(1e12);
-            let pb = b.offer.price_rub.unwrap_or(1e12);
-            pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
-        };
-        account_offers.sort_by(sort_price);
-        other_region_offers.sort_by(sort_price);
-        rejected_offers.sort_by(sort_price);
-
         let baseline_rub = acc_steam_row.and_then(|r| r.price_rub).filter(|&p| p > 0.0);
         if let Some(base) = baseline_rub {
             for eo in account_offers
@@ -563,47 +555,83 @@ impl DealHunterService {
                     }
                 }
             }
-            // Lone >80% price anomaly guard
+            // Lone >80% price anomaly guard (checked for both account_offers and other_region_offers)
             if base >= 200.0 {
-                let snapshot: Vec<(String, f64, f64)> = account_offers
-                    .iter()
-                    .filter_map(|e| {
+                let mark_anomalies = |list: &mut [EvaluatedOffer]| {
+                    let snapshot: Vec<(String, f64, f64)> = list
+                        .iter()
+                        .filter_map(|e| {
+                            if e.offer.source == "steam_official" {
+                                return None;
+                            }
+                            Some((
+                                e.offer.offer_id.clone(),
+                                e.offer.price_rub?,
+                                e.vs_steam_pct?,
+                            ))
+                        })
+                        .collect();
+                    for e in list.iter_mut() {
                         if e.offer.source == "steam_official" {
-                            return None;
+                            continue;
                         }
-                        Some((
-                            e.offer.offer_id.clone(),
-                            e.offer.price_rub?,
-                            e.vs_steam_pct?,
-                        ))
-                    })
-                    .collect();
-                for e in &mut account_offers {
-                    if e.offer.source == "steam_official" {
-                        continue;
-                    }
-                    if let (Some(p), Some(pct)) = (e.offer.price_rub, e.vs_steam_pct) {
-                        if pct <= -80.0 {
-                            let confirmed = snapshot.iter().any(|(oid, op, opct)| {
-                                oid != &e.offer.offer_id
-                                    && (*opct <= -75.0 || (p > 0.0 && *op <= p * 2.5))
-                            });
-                            if !confirmed {
-                                e.price_anomaly = true;
+                        if let (Some(p), Some(pct)) = (e.offer.price_rub, e.vs_steam_pct) {
+                            if pct <= -80.0 {
+                                let confirmed = snapshot.iter().any(|(oid, op, opct)| {
+                                    oid != &e.offer.offer_id
+                                        && (*opct <= -75.0 || (p > 0.0 && *op <= p * 2.5))
+                                });
+                                if !confirmed {
+                                    e.price_anomaly = true;
+                                }
                             }
                         }
                     }
-                }
+                };
+                mark_anomalies(&mut account_offers);
+                mark_anomalies(&mut other_region_offers);
             }
         }
 
+        let sort_offers = |a: &EvaluatedOffer, b: &EvaluatedOffer| {
+            let a_dlc_last = !is_dlc_query && a.verdict.edition_tier == "dlc";
+            let b_dlc_last = !is_dlc_query && b.verdict.edition_tier == "dlc";
+            let pa = a.offer.price_rub.unwrap_or(1e12);
+            let pb = b.offer.price_rub.unwrap_or(1e12);
+            (a.price_anomaly, a_dlc_last)
+                .cmp(&(b.price_anomaly, b_dlc_last))
+                .then_with(|| pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal))
+        };
+        account_offers.sort_by(sort_offers);
+        other_region_offers.sort_by(sort_offers);
+        rejected_offers.sort_by(|a, b| {
+            let pa = a.offer.price_rub.unwrap_or(1e12);
+            let pb = b.offer.price_rub.unwrap_or(1e12);
+            pa.partial_cmp(&pb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let tier_is_base = |tier: &str| {
+            if is_dlc_query {
+                matches!(tier, "standard" | "dlc")
+            } else {
+                tier == "standard"
+            }
+        };
         let best_third_party = account_offers
             .iter()
             .find(|e| {
                 e.offer.source != "steam_official"
                     && !e.price_anomaly
                     && e.offer.price_rub.is_some()
-                    && matches!(e.verdict.edition_tier.as_str(), "standard" | "dlc")
+                    && tier_is_base(e.verdict.edition_tier.as_str())
+            })
+            .or_else(|| {
+                account_offers.iter().find(|e| {
+                    e.offer.source != "steam_official"
+                        && !e.price_anomaly
+                        && e.offer.price_rub.is_some()
+                        && (is_dlc_query || e.verdict.edition_tier != "dlc")
+                })
             })
             .or_else(|| {
                 account_offers.iter().find(|e| {
@@ -633,13 +661,20 @@ impl DealHunterService {
             .iter()
             .find(|e| {
                 !e.price_anomaly
-                    && matches!(e.verdict.edition_tier.as_str(), "standard" | "dlc")
+                    && tier_is_base(e.verdict.edition_tier.as_str())
                     && e.offer.price_rub.is_some()
             })
             .or_else(|| {
                 account_offers.iter().find(|e| {
-                    matches!(e.verdict.edition_tier.as_str(), "standard" | "dlc")
-                        && e.offer.price_rub.is_some()
+                    tier_is_base(e.verdict.edition_tier.as_str()) && e.offer.price_rub.is_some()
+                })
+            })
+            .or_else(|| {
+                is_dlc_query.then_some(()).and_then(|_| {
+                    account_offers.iter().find(|e| {
+                        matches!(e.verdict.edition_tier.as_str(), "standard" | "dlc")
+                            && e.offer.price_rub.is_some()
+                    })
                 })
             })
             .cloned();

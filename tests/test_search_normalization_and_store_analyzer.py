@@ -59,7 +59,7 @@ def test_canonicalize_hyphen_and_dlc_matching():
     for q in variants:
         v_dlc = evaluate_offer_deterministic(q, dlc_offer)
         assert v_dlc.is_valid_steam_game is True
-        assert v_dlc.edition_tier == "standard"
+        assert v_dlc.edition_tier == "dlc"
         assert v_dlc.region_tag == "RU_CIS"
 
         v_base = evaluate_offer_deterministic(q, base_only_offer)

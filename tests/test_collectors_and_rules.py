@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from deal_hunter.collectors.base import detect_antibot_challenge, parse_price_and_currency
 from deal_hunter.collectors.custom_store import parse_custom_html, parse_custom_json
+from deal_hunter.collectors.steam_store import _is_exact_steam_game
 from deal_hunter.fx import FxConverter
 from deal_hunter.matchers.rules import (
     evaluate_offer_deterministic,
@@ -93,3 +94,85 @@ def test_prefilter_and_region_compatibility():
     v_ru = evaluate_offer_deterministic("Stardew Valley", o_ru_only)
     assert v_ru.region_tag == "RU_ONLY"
     assert is_region_compatible("RU", v_ru.region_tag) is True
+
+
+def test_compound_plural_accounts_and_dlc_tier():
+    # Compound-word plural mismatches
+    for q, t in [
+        ("Star Field", "Starfields Steam Key"),
+        ("Starfield", "Star Fields Steam Key"),
+        ("Starfields", "Star Field Steam Key"),
+    ]:
+        res = hard_prefilter_offer(q, Offer(offer_id="p:sf", query=q, source="plati", title=t, price_rub=99, url="https://x"))
+        assert res is not None and res.reason == "prefilter:plural_mismatch"
+
+    # Account seller leaks rejected
+    for acc_title in [
+        "Outcast - A New Beginning | STEAM АККАУНТ",
+        "Outcast - A New Beginning Личный аккаунт",
+        "Outcast - A New Beginning Офлайн-активация",
+        "Outcast - A New Beginning Семейный доступ",
+    ]:
+        res = hard_prefilter_offer(
+            "Outcast - A New Beginning",
+            Offer(offer_id="p:acc", query="Outcast - A New Beginning", source="plati", title=acc_title, price_rub=99, url="https://x"),
+        )
+        assert res is not None and res.reason == "prefilter:account_rental_or_service"
+
+    # Valid gift "на ваш аккаунт" allowed
+    assert (
+        hard_prefilter_offer(
+            "Outcast - A New Beginning",
+            Offer(
+                offer_id="p:gift",
+                query="Outcast - A New Beginning",
+                source="plati",
+                title="Outcast - A New Beginning Гифт на ваш аккаунт РФ",
+                price_rub=1200,
+                url="https://x",
+            ),
+        )
+        is None
+    )
+
+    # Words ending in "rent" allowed
+    assert hard_prefilter_offer("Different", Offer(offer_id="p:d", query="Different", source="plati", title="Different Steam Key", price_rub=400, url="https://x")) is None
+    assert hard_prefilter_offer("Torrent", Offer(offer_id="p:t", query="Torrent", source="plati", title="Torrent Steam Key", price_rub=400, url="https://x")) is None
+
+    # Bonus footer stripped so key stays "key"
+    kv = evaluate_offer_deterministic(
+        "Returnal",
+        Offer(
+            offer_id="p:ret",
+            query="Returnal",
+            source="plati",
+            title="Returnal Steam Ключ РФ",
+            description="Официальный ключ. Подарок за отзыв!",
+            price_rub=1499,
+            url="https://x",
+        ),
+    )
+    assert kv.delivery_type == "key"
+
+    # Deluxe Edition - Season Pass rejected as standalone DLC (must hit DLC filter, not 1-word wrapper guard)
+    sp = evaluate_offer_deterministic(
+        "Outcast A New Beginning",
+        Offer(
+            offer_id="p:sp",
+            query="Outcast A New Beginning",
+            source="plati",
+            title="Outcast - A New Beginning Deluxe Edition - Season Pass Steam Key",
+            price_rub=300,
+            url="https://x",
+        ),
+        allow_dlc=False,
+    )
+    assert sp.is_valid_steam_game is False
+    assert sp.edition_tier == "dlc"
+    assert sp.reason == "standalone_dlc"
+
+    # Official Steam store match must reject plural/compound mismatches like Star Fields
+    assert _is_exact_steam_game("Starfield", "Star Fields", "game") is False
+    assert _is_exact_steam_game("Star Field", "Star Fields", "game") is False
+    assert _is_exact_steam_game("Starfield", "Starfield", "game") is True
+

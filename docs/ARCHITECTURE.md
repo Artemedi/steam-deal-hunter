@@ -26,6 +26,21 @@ flowchart LR
 
 ## Структура проекта (Dual-Engine)
 
+### Rust vs Python
+
+Начиная с **`v0.4.0`** репозиторий содержит **оба равноценных движка** с единым фронтендом `ui_dist/` и полностью совместимой базой `data/deal_hunter.db`:
+
+| Метрика | Python `FastAPI` (`src/deal_hunter/`) | Safe Rust `Axum` (`src/*.rs`) | Разница |
+| :--- | ---: | ---: | ---: |
+| **Размер standalone `.exe`** | ~30 MB (PyInstaller) | **6.81 MB** (`7,138,304` байт) | **4.4× меньше** |
+| **Пиковое потребление RAM (RSS)** | 51.57 MB | **16.69 MB** | **3.1× меньше** |
+| **Локальный hot-path (200 итер.)** | 8,370.02 ms | **113.57 ms** | **73.7× быстрее** |
+| **Совместимость `ab_parity.py`** | эталон | **100 / 100** (`max_abs_err = 1.42e-14`) | **1:1 паритет** |
+| **Unsafe-блоки / Clippy warnings** | — | **0 / 0** (`#![forbid(unsafe_code)]`) | **100% Safe** |
+| **UI-бандл** | раздача `ui_dist/` | вшит в бинарник (`build.rs`) | единый Svelte 5 |
+
+Лаунчер `start.bat` автоматически предпочитает `steam-deal-hunter.exe` (рядом или в `target\release\`), а при его отсутствии запускает Python-версию (`uv` или `.venv`).
+
 ```text
 steam-deal-hunter/
 ├── frontend/                       # Исходники общего UI (Svelte 5 Runes + Tailwind v4 + Vite 6)

@@ -15,6 +15,7 @@ from deal_hunter.matchers.rules import (
     ROMAN_MAP,
     canonicalize_search_query,
     has_sequel_mismatch,
+    has_title_mismatch,
     query_targets_dlc,
 )
 from deal_hunter.models import Offer, SteamRegionalPrice, StoreRunMeta
@@ -61,6 +62,9 @@ def _is_exact_steam_game(query: str, name: str, item_type: str = "") -> bool:
             return False
 
     if has_sequel_mismatch(query, name):
+        return False
+
+    if has_title_mismatch(query, name):
         return False
 
     if qn == nn:

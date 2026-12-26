@@ -26,7 +26,12 @@ pub fn account_region_to_cc(region: &str) -> &'static str {
 pub fn bonus_footer_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|\n)\s*(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*(?:случайн\p{L}*|random|рандом\p{L}*)[^\n]*$").unwrap()
+        Regex::new(concat!(
+            r"(?i)(?:(?:^|[\n.!?]\s*)\s*(?:бонус|подарок|gift\s*bonus|bonus)\s*[:!\-—]?\s*",
+            r"(?:случайн\p{L}*|random|рандом\p{L}*)[^\n]*$",
+            r"|(?:бонус|подарок|gift)\s+за\s+(?:положительн\p{L}*\s+)?отзыв[^\n]*$)"
+        ))
+        .unwrap()
     })
 }
 
@@ -64,11 +69,30 @@ pub fn hard_account_title_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?i)(?:офф?лайн\s*активаци|offline\s*activat|общий\s*аккаунт|shared\s*account|",
-            r"steam\s*account|аккаунт\s*steam|аккаунт\s+с\s+игрой|готов\p{L}*\s+аккаунт|",
-            r"аренда|rental|rent\b|подписк\p{L}*|смена\s+региона|region\s+change|",
+            r"(?i)(?:офф?лайн(?:[\s-]*активаци|\b)|offline(?:[\s-]*activat|\b)|",
+            r"общ\p{L}*\s+аккаунт|shared\s*account|",
+            r"steam\s*(?:account|аккаунт)|аккаунт\s*steam|аккаунт\s+с\s+игрой|",
+            r"(?:готов|личн|нов)\p{L}*\s+аккаунт|аккаунт\s*\+\s*почт|",
+            r"семейн\p{L}*\s+доступ|family\s+sharing|полн\p{L}*\s+перепривязк|",
+            r"аренда|rental|\brent\b|подписк\p{L}*|смена\s+региона|region\s+change|",
             r"пополнени[ея]\s+баланс|top[\s-]?up|рандомн?\p{L}*\s+ключ|случайн\p{L}*\s+игр|",
             r"random\s+(?:key|game)|супер\s*кредиты|super\s*credits)"
+        ))
+        .unwrap()
+    })
+}
+
+fn standalone_account_title_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?i)\b(?:аккаунт\p{L}*|account)\b").unwrap())
+}
+
+fn safe_gift_to_account_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:(?:gift|гифт|подарок|подарком|отправка|доставка).{0,35}на\s+ваш\s+аккаунт|",
+            r"на\s+ваш\s+аккаунт.{0,25}(?:gift|гифт|подарок))"
         ))
         .unwrap()
     })
@@ -79,7 +103,11 @@ pub fn account_body_re() -> &'static Regex {
     RE.get_or_init(|| {
         Regex::new(concat!(
             r"(?i)(?:логин\s*[:и/]\s*пароль|общий\s+аккаунт|вход\s+в\s+офф?лайн|",
-            r"офф?лайн\s+режим|передача\s+аккаунта|я\s+зайду\s+на\s+ваш\s+аккаунт|",
+            r"офф?лайн[\s-]*активаци|offline[\s-]*activat|",
+            r"офф?лайн\s+режим|автономн\p{L}*\s+режим|offline\s+mode|",
+            r"передача\s+аккаунта|я\s+зайду\s+на\s+ваш\s+аккаунт|",
+            r"данные\s+(?:от\s+аккаунта|для\s+входа)|смена\s+почты|родная\s+почта|",
+            r"вы\s+получаете\s+аккаунт|семейн\p{L}*\s+библиотек|family\s+sharing|",
             r"изменяем\s+регион|аренда\s+аккаунта|доступ\s+к\s+аккаунту\s+предоставляется)"
         ))
         .unwrap()
@@ -90,9 +118,10 @@ pub fn dlc_only_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(concat!(
-            r"(?i)(?:\bdlc\b|\bдополнени[ея]\b|\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|",
+            r"(?i)(?:\bdlc\b|\badd[\s-]?on\b|\bдополнени[ея]\b|\bсаундтрек\b|\bsoundtrack\b|\bost\b|\bartbook\b|",
             r"\bартбук\b|\bseason\s+pass\b|\bexpansion\s+pass\b|\bupgrade\s+pack\b|",
             r"\bdeluxe\s+upgrade\b|\bweapon\s+exclusive\s+upgrade\s+ticket\b|\bpremium\s+bundle\b|",
+            r"\b(?:supporter|starter|skin|cosmetic|character|content|map)\s+pack\b|",
             r"\bkeepers\s+of\s+(?:the\s+)?stone\b|\bphantom\s+liberty\b|\bshadow\s+of\s+(?:the\s+)?erdtree\b|",
             r"\bseparate\s+ways\b|\bblood\s+and\s+wine\b|\bhearts\s+of\s+stone\b|",
             r"\bspace\s+age\b|\btreasures\s+of\s+(?:the\s+)?past\b|\biceborne\b|\bsunbreak\b|",
@@ -353,8 +382,33 @@ const PREFIX_MARKETING_LATIN: &[&str] = &[
     "gift",
 ];
 
-/// Detect singular/plural mismatches (`"Serial Cleaners"` vs `"Serial Cleaner"`)
-/// and foreign Latin title wrappers (`"Metro Exodus"` for `"EXODUS"`).
+fn is_ascii_alpha(s: &str) -> bool {
+    !s.is_empty() && s.is_ascii() && s.bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+fn is_plural_pair(a: &str, b: &str) -> bool {
+    if a.len() < 4 || b.len() < 4 || a == b || !is_ascii_alpha(a) || !is_ascii_alpha(b) {
+        return false;
+    }
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if long.len() == short.len() + 1 && long.starts_with(short) && long.ends_with('s') {
+        return true;
+    }
+    if long.len() == short.len() + 2 && long.starts_with(short) && long.ends_with("es") {
+        return true;
+    }
+    if short.ends_with('y')
+        && long.len() == short.len() + 2
+        && long.ends_with("ies")
+        && long[..long.len() - 3] == short[..short.len() - 1]
+    {
+        return true;
+    }
+    false
+}
+
+/// Detect singular/plural mismatches (`"Serial Cleaners"` vs `"Serial Cleaner"`,
+/// `"Star Field"` vs `"Starfields"`) and foreign Latin title wrappers (`"Metro Exodus"` for `"EXODUS"`).
 pub fn has_title_mismatch(query: &str, title: &str) -> Option<&'static str> {
     static POSS_RE: OnceLock<Regex> = OnceLock::new();
     let poss_re = POSS_RE.get_or_init(|| Regex::new(r"[A-Za-z]+[’‘`']s\b").unwrap());
@@ -372,23 +426,51 @@ pub fn has_title_mismatch(query: &str, title: &str) -> Option<&'static str> {
         .find_iter(query)
         .map(|m| {
             let s = m.as_str().to_ascii_lowercase();
-            let base = &s[..s.len() - 2];
-            format!("{}s", base.trim_end_matches(['’', '‘', '`', '\'']))
+            let base = s
+                .strip_suffix('s')
+                .unwrap_or(&s)
+                .trim_end_matches(['’', '‘', '`', '\'']);
+            format!("{base}s")
         })
         .collect();
 
     for &qt in &q_tokens {
-        if qt.len() < 4 || !qt.is_ascii() || !qt.bytes().all(|b| b.is_ascii_alphabetic()) {
+        if qt.len() < 4 || !is_ascii_alpha(qt) {
             continue;
         }
         if possessive_norms.contains(qt) || t_set.contains(qt) {
             continue;
         }
-        if qt.ends_with('s') && qt.len() >= 5 && t_set.contains(&qt[..qt.len() - 1]) {
+        if t_tokens.iter().any(|&tt| is_plural_pair(qt, tt)) {
             return Some("prefilter:plural_mismatch");
         }
-        if !qt.ends_with('s') && t_set.contains(format!("{qt}s").as_str()) {
+    }
+
+    // Compound-word plural check: "Star Field" <-> "Starfields", "Starfield" <-> "Star Fields"
+    if q_tokens.len() >= 2
+        && q_tokens.iter().all(|t| is_ascii_alpha(t))
+        && !q_tokens.iter().all(|t| t_set.contains(t))
+    {
+        let q_compact = q_tokens.join("");
+        if t_tokens.iter().any(|&tt| is_plural_pair(&q_compact, tt)) {
             return Some("prefilter:plural_mismatch");
+        }
+    }
+    if q_tokens.len() == 1 {
+        let qt = q_tokens[0];
+        if qt.len() >= 5
+            && is_ascii_alpha(qt)
+            && !possessive_norms.contains(qt)
+            && !t_set.contains(qt)
+        {
+            for win in t_tokens.windows(2) {
+                if is_ascii_alpha(win[0]) && is_ascii_alpha(win[1]) {
+                    let pair = format!("{}{}", win[0], win[1]);
+                    if is_plural_pair(qt, &pair) {
+                        return Some("prefilter:plural_mismatch");
+                    }
+                }
+            }
         }
     }
 
@@ -503,7 +585,10 @@ pub fn hard_prefilter_offer(query: &str, offer: &Offer) -> Option<OfferVerdict> 
             ));
         }
     }
-    if hard_account_title_re().is_match(title) {
+    if hard_account_title_re().is_match(title)
+        || (standalone_account_title_re().is_match(title)
+            && !safe_gift_to_account_re().is_match(title))
+    {
         return Some(reject_verdict(
             &offer.offer_id,
             "prefilter",
@@ -706,6 +791,8 @@ pub fn evaluate_offer_deterministic(
     }
     if !is_dlc_target {
         static KEEP_BUNDLE_RE: OnceLock<Regex> = OnceLock::new();
+        static STANDALONE_ADDON_MARKER_RE: OnceLock<Regex> = OnceLock::new();
+        static PLUS_BUNDLE_RE: OnceLock<Regex> = OnceLock::new();
         static EXTRA_DLC_RE: OnceLock<Regex> = OnceLock::new();
         let keep_bundle = KEEP_BUNDLE_RE.get_or_init(|| {
             Regex::new(
@@ -713,7 +800,18 @@ pub fn evaluate_offer_deterministic(
             )
             .unwrap()
         });
-        if dlc_only_re().is_match(title) && !keep_bundle.is_match(title) {
+        let addon_marker = STANDALONE_ADDON_MARKER_RE.get_or_init(|| {
+            Regex::new(
+                r"(?i)\b(?:season\s+pass|expansion\s+pass|upgrade|soundtrack|ost|artbook|артбук|add[\s-]?on)\b|(?:\b(?:dlc|дополнени[ея])\b)",
+            )
+            .unwrap()
+        });
+        let has_plus_bundle = PLUS_BUNDLE_RE
+            .get_or_init(|| Regex::new(r"(?i)\+\s*(?:\d+\s*)?dlc\b").unwrap())
+            .is_match(title);
+        if dlc_only_re().is_match(title)
+            && (!keep_bundle.is_match(title) || (addon_marker.is_match(title) && !has_plus_bundle))
+        {
             return reject_verdict(
                 &offer.offer_id,
                 "deterministic",
@@ -748,8 +846,8 @@ pub fn evaluate_offer_deterministic(
         "key"
     };
     let region_tag = detect_region_tag_deterministic(title, &clean_desc, slug);
-    let edition = if is_dlc_target {
-        "standard"
+    let edition = if is_dlc_target || dlc_only_re().is_match(title) {
+        "dlc"
     } else if expanded_edition_re().is_match(title) {
         "expanded"
     } else {
