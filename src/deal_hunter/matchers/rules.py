@@ -636,6 +636,50 @@ def evaluate_offer_deterministic(
                 filter_stage="deterministic",
                 reason="standalone_dlc_title",
             )
+        # Universal "... Pack" rule: reject DLC/item packs when user did not search for "pack",
+        # preserving multi-copy packs (2-Pack..6-Pack) and collection/bundle packs.
+        if (
+            not re.search(r"\bpack\b", query, re.I)
+            and re.search(r"\bpack\b", title, re.I)
+            and not re.search(
+                r"(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super)\s+pack\b)",
+                title,
+                re.I,
+            )
+        ):
+            return OfferVerdict(
+                offer_id=offer.offer_id,
+                is_valid_steam_game=False,
+                edition_tier="dlc",
+                delivery_type="other",
+                region_tag="OTHER",
+                filter_stage="deterministic",
+                reason="standalone_dlc_pack",
+            )
+        # Universal unrequested-subtitle rule for multi-word ASCII games:
+        q_toks = qc.split()
+        if (
+            len(q_toks) >= 2
+            and any(t.isascii() and t.isalpha() for t in q_toks)
+            and not EXPANDED_EDITION_RE.search(title)
+            and tc_cmp.startswith(f"{qc} ")
+        ):
+            tail = tc_cmp[len(qc) + 1 :]
+            extra_latin_tail = [
+                w
+                for w in tail.split()
+                if len(w) >= 3 and w.isascii() and w.isalpha() and w not in _TAIL_ALLOWLIST
+            ]
+            if len(extra_latin_tail) >= 2:
+                return OfferVerdict(
+                    offer_id=offer.offer_id,
+                    is_valid_steam_game=False,
+                    edition_tier="dlc",
+                    delivery_type="other",
+                    region_tag="OTHER",
+                    filter_stage="deterministic",
+                    reason="unrequested_subtitle_or_dlc",
+                )
 
     delivery: DeliveryType = "key"
     if re.search(r"gift|гифт|подарок|подарком", f"{title} {clean_desc}", re.I):
@@ -659,6 +703,16 @@ def evaluate_offer_deterministic(
         reason=f"det_ok:{region_tag}",
     )
 
+
+_TAIL_ALLOWLIST = {
+    "buy", "new", "hot", "top", "sale", "promo", "vip", "pro", "best", "cheap",
+    "official", "original", "instant", "fast", "auto", "autodelivery", "delivery",
+    "online", "digital", "directors", "cut", "anniversary", "enhanced", "legendary",
+    "premium", "special", "collectors", "collector", "bundle", "collection", "trilogy",
+    "anthology", "franchise", "super", "citizen", "royal", "preorder", "bonus", "free",
+    "worldwide", "global", "russia", "cis", "europe", "turkey", "ukraine", "kazakhstan",
+    "and", "the", "for", "with", "from", "into",
+}
 
 _EXPLICIT_GLOBAL_RE = re.compile(
     r"(?:global|worldwide|region\s*free|все\s+страны|\bww\b|\brow\b)",
@@ -692,6 +746,7 @@ def needs_llm_review(
                 "wrong_platform:",
                 "standalone_ost_or_upgrade",
                 "standalone_dlc",
+                "unrequested_subtitle_or_dlc",
                 "missing_query_subtitle",
                 "different_game_title",
             )

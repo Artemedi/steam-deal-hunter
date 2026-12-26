@@ -826,6 +826,53 @@ impl DealHunterService {
             }
         }
 
+        // Universal economic rule: an expanded edition (Deluxe / Supporter Edition) cannot cost
+        // 30%+ less than the cheapest Standard base-game price — otherwise it is almost certainly
+        // a DLC upgrade / Supporter pack without the base game.
+        if !is_dlc_query {
+            let min_std_rub = account_offers
+                .iter()
+                .filter(|e| {
+                    !e.price_anomaly
+                        && e.verdict.edition_tier == "standard"
+                        && e.offer.price_rub.is_some_and(|p| p > 0.0)
+                })
+                .filter_map(|e| e.offer.price_rub)
+                .reduce(f64::min);
+            let base_floor = [min_std_rub, baseline_rub]
+                .into_iter()
+                .flatten()
+                .filter(|&p| p >= 200.0)
+                .reduce(f64::min);
+            if let Some(floor) = base_floor {
+                let threshold = floor * 0.70;
+                let demote_expanded =
+                    |list: &mut Vec<EvaluatedOffer>, rejected: &mut Vec<EvaluatedOffer>| {
+                        let mut kept = Vec::with_capacity(list.len());
+                        for mut eo in list.drain(..) {
+                            let is_cheap_exp = eo.offer.source != "steam_official"
+                                && eo.verdict.edition_tier == "expanded"
+                                && eo
+                                    .offer
+                                    .price_rub
+                                    .is_some_and(|p| p > 0.0 && p <= threshold);
+                            if is_cheap_exp {
+                                eo.verdict.is_valid_steam_game = false;
+                                eo.verdict.is_compatible_with_account = false;
+                                eo.verdict.edition_tier = "dlc".into();
+                                eo.verdict.reason = "expanded_cheaper_than_base_dlc".into();
+                                rejected.push(eo);
+                            } else {
+                                kept.push(eo);
+                            }
+                        }
+                        *list = kept;
+                    };
+                demote_expanded(&mut account_offers, &mut rejected_offers);
+                demote_expanded(&mut other_region_offers, &mut rejected_offers);
+            }
+        }
+
         let sort_offers = |a: &EvaluatedOffer, b: &EvaluatedOffer| {
             let a_dlc_last = !is_dlc_query && a.verdict.edition_tier == "dlc";
             let b_dlc_last = !is_dlc_query && b.verdict.edition_tier == "dlc";

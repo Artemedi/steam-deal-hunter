@@ -570,3 +570,72 @@ fn test_needs_llm_review_gray_zone() {
     assert!(!vd.is_valid_steam_game);
     assert!(!needs_llm_review("Returnal", &dlc, &vd, Some(2000.0)));
 }
+
+#[test]
+fn test_universal_dlc_pack_and_unrequested_subtitle() {
+    let mk = |title: &str, price: f64| Offer {
+        offer_id: "plati:dlc".into(),
+        source: "plati".into(),
+        title: title.into(),
+        price_rub: Some(price),
+        url: "https://plati.market/itm/123".into(),
+        ..Default::default()
+    };
+
+    // Universal "... Pack" rejected as DLC
+    for pack_title in [
+        "The Mound: Omen of Cthulhu- Lost Explorers'' Swords Pack",
+        "The Mound: Omen of Cthulhu - Characters & Items Pack",
+    ] {
+        let v = evaluate_offer_deterministic(
+            "The Mound: Omen of Cthulhu",
+            &mk(pack_title, 144.0),
+            Some(false),
+        );
+        assert!(!v.is_valid_steam_game, "expected reject for {pack_title}");
+        assert_eq!(v.edition_tier, "dlc");
+        assert_eq!(v.reason, "standalone_dlc_pack");
+    }
+
+    // Universal unrequested subtitle rejected for multi-word base game
+    let gr = evaluate_offer_deterministic(
+        "Gunfire Reborn",
+        &mk("Gunfire Reborn - Visitors of Spirit Realm", 199.0),
+        Some(false),
+    );
+    assert!(!gr.is_valid_steam_game);
+    assert_eq!(gr.edition_tier, "dlc");
+    assert_eq!(gr.reason, "unrequested_subtitle_or_dlc");
+
+    // Positive guards: base game, Deluxe Edition, 1 trailing word, and 4-Pack stay valid
+    let deluxe = evaluate_offer_deterministic(
+        "The Mound: Omen of Cthulhu",
+        &mk("The Mound: Omen of Cthulhu - Deluxe Edition", 858.0),
+        Some(false),
+    );
+    assert!(deluxe.is_valid_steam_game);
+    assert_eq!(deluxe.edition_tier, "expanded");
+
+    let base = evaluate_offer_deterministic(
+        "The Mound: Omen of Cthulhu",
+        &mk("The Mound: Omen of Cthulhu STEAM GIFT АВТОДОСТАВКА", 1081.0),
+        Some(false),
+    );
+    assert!(base.is_valid_steam_game);
+    assert_eq!(base.edition_tier, "standard");
+
+    let outcast = evaluate_offer_deterministic(
+        "outcast a new",
+        &mk("Outcast - A New Beginning Steam Gift RU", 350.0),
+        Some(false),
+    );
+    assert!(outcast.is_valid_steam_game);
+
+    let four_pack = evaluate_offer_deterministic(
+        "Terraria",
+        &mk("Terraria 4-Pack Steam Gift", 999.0),
+        Some(false),
+    );
+    assert!(four_pack.is_valid_steam_game);
+    assert_eq!(four_pack.edition_tier, "expanded");
+}

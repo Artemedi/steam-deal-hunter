@@ -501,6 +501,44 @@ class DealHunterService:
                         if not confirming:
                             e.price_anomaly = True
 
+        # Universal economic rule: an expanded edition (Deluxe / Supporter Edition) cannot cost
+        # 30%+ less than the cheapest Standard base-game price — otherwise it is almost certainly
+        # a DLC upgrade / Supporter pack without the base game.
+        if not is_dlc_query:
+            std_prices = [
+                float(e.offer.price_rub)
+                for e in account_offers
+                if not e.price_anomaly
+                and e.verdict.edition_tier == "standard"
+                and e.offer.price_rub is not None
+                and float(e.offer.price_rub) > 0.0
+            ]
+            floor_candidates = [p for p in ([min(std_prices)] if std_prices else []) + ([baseline_rub] if baseline_rub is not None else []) if p >= 200.0]
+            if floor_candidates:
+                threshold = min(floor_candidates) * 0.70
+
+                def _demote_expanded(lst: list[EvaluatedOffer]) -> list[EvaluatedOffer]:
+                    kept: list[EvaluatedOffer] = []
+                    for eo in lst:
+                        if (
+                            eo.offer.source != "steam_official"
+                            and eo.verdict.edition_tier == "expanded"
+                            and eo.offer.price_rub is not None
+                            and 0.0 < float(eo.offer.price_rub) <= threshold
+                        ):
+                            eo.verdict.is_valid_steam_game = False
+                            eo.verdict.is_compatible_with_account = False
+                            eo.verdict.edition_tier = "dlc"
+                            eo.verdict.reason = "expanded_cheaper_than_base_dlc"
+                            rejected_offers.append(eo)
+                        else:
+                            kept.append(eo)
+                    return kept
+
+                account_offers = _demote_expanded(account_offers)
+                other_region_offers = _demote_expanded(other_region_offers)
+                rejected_offers.sort(key=lambda e: float(e.offer.price_rub if e.offer.price_rub is not None else 1e12))
+
         def _offer_sort_key(e: EvaluatedOffer) -> tuple[bool, bool, float]:
             dlc_last = (not is_dlc_query) and (e.verdict.edition_tier == "dlc")
             return (

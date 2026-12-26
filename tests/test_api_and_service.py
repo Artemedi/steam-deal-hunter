@@ -474,3 +474,87 @@ async def test_wishlist_check_batch_packs_multi_game_llm_and_chunks(tmp_path: Pa
             by_id = {x["item_id"]: x for x in data["results"]}
             assert by_id[w1["id"]]["item"]["last_best_price_rub"] == 500.0
             assert by_id[w2["id"]]["item"]["last_best_region"] == "RU_CIS"
+
+
+@pytest.mark.asyncio
+async def test_expanded_edition_cheaper_than_base_is_demoted_to_dlc(tmp_path: Path):
+    fx = FxConverter()
+    app = create_app(db_path=tmp_path / "exp_dlc.db", fx_converter=fx)
+    steam_rows = [
+        SteamRegionalPrice(
+            region="RU",
+            currency="RUB",
+            app_id=999111,
+            native_price=840.0,
+            price_rub=840.0,
+            title="over the hill",
+            url="https://store.steampowered.com/app/999111/",
+            available=True,
+        )
+    ]
+    steam_offers = [
+        Offer(
+            offer_id="steam_official:RU:999111",
+            query="over the hill",
+            source="steam_official",
+            source_name="Steam Store (RU)",
+            title="over the hill [Steam Official RU]",
+            price_rub=840.0,
+            url="https://store.steampowered.com/app/999111/",
+            raw_meta={"steam_official_region": "RU", "region_tag": "RU_ONLY", "steam_app_id": 999111},
+        )
+    ]
+    store_offers = [
+        Offer(offer_id="rt:sup", query="over the hill", source="igrovoy_rt", source_name="RT", title="over the hill - Supporter Edition", price_rub=279.0, url="https://rt/1"),
+        Offer(offer_id="sp:sup", query="over the hill", source="steampay", source_name="Steampay", title="over the hill - Supporter Edition", price_rub=345.0, url="https://sp/1"),
+        Offer(offer_id="pl:sup", query="over the hill", source="plati", source_name="Plati", title="over the hill - Supporter Edition Steam Gift RU", price_rub=372.0, url="https://pl/1"),
+        Offer(offer_id="rt:std", query="over the hill", source="igrovoy_rt", source_name="RT", title="over the hill", price_rub=630.0, url="https://rt/2"),
+        Offer(offer_id="rt:dlx", query="over the hill", source="igrovoy_rt", source_name="RT", title="over the hill - Deluxe Edition", price_rub=858.0, url="https://rt/3"),
+    ]
+
+    async def fake_run(query: str, store: StoreConfig, rates: dict[str, float]):
+        if store.id == "steam_official":
+            return steam_offers, StoreRunMeta(store_id="steam_official", store_name="Steam", kind="builtin_steam", status="ok", offers_count=1), steam_rows
+        if store.id == "plati":
+            return store_offers, StoreRunMeta(store_id="plati", store_name="Plati", kind="builtin_plati", status="ok", offers_count=len(store_offers)), []
+        return [], StoreRunMeta(store_id=store.id, store_name=store.name, kind=store.kind, status="empty"), []
+
+    from deal_hunter.models import AppSettingsUpdate, OfferVerdict
+
+    app.state.db.update_settings(
+        AppSettingsUpdate(api_key="sk-test", api_base_url="https://api.example.com/v1", model="fast-model")
+    )
+
+    async def fake_eval(**kwargs):
+        return {
+            "rt:sup": OfferVerdict(offer_id="rt:sup", is_valid_steam_game=True, edition_tier="expanded", delivery_type="key", region_tag="GLOBAL", filter_stage="llm", reason="ok"),
+            "sp:sup": OfferVerdict(offer_id="sp:sup", is_valid_steam_game=True, edition_tier="expanded", delivery_type="key", region_tag="GLOBAL", filter_stage="llm", reason="ok"),
+            "pl:sup": OfferVerdict(offer_id="pl:sup", is_valid_steam_game=True, edition_tier="expanded", delivery_type="gift", region_tag="RU_CIS", filter_stage="llm", reason="ok"),
+            "rt:std": OfferVerdict(offer_id="rt:std", is_valid_steam_game=True, edition_tier="standard", delivery_type="key", region_tag="GLOBAL", filter_stage="llm", reason="ok"),
+            "rt:dlx": OfferVerdict(offer_id="rt:dlx", is_valid_steam_game=True, edition_tier="expanded", delivery_type="key", region_tag="GLOBAL", filter_stage="llm", reason="ok"),
+        }, {"calls": 1, "retries_429": 0, "errors": 0, "models_used": ["fast-model"], "latency_ms": 5.0}
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"X-SDH-Client": "1"},
+    ) as client:
+        with (
+            patch.object(app.state.service, "_run_store", side_effect=fake_run),
+            patch.object(app.state.service.openrouter, "evaluate_offers", side_effect=fake_eval),
+            patch.object(fx, "get_rates", AsyncMock(return_value=({"RUB": 1.0}, "cbr"))),
+        ):
+            r = await client.post("/api/search", json={"query": "over the hill", "matcher_mode": "openrouter_full"})
+            assert r.status_code == 200
+            d = r.json()
+            assert d["best_standard"]["offer"]["offer_id"] == "rt:std"
+            assert d["best_expanded"]["offer"]["offer_id"] == "rt:dlx"
+            rej_ids = {e["offer"]["offer_id"]: e["verdict"] for e in d["rejected_offers"]}
+            for sid in ("rt:sup", "sp:sup", "pl:sup"):
+                assert sid in rej_ids
+                assert rej_ids[sid]["edition_tier"] == "dlc"
+                assert rej_ids[sid]["reason"] == "expanded_cheaper_than_base_dlc"
+            acc_ids = {e["offer"]["offer_id"] for e in d["account_offers"]}
+            assert "rt:std" in acc_ids
+            assert "rt:dlx" in acc_ids
+            assert "rt:sup" not in acc_ids

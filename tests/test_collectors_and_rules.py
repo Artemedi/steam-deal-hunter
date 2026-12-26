@@ -206,3 +206,59 @@ def test_needs_llm_review_gray_zone():
     assert vo.is_valid_steam_game is False
     assert needs_llm_review("Returnal", ost, vo, baseline_rub=2000.0) is False
 
+
+def test_universal_dlc_pack_and_unrequested_subtitle():
+    for pack_title in [
+        "The Mound: Omen of Cthulhu- Lost Explorers'' Swords Pack",
+        "The Mound: Omen of Cthulhu - Characters & Items Pack",
+    ]:
+        v = evaluate_offer_deterministic(
+            "The Mound: Omen of Cthulhu",
+            Offer(offer_id="p:pk", query="The Mound: Omen of Cthulhu", source="plati", title=pack_title, price_rub=144.0, url="https://x"),
+            allow_dlc=False,
+        )
+        assert v.is_valid_steam_game is False
+        assert v.edition_tier == "dlc"
+        assert v.reason == "standalone_dlc_pack"
+
+    gr = evaluate_offer_deterministic(
+        "Gunfire Reborn",
+        Offer(offer_id="p:gr", query="Gunfire Reborn", source="plati", title="Gunfire Reborn - Visitors of Spirit Realm", price_rub=199.0, url="https://x"),
+        allow_dlc=False,
+    )
+    assert gr.is_valid_steam_game is False
+    assert gr.edition_tier == "dlc"
+    assert gr.reason == "unrequested_subtitle_or_dlc"
+
+    # Positive guards
+    deluxe = evaluate_offer_deterministic(
+        "The Mound: Omen of Cthulhu",
+        Offer(offer_id="p:dx", query="The Mound: Omen of Cthulhu", source="plati", title="The Mound: Omen of Cthulhu - Deluxe Edition", price_rub=858.0, url="https://x"),
+        allow_dlc=False,
+    )
+    assert deluxe.is_valid_steam_game is True
+    assert deluxe.edition_tier == "expanded"
+
+    base = evaluate_offer_deterministic(
+        "The Mound: Omen of Cthulhu",
+        Offer(offer_id="p:b", query="The Mound: Omen of Cthulhu", source="plati", title="The Mound: Omen of Cthulhu STEAM GIFT АВТОДОСТАВКА", price_rub=1081.0, url="https://x"),
+        allow_dlc=False,
+    )
+    assert base.is_valid_steam_game is True
+    assert base.edition_tier == "standard"
+
+    outcast = evaluate_offer_deterministic(
+        "outcast a new",
+        Offer(offer_id="p:oc", query="outcast a new", source="plati", title="Outcast - A New Beginning Steam Gift RU", price_rub=350.0, url="https://x"),
+        allow_dlc=False,
+    )
+    assert outcast.is_valid_steam_game is True
+
+    four_pack = evaluate_offer_deterministic(
+        "Terraria",
+        Offer(offer_id="p:4p", query="Terraria", source="plati", title="Terraria 4-Pack Steam Gift", price_rub=999.0, url="https://x"),
+        allow_dlc=False,
+    )
+    assert four_pack.is_valid_steam_game is True
+    assert four_pack.edition_tier == "expanded"
+

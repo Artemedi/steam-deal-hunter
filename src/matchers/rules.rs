@@ -835,6 +835,104 @@ pub fn evaluate_offer_deterministic(
                 "standalone_dlc_title".into(),
             );
         }
+        // Universal "... Pack" rule: reject DLC/item packs when user did not search for "pack",
+        // preserving multi-copy packs (2-Pack..6-Pack) and collection/bundle packs.
+        static PACK_WORD_RE: OnceLock<Regex> = OnceLock::new();
+        static ALLOWED_PACK_RE: OnceLock<Regex> = OnceLock::new();
+        let pack_re = PACK_WORD_RE.get_or_init(|| Regex::new(r"(?i)\bpack\b").unwrap());
+        let allowed_pack_re = ALLOWED_PACK_RE.get_or_init(|| {
+            Regex::new(
+                r"(?i)(?:\b[2-6][\s-]?pack\b|\b(?:complete|ultimate|collection|trilogy|anthology|franchise|bundle|mega|super)\s+pack\b)",
+            )
+            .unwrap()
+        });
+        if !pack_re.is_match(query) && pack_re.is_match(title) && !allowed_pack_re.is_match(title) {
+            return reject_verdict(
+                &offer.offer_id,
+                "deterministic",
+                "other",
+                "dlc",
+                "standalone_dlc_pack".into(),
+            );
+        }
+        // Universal unrequested-subtitle rule for multi-word ASCII games:
+        // if title starts with full core query followed by >= 2 unknown Latin words (not edition/marketing),
+        // treat as unrequested DLC/expansion/spin-off instead of Standard base game.
+        const TAIL_ALLOWLIST: &[&str] = &[
+            "buy",
+            "new",
+            "hot",
+            "top",
+            "sale",
+            "promo",
+            "vip",
+            "pro",
+            "best",
+            "cheap",
+            "official",
+            "original",
+            "instant",
+            "fast",
+            "auto",
+            "autodelivery",
+            "delivery",
+            "online",
+            "digital",
+            "directors",
+            "cut",
+            "anniversary",
+            "enhanced",
+            "legendary",
+            "premium",
+            "special",
+            "collectors",
+            "collector",
+            "bundle",
+            "collection",
+            "trilogy",
+            "anthology",
+            "franchise",
+            "super",
+            "citizen",
+            "royal",
+            "preorder",
+            "bonus",
+            "free",
+            "worldwide",
+            "global",
+            "russia",
+            "cis",
+            "europe",
+            "turkey",
+            "ukraine",
+            "kazakhstan",
+            "and",
+            "the",
+            "for",
+            "with",
+            "from",
+            "into",
+        ];
+        if qc.split_whitespace().count() >= 2
+            && qc.split_whitespace().any(is_ascii_alpha)
+            && !expanded_edition_re().is_match(title)
+        {
+            if let Some(tail) = tc_cmp.strip_prefix(&format!("{qc} ")) {
+                let extra_latin_tail = tail
+                    .split_whitespace()
+                    .filter(|&w| w.len() >= 3 && is_ascii_alpha(w) && !TAIL_ALLOWLIST.contains(&w))
+                    .count();
+                if extra_latin_tail >= 2 {
+                    return reject_verdict(
+                        &offer.offer_id,
+                        "deterministic",
+                        "other",
+                        "dlc",
+                        "unrequested_subtitle_or_dlc".into(),
+                    );
+                }
+            }
+        }
     }
     static GIFT_RE: OnceLock<Regex> = OnceLock::new();
     let delivery = if GIFT_RE
@@ -883,6 +981,7 @@ pub fn needs_llm_review(
             || det.reason.starts_with("wrong_platform:")
             || det.reason.starts_with("standalone_ost_or_upgrade")
             || det.reason.starts_with("standalone_dlc")
+            || det.reason.starts_with("unrequested_subtitle_or_dlc")
             || det.reason.starts_with("missing_query_subtitle")
             || det.reason.starts_with("different_game_title")
         {
