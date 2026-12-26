@@ -394,7 +394,7 @@ db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(boot["version"], "0.4.0");
+    assert_eq!(boot["version"], "0.4.1");
     assert_eq!(boot["settings"]["edition_delta_pct"], 22);
     assert_eq!(boot["settings"]["history_limit"], 75);
     assert_eq!(boot["settings"]["has_api_key"], true);

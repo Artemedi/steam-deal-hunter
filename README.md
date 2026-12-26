@@ -9,7 +9,7 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.4.0-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.4.0" />
+    <img src="https://img.shields.io/badge/release-v0.4.1-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.4.1" />
   </a>
   <img src="https://img.shields.io/badge/single-.exe%20(6.8%20MB)-45b899?style=flat-square&labelColor=0c1117" alt="Single .exe" />
   <img src="https://img.shields.io/badge/Python-3.11%2B%20optional-dfa64b?style=flat-square&labelColor=0c1117" alt="Python optional" />
@@ -25,7 +25,7 @@
 
 ## Быстрый старт
 
-**Windows (проще всего):** скачайте `steam-deal-hunter-v0.4.0-windows-x64.exe` из [Releases](https://github.com/Artemedi/steam-deal-hunter/releases/latest) и запустите — откроется `http://127.0.0.1:8765`. Если порт занят, приложение само выберет свободный.
+**Windows (проще всего):** скачайте `steam-deal-hunter-windows-x64.exe` из [Releases](https://github.com/Artemedi/steam-deal-hunter/releases/latest) и запустите — откроется `http://127.0.0.1:8765`. Если порт занят, приложение само выберет свободный.
 
 <details>
 <summary><strong>Linux / macOS / Python / сборка из исходников</strong></summary>
