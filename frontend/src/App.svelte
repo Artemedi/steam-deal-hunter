@@ -699,10 +699,10 @@
           const resp = await api('/api/wishlist/check-batch', {
             method: 'POST',
             signal: ctrl.signal,
-            body: JSON.stringify({
+            body: {
               item_ids: slice.map((it) => it.id),
               matcher_mode: mode,
-            }),
+            },
           });
           if (wlStopRequested || ctrl.signal.aborted) break;
           const results = resp?.results || [];
