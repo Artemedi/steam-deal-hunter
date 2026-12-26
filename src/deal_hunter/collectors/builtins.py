@@ -322,13 +322,13 @@ async def collect_plati(
             ordered_pool = (clean_exact + remaining_noise)[: store.limit]
             offers = [o for _, o in ordered_pool]
 
-            # 2. Quick parallel enrichment for up to top 8 prefilter-clean exact-matching items
+            # 2. Quick parallel enrichment for all prefilter-clean exact-matching items within store.limit
             enrich_targets = [
-                o for r, o in clean_exact[:8]
+                o for r, o in clean_exact[: store.limit]
                 if str((o.raw_meta or {}).get("digiseller_id") or "").isdigit()
             ]
             if enrich_targets:
-                enrich_sem = asyncio.Semaphore(4)
+                enrich_sem = asyncio.Semaphore(6)
 
                 async def _enrich(off: Offer) -> tuple[str, bool]:
                     pid = str((off.raw_meta or {}).get("digiseller_id") or "")

@@ -508,8 +508,8 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
             }
         }
         let lim = store.limit.max(1) as usize;
-        let enrich_count = clean_exact.len().min(8);
-        let sem = Arc::new(Semaphore::new(4));
+        let enrich_count = clean_exact.len().min(lim);
+        let sem = Arc::new(Semaphore::new(6));
         let mut tasks = Vec::new();
         for off in clean_exact.iter().take(enrich_count) {
             let pid = off
@@ -529,6 +529,7 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
                 let url = format!("{DIGISELLER_PRODUCT_URL}/{pid}/data");
                 if let Ok(resp) = c
                     .get(url)
+                    .header("Accept", "application/json")
                     .timeout(Duration::from_secs(4))
                     .query(&[("currency", "RUR")])
                     .send()

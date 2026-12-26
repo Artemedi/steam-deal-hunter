@@ -329,3 +329,41 @@ def test_universal_dlc_pack_and_unrequested_subtitle():
     assert four_pack.is_valid_steam_game is True
     assert four_pack.edition_tier == "expanded"
 
+
+def test_plati_disguised_shared_account_rejected_after_digiseller_enrichment():
+    from deal_hunter.collectors.builtins import _apply_digiseller_region_options
+
+    offer = Offer(
+        offer_id="plati:4070767",
+        query="Hellboy Web of Wyrd",
+        source="plati",
+        title="⭐️ Hellboy Web of Wyrd [Steam/Global][CashBack]",
+        price_rub=112.02,
+        url="https://plati.market/itm/hellboy-web-of-wyrd-steam-global-cashback/4070767",
+    )
+    product = {
+        "is_available": 1,
+        "info": "✅It is a SHARED STEAM account only used in offline mode!<br />✅Это ОБЩАЯ учетная запись STEAM, используемая только в автономном режиме!<br />✅Товар поставляется как аккаунт Steam.<br />✅Тип доставки (ID - Пароль)",
+        "add_info": "- Поставляется как «Steam» аккаунт. Его информация не меняется.",
+    }
+    avail, _ = _apply_digiseller_region_options(offer, product)
+    assert avail is True
+    assert offer.description
+
+    verdict = evaluate_offer_deterministic("Hellboy Web of Wyrd", offer, allow_dlc=False)
+    assert verdict.is_valid_steam_game is False
+    assert verdict.delivery_type == "account_offline"
+    assert verdict.reason == "body_account_or_region_swap"
+
+    for desc in (
+        "It is a SHARED STEAM account for PC.",
+        "Это ОБЩАЯ учетная запись STEAM.",
+        "Товар поставляется как аккаунт Steam.",
+        "Поставляется как «Steam» аккаунт.",
+        "Тип доставки (ID - Пароль)",
+    ):
+        o = offer.model_copy(update={"description": desc})
+        v = evaluate_offer_deterministic("Hellboy Web of Wyrd", o, allow_dlc=False)
+        assert v.is_valid_steam_game is False, f"expected reject for desc: {desc}"
+        assert v.delivery_type == "account_offline"
+
