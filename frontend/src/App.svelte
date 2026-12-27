@@ -2480,7 +2480,7 @@
                     }
                   }}
                 >
-                  {#each ['RU', 'KZ', 'UA', 'CIS', 'TR', 'AR', 'US', 'EU', 'GLOBAL'] as r (r)}
+                  {#each Object.keys(REGION_TO_CURRENCY) as r (r)}
                     <option value={r}>{r} — {REGION_LABELS[r] || r}</option>
                   {/each}
                 </select>
@@ -2489,7 +2489,7 @@
               <label class="flex flex-col gap-1 text-xs">
                 <span style="color: var(--muted)">Валюта кошелька</span>
                 <select class="ed-input" bind:value={accForm.currency}>
-                  {#each ['RUB', 'KZT', 'UAH', 'TRY', 'USD', 'EUR'] as c (c)}
+                  {#each DISPLAY_CURRENCIES as c (c)}
                     <option value={c}>{c}</option>
                   {/each}
                 </select>

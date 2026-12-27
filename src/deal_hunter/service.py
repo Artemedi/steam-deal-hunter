@@ -50,6 +50,7 @@ from deal_hunter.matchers.rules import (
     query_targets_dlc,
 )
 from deal_hunter.models import (
+    SUPPORTED_CURRENCIES,
     EvaluatedOffer,
     Offer,
     OfferVerdict,
@@ -1026,7 +1027,7 @@ class DealHunterService:
                 model_used = str(llm_meta.get("model_used") or raw_settings["model"])
                 confidence = str(llm_cfg.get("confidence") or "high")
                 explanation = _sanitize(str(llm_cfg.get("explanation") or "Селекторы определены ИИ-моделью."), 240)
-                valid_curr = {"RUB", "KZT", "UAH", "TRY", "USD", "EUR"}
+                valid_curr = SUPPORTED_CURRENCIES
                 curr_raw = str(llm_cfg.get("default_currency") or distilled.detected_currency).upper()
                 chosen_fields = {
                     "kind": "custom_json" if str(llm_cfg.get("kind")) == "custom_json" else "custom_html",

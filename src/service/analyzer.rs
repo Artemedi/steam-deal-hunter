@@ -133,12 +133,11 @@ impl DealHunterService {
                 .and_then(Value::as_str)
                 .unwrap_or(&distilled.detected_currency)
                 .to_ascii_uppercase();
-            let valid_curr =
-                if matches!(curr.as_str(), "RUB" | "KZT" | "UAH" | "TRY" | "USD" | "EUR") {
-                    curr
-                } else {
-                    "RUB".into()
-                };
+            let valid_curr = if crate::models::SUPPORTED_CURRENCIES.contains(&curr.as_str()) {
+                curr
+            } else {
+                "RUB".into()
+            };
             let get_s = |k: &str| {
                 cfg.get(k)
                     .and_then(Value::as_str)

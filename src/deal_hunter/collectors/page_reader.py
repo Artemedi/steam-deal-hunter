@@ -14,11 +14,12 @@ import httpx
 from bs4 import BeautifulSoup, Comment, Tag
 
 from deal_hunter.collectors.base import DEFAULT_HEADERS, detect_antibot_challenge, parse_price_and_currency
+from deal_hunter.models import SUPPORTED_CURRENCIES
 
 MAX_FETCH_BYTES = 2_500_000
 MAX_REDIRECTS = 5
 
-PRICE_HINT_RE = re.compile(r"\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|rur|rub|₸|kzt|₴|uah|₺|try|\$|usd|€|eur)", re.I)
+PRICE_HINT_RE = re.compile(r"\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|rur|rub|₸|kzt|₴|uah|₺|try|\$|usd|€|eur|£|gbp|zł|pln|chf)", re.I)
 NOISE_TAGS = ("script", "style", "svg", "noscript", "iframe", "canvas", "template")
 SEARCH_PARAM_KEYS = ("q", "query", "search", "term", "name", "s", "keyword", "keywords", "productname")
 
@@ -322,7 +323,7 @@ def distill_json_for_llm(data: Any, base_url: str) -> DistilledPage:
                 if isinstance(val, str):
                     _, curr = parse_price_and_currency(val, "RUB")
                 break
-        if isinstance(first.get("currency"), str) and first["currency"].upper() in ("RUB", "KZT", "UAH", "TRY", "USD", "EUR"):
+        if isinstance(first.get("currency"), str) and first["currency"].upper() in SUPPORTED_CURRENCIES:
             curr = first["currency"].upper()
         for k in ("url", "link", "href", "permalink"):
             if k in first:

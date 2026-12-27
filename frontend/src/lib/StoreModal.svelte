@@ -1,6 +1,6 @@
 <script>
   import { displayCurrency, fmtMoney } from './money.svelte.js';
-  import { api, fmtNative } from './api.js';
+  import { api, fmtNative, CURR_SYM, SUPPORTED_CURRENCIES } from './api.js';
 
   let {
     open = false,
@@ -462,12 +462,9 @@
         <label class="flex flex-col gap-1 text-xs">
           <span style="color: var(--muted)">Валюта цен по умолчанию</span>
           <select class="ed-input" bind:value={form.default_currency} disabled={form.is_builtin}>
-            <option value="RUB">RUB (₽)</option>
-            <option value="KZT">KZT (₸)</option>
-            <option value="UAH">UAH (₴)</option>
-            <option value="TRY">TRY (₺)</option>
-            <option value="USD">USD ($)</option>
-            <option value="EUR">EUR (€)</option>
+            {#each SUPPORTED_CURRENCIES as code (code)}
+              <option value={code}>{code}{CURR_SYM[code] && CURR_SYM[code] !== code ? ` (${CURR_SYM[code]})` : ''}</option>
+            {/each}
           </select>
         </label>
 

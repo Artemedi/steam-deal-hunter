@@ -1,7 +1,7 @@
-import { CURR_SYM } from './api.js';
+import { CURR_SYM, SUPPORTED_CURRENCIES } from './api.js';
 import { currencyRate, rubToCurrency, currencyToRub, formatMoney, formatMoneyDelta, formatCurrencyRate } from './money.js';
 
-export const DISPLAY_CURRENCIES = ['UAH', 'USD', 'EUR', 'RUB', 'KZT', 'TRY', 'PLN', 'GBP', 'CHF'];
+export const DISPLAY_CURRENCIES = SUPPORTED_CURRENCIES;
 
 function savedCurrency() {
   try {

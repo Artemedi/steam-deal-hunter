@@ -44,6 +44,7 @@ REGION_TO_CC = {
     "AR": "AR",
     "US": "US",
     "EU": "DE",
+    "CH": "CH",
     "GLOBAL": "US",
 }
 
@@ -55,6 +56,7 @@ CC_DEFAULT_CURRENCY = {
     "AR": "USD",
     "US": "USD",
     "DE": "EUR",
+    "CH": "CHF",
 }
 
 

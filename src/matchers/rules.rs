@@ -19,6 +19,7 @@ pub fn account_region_to_cc(region: &str) -> &'static str {
         "AR" => "AR",
         "US" | "GLOBAL" => "US",
         "EU" => "DE",
+        "CH" => "CH",
         _ => "RU",
     }
 }
@@ -195,7 +196,7 @@ pub fn expand_custom_regions(regions: &[String]) -> HashSet<String> {
         out.insert(tok.clone());
         if matches!(
             tok.as_str(),
-            "RU" | "KZ" | "UA" | "CIS" | "TR" | "AR" | "US" | "EU" | "GLOBAL"
+            "RU" | "KZ" | "UA" | "CIS" | "TR" | "AR" | "US" | "EU" | "CH" | "GLOBAL"
         ) {
             for &tag in region_compatibility(&tok) {
                 out.insert(tag.to_string());

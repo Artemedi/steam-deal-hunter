@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator
 
-AccountRegion = Literal["RU", "KZ", "UA", "CIS", "TR", "AR", "US", "EU", "GLOBAL"]
+AccountRegion = Literal["RU", "KZ", "UA", "CIS", "TR", "AR", "US", "EU", "CH", "GLOBAL"]
 RegionTag = Literal["GLOBAL", "RU_CIS", "RU_ONLY", "CIS_NO_RU", "KZ_ONLY", "UA_ONLY", "TR_ONLY", "OTHER"]
-CurrencyCode = Literal["RUB", "KZT", "UAH", "TRY", "USD", "EUR"]
+CurrencyCode = Literal["RUB", "KZT", "UAH", "TRY", "USD", "EUR", "GBP", "PLN", "CHF"]
+SUPPORTED_CURRENCIES = frozenset(get_args(CurrencyCode))
 DeliveryType = Literal["key", "gift", "account_offline", "service", "other"]
 EditionTier = Literal["standard", "expanded", "dlc", "other"]
 CollectorStatus = Literal["ok", "empty", "blocked_antibot", "error", "skipped"]
