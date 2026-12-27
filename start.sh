@@ -7,18 +7,18 @@ echo "Starting Steam Deal Hunter..."
 
 if [ -x "./steam-deal-hunter" ]; then
   echo "Using standalone Rust binary: ./steam-deal-hunter"
-  exec ./steam-deal-hunter --host 127.0.0.1 --port 8765 --open "$@"
+  exec ./steam-deal-hunter --host 127.0.0.1 --open "$@"
 fi
 
 if [ -x "./target/release/steam-deal-hunter" ]; then
   echo "Using compiled Rust binary: ./target/release/steam-deal-hunter"
-  exec ./target/release/steam-deal-hunter --host 127.0.0.1 --port 8765 --open "$@"
+  exec ./target/release/steam-deal-hunter --host 127.0.0.1 --open "$@"
 fi
 
 echo "Rust binary not found; falling back to Python backend..."
 
 if command -v uv >/dev/null 2>&1; then
-  exec uv run python run.py --host 127.0.0.1 --port 8765 --open "$@"
+  exec uv run python run.py --host 127.0.0.1 --open "$@"
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -38,4 +38,4 @@ if [ ! -f ".venv/.installed" ]; then
   touch .venv/.installed
 fi
 
-exec .venv/bin/python run.py --host 127.0.0.1 --port 8765 --open "$@"
+exec .venv/bin/python run.py --host 127.0.0.1 --open "$@"

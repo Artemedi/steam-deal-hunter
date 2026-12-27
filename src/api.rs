@@ -25,8 +25,8 @@ use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
 use crate::updater::UpdateChecker;
 
-/// Application version matching Python `v0.4.2`.
-pub const APP_VERSION: &str = "0.4.2";
+/// Application version matching Python `v0.4.3`.
+pub const APP_VERSION: &str = "0.4.3";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -474,10 +474,18 @@ async fn import_account_wishlist(State(st): State<AppState>, Path(id): Path<i64>
 /// Build an allowed-hosts vector from a bind host address.
 pub fn allowed_hosts_for_bind(host: &str) -> HashSet<String> {
     let mut s = HashSet::new();
-    if matches!(host, "0.0.0.0" | "::" | "[::]") {
+    let trimmed = host.trim();
+    if matches!(trimmed, "0.0.0.0" | "::" | "[::]") {
         s.insert("*".into());
     } else {
-        s.insert(host.trim().to_ascii_lowercase());
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase();
+        if !unbracketed.is_empty() {
+            s.insert(unbracketed);
+        }
     }
     s
 }

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::db::Database;
 use crate::matchers::normalize::normalize_game_title;
-use crate::models::{OwnedOnAccount, WishlistItem};
+use crate::models::{clean_external_url, OwnedOnAccount, WishlistItem};
 
 /// Imported wishlist row from Steam `IWishlistService`.
 #[derive(Debug, Clone)]
@@ -217,6 +217,7 @@ impl Database {
 
     /// Add or update a wishlist item (deduplicated by `steam_app_id` or normalized title).
     pub fn add_wishlist(&self, item: &WishlistItem) -> Result<WishlistItem, String> {
+        let safe_best_url = clean_external_url(&item.last_best_url);
         let q_norm = normalize_game_title(&item.query);
         let q_lower = item.query.trim().to_lowercase();
         let conn = self.lock_conn()?;
@@ -273,7 +274,7 @@ impl Database {
                     &item.last_best_store,
                     &item.last_best_seller,
                     &item.last_best_delivery,
-                    &item.last_best_url,
+                    &safe_best_url,
                     &item.last_best_region,
                     item.last_steam_price_rub,
                     item.last_steam_discount_pct,
@@ -302,7 +303,7 @@ impl Database {
                     &item.last_best_store,
                     &item.last_best_seller,
                     &item.last_best_delivery,
-                    &item.last_best_url,
+                    &safe_best_url,
                     &item.last_best_region,
                     item.last_steam_price_rub,
                     item.last_steam_discount_pct,
@@ -400,6 +401,7 @@ impl Database {
         let Some(prev_val) = prev else {
             return;
         };
+        let safe_url = clean_external_url(u.url);
         let _ = conn.execute(
             "UPDATE wishlist
              SET prev_best_price_rub=?1, last_best_price_rub=?2, last_best_store=?3,
@@ -416,7 +418,7 @@ impl Database {
                 u.store,
                 u.seller,
                 u.delivery,
-                u.url,
+                &safe_url,
                 u.region,
                 u.steam_price_rub,
                 u.steam_discount_pct,

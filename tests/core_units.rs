@@ -739,3 +739,98 @@ fn test_plati_disguised_shared_account_rejected_after_digiseller_enrichment() {
         assert_eq!(v.delivery_type, "account_offline");
     }
 }
+
+#[test]
+fn test_ultrareview_v043_fixes() {
+    use std::net::{IpAddr, Ipv6Addr};
+    use steam_deal_hunter::collectors::plati::apply_digiseller_region_options_for_region;
+    use steam_deal_hunter::matchers::llm::extract_json_obj;
+
+    // 1. Base+DLC expanded bundles must be tagged "expanded", not "dlc"
+    for (q, title) in [
+        (
+            "Elden Ring",
+            "ELDEN RING Shadow of the Erdtree Edition Steam Key",
+        ),
+        ("RimWorld", "RimWorld + 6 DLC Steam Ключ РФ"),
+    ] {
+        let o = Offer {
+            offer_id: "plati:123".into(),
+            query: q.into(),
+            source: "plati".into(),
+            title: title.into(),
+            price_rub: Some(2999.0),
+            url: "https://plati.market/itm/123".into(),
+            ..Default::default()
+        };
+        let v = evaluate_offer_deterministic(q, &o, Some(false));
+        assert!(v.is_valid_steam_game, "expected valid bundle: {title}");
+        assert_eq!(
+            v.edition_tier, "expanded",
+            "expected expanded tier: {title}"
+        );
+    }
+
+    // 2. English word "Try" must not be misclassified as TRY currency
+    let (price, curr) = parse_price_and_currency("Try now! $19.99", "USD");
+    assert_eq!(price, Some(19.99));
+    assert_eq!(curr, "USD");
+    let (price_try, curr_try) = parse_price_and_currency("450 TRY", "USD");
+    assert_eq!(price_try, Some(450.0));
+    assert_eq!(curr_try, "TRY");
+
+    // 3. IPv6 SSRF filter rejects NAT64, IPv4-compatible, and site-local
+    for addr in [
+        "64:ff9b::127.0.0.1".parse::<Ipv6Addr>().unwrap(),
+        "::127.0.0.1".parse::<Ipv6Addr>().unwrap(),
+        "fec0::1".parse::<Ipv6Addr>().unwrap(),
+        "100::1".parse::<Ipv6Addr>().unwrap(),
+    ] {
+        assert!(
+            check_ip_public(IpAddr::V6(addr), false).is_err(),
+            "expected SSRF reject for {addr}"
+        );
+    }
+
+    // 4. extract_json_obj recovers from orphan </think> and trailing prose with '}'
+    let orphan = r#"considering {bad json} </think> {"verdicts":[{"offer_id":"a"}]} trailing }"#;
+    let parsed = extract_json_obj(orphan).unwrap();
+    assert!(parsed.get("verdicts").is_some());
+
+    // 5. Digiseller RU variant adjustment only applies for RU account region & records raw_meta flag
+    let prod = json!({
+        "is_available": 1,
+        "options": [{
+            "label": "Регион активации",
+            "variants": [
+                {"text": "Казахстан", "default": true, "modify_value": 0},
+                {"text": "Россия (РФ)", "default": false, "modify": "+", "modify_value": 500, "modify_type": "RUB"}
+            ]
+        }]
+    });
+    let mut o_kz = Offer {
+        offer_id: "plati:kz".into(),
+        title: "Cyberpunk 2077 Steam Gift".into(),
+        price_rub: Some(1500.0),
+        native_price: Some(1500.0),
+        ..Default::default()
+    };
+    assert!(apply_digiseller_region_options_for_region(
+        &mut o_kz, &prod, "KZ"
+    ));
+    assert_eq!(o_kz.price_rub, Some(1500.0));
+    assert_eq!(o_kz.raw_meta["digiseller_has_ru_option"], json!(true));
+
+    let mut o_ru = Offer {
+        offer_id: "plati:ru".into(),
+        title: "Cyberpunk 2077 Steam Gift".into(),
+        price_rub: Some(1500.0),
+        native_price: Some(1500.0),
+        ..Default::default()
+    };
+    assert!(apply_digiseller_region_options_for_region(
+        &mut o_ru, &prod, "RU"
+    ));
+    assert_eq!(o_ru.price_rub, Some(2000.0));
+    assert_eq!(o_ru.raw_meta["digiseller_has_ru_option"], json!(true));
+}

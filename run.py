@@ -90,9 +90,24 @@ def main() -> None:
     parser.add_argument("--reload", action="store_true", help="Enable auto-reload for development")
     parser.add_argument("--self-test", action="store_true", help="Run in-process smoke test and exit")
     args = parser.parse_args()
+    port_explicit = any(a == "--port" or a.startswith("--port=") for a in sys.argv[1:])
 
     if args.self_test:
         raise SystemExit(asyncio.run(_run_self_test(args.host, args.port)))
+
+    import socket as _socket
+
+    bound_port = args.port
+    if not port_explicit:
+        for candidate in range(args.port, min(args.port + 21, 65536)):
+            af = _socket.AF_INET6 if ":" in args.host else _socket.AF_INET
+            with _socket.socket(af, _socket.SOCK_STREAM) as probe:
+                try:
+                    probe.bind((args.host.strip("[]"), candidate))
+                    bound_port = candidate
+                    break
+                except OSError:
+                    continue
 
     is_frozen = getattr(sys, "frozen", False)
     should_open = (args.open_browser or is_frozen) and not args.no_open
@@ -100,17 +115,22 @@ def main() -> None:
     log_dir = setup_logging(DEFAULT_LOG_DIR, attach_uvicorn=True)
     import logging as _logging
 
+    if bound_port != args.port:
+        warn_msg = f"Внимание: порт {args.port} уже занят — выбран свободный порт {bound_port}."
+        _logging.getLogger("deal_hunter.startup").warning(warn_msg)
+        print(warn_msg, flush=True)
+
     _logging.getLogger("deal_hunter.startup").info(
         "Starting Steam Deal Hunter on http://%s:%s | db=%s | log_dir=%s",
         args.host,
-        args.port,
+        bound_port,
         DEFAULT_DB_PATH,
         log_dir,
     )
 
     browser_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "[::]") else args.host
-    url = f"http://{browser_host}:{args.port}"
-    print(f"Steam Deal Hunter running at http://{args.host}:{args.port}", flush=True)
+    url = f"http://{browser_host}:{bound_port}"
+    print(f"Steam Deal Hunter running at http://{args.host}:{bound_port}", flush=True)
     print(f"Database path: {DEFAULT_DB_PATH}", flush=True)
     print(f"Log directory: {log_dir}", flush=True)
 
@@ -119,24 +139,26 @@ def main() -> None:
         t.daemon = True
         t.start()
 
+    allowed = {"*"} if args.host in ("0.0.0.0", "::", "[::]") else {args.host.strip("[]")}
     if args.reload and not is_frozen:
         existing_py = os.environ.get("PYTHONPATH", "")
         os.environ["PYTHONPATH"] = f"{_SRC_DIR}{os.pathsep}{existing_py}" if existing_py else str(_SRC_DIR)
+        os.environ["SDH_ALLOWED_HOSTS"] = ",".join(sorted(allowed))
         uvicorn.run(
             "deal_hunter.app:create_app",
             factory=True,
             host=args.host,
-            port=args.port,
+            port=bound_port,
             reload=True,
             reload_dirs=[str(_SRC_DIR)],
             log_level="info",
         )
     else:
-        app = create_app(allowed_hosts={"*"} if args.host in ("0.0.0.0", "::") else {args.host})
+        app = create_app(allowed_hosts=allowed, enable_update_checker=True)
         uvicorn.run(
             app,
             host=args.host,
-            port=args.port,
+            port=bound_port,
             log_level="info",
         )
 

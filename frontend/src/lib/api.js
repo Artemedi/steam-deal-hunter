@@ -91,7 +91,7 @@ export const QUICK_GAMES = [
 ];
 
 export function safeExternalUrl(raw) {
-  const s = (raw || '').trim();
+  const s = String(raw ?? '').trim();
   return /^https?:\/\//i.test(s) ? s : null;
 }
 

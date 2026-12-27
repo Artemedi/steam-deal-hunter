@@ -490,7 +490,7 @@ body {
     left: 0;
     top: calc(100% + 6px);
     z-index: 45;
-    width: 224px;
+    width: min(224px, 100%);
     max-width: calc(100vw - 32px);
     padding: 8px 10px;
     border-radius: 9px;

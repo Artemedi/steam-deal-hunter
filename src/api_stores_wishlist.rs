@@ -94,10 +94,14 @@ pub(crate) async fn update_store(
     let Some(existing) = st.service.db.get_store(&store_id) else {
         return err_resp(StatusCode::NOT_FOUND, "Площадка не найдена.");
     };
+    if store.name.trim().is_empty() {
+        return err_resp(StatusCode::BAD_REQUEST, "Укажите название площадки.");
+    }
     store.id = existing.id;
     store.is_builtin = existing.is_builtin;
     if existing.is_builtin {
         store.kind = existing.kind;
+        store.url_template = existing.url_template;
     } else {
         if !matches!(store.kind.as_str(), "custom_html" | "custom_json") {
             return err_resp(
@@ -369,7 +373,13 @@ pub(crate) async fn check_wishlist_batch(
     State(st): State<AppState>,
     Json(body): Json<WishlistBatchCheckRequest>,
 ) -> Response {
-    let ids: Vec<i64> = body.item_ids.into_iter().take(8).collect();
+    let mut seen_ids = std::collections::HashSet::new();
+    let ids: Vec<i64> = body
+        .item_ids
+        .into_iter()
+        .filter(|id| seen_ids.insert(*id))
+        .take(8)
+        .collect();
     if ids.is_empty() {
         return Json(json!({"results": []})).into_response();
     }

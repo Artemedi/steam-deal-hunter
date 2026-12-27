@@ -280,7 +280,6 @@ pub fn distill_html_for_llm(html: &str, base_url: &str) -> DistilledPage {
     }
 
     let mut ranked = Vec::new();
-    let mut detected_curr = "RUB".to_string();
     for (sig, nodes) in buckets {
         let sample = nodes[0];
         let title_sel = sample
@@ -293,12 +292,13 @@ pub fn distill_html_for_llm(html: &str, base_url: &str) -> DistilledPage {
             .map(css_token)
             .unwrap_or_default();
         let mut price_sel = String::new();
+        let mut bucket_curr = "RUB".to_string();
         for c in sample.select(&sel_p_guess) {
             let t = c.text().collect::<Vec<_>>().join(" ");
             let (v, curr) = parse_price_and_currency(&t, "RUB");
             if v.is_some() {
                 price_sel = css_token(c);
-                detected_curr = curr;
+                bucket_curr = curr;
                 break;
             }
         }
@@ -335,6 +335,7 @@ pub fn distill_html_for_llm(html: &str, base_url: &str) -> DistilledPage {
             .collect();
         ranked.push((
             -score,
+            bucket_curr,
             json!({
                 "card_selector": sig,
                 "count": nodes.len(),
@@ -347,8 +348,12 @@ pub fn distill_html_for_llm(html: &str, base_url: &str) -> DistilledPage {
             }),
         ));
     }
-    ranked.sort_by_key(|(s, _)| *s);
-    let top: Vec<Value> = ranked.into_iter().take(4).map(|(_, v)| v).collect();
+    ranked.sort_by_key(|(s, _, _)| *s);
+    let detected_curr = ranked
+        .first()
+        .map(|(_, c, _)| c.clone())
+        .unwrap_or_else(|| "RUB".to_string());
+    let top: Vec<Value> = ranked.into_iter().take(4).map(|(_, _, v)| v).collect();
 
     let heur = if let Some(best) = top.first() {
         json!({

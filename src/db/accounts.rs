@@ -115,10 +115,11 @@ impl Database {
             .map_err(|e| e.to_string())
     }
 
-    /// Update an account, clearing synced owned games if `steam_profile_url` changed.
+    /// Update an account atomically, clearing synced owned games if `steam_profile_url` changed.
     pub fn update_account(&self, account_id: i64, acc: &SteamAccount) -> Option<SteamAccount> {
-        let conn = self.lock_conn().ok()?;
-        let prev_url: String = conn
+        let mut conn = self.lock_conn().ok()?;
+        let tx = conn.transaction().ok()?;
+        let prev_url: String = tx
             .query_row(
                 "SELECT steam_profile_url FROM steam_accounts WHERE id = ?1",
                 params![account_id],
@@ -127,11 +128,12 @@ impl Database {
             .optional()
             .ok()??;
         if acc.is_default {
-            let _ = conn.execute("UPDATE steam_accounts SET is_default = 0", []);
+            tx.execute("UPDATE steam_accounts SET is_default = 0", [])
+                .ok()?;
         }
         let new_url = acc.steam_profile_url.trim();
         if new_url != prev_url.trim() {
-            let _ = conn.execute(
+            tx.execute(
                 "UPDATE steam_accounts SET name=?1, region=?2, currency=?3, allow_gifts=?4, allow_keys=?5,
                  steam_profile_url=?6, steam_id64='', library_synced_at=NULL, notes=?7, is_default=?8 WHERE id=?9",
                 params![
@@ -145,13 +147,15 @@ impl Database {
                     i64::from(acc.is_default),
                     account_id,
                 ],
-            );
-            let _ = conn.execute(
+            )
+            .ok()?;
+            tx.execute(
                 "DELETE FROM account_owned_games WHERE account_id = ?1",
                 params![account_id],
-            );
+            )
+            .ok()?;
         } else {
-            let _ = conn.execute(
+            tx.execute(
                 "UPDATE steam_accounts SET name=?1, region=?2, currency=?3, allow_gifts=?4, allow_keys=?5,
                  steam_profile_url=?6, notes=?7, is_default=?8 WHERE id=?9",
                 params![
@@ -165,21 +169,41 @@ impl Database {
                     i64::from(acc.is_default),
                     account_id,
                 ],
-            );
+            )
+            .ok()?;
+        }
+        // Guarantee at least one default account remains.
+        let def_cnt: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if def_cnt == 0 {
+            tx.execute(
+                "UPDATE steam_accounts SET is_default = 1 WHERE id = ?1",
+                params![account_id],
+            )
+            .ok()?;
         }
         let sql = format!("{SELECT_ACCOUNT_SQL} WHERE a.id = ?1");
-        conn.query_row(&sql, params![account_id], row_to_account)
+        let updated = tx
+            .query_row(&sql, params![account_id], row_to_account)
             .optional()
-            .ok()?
+            .ok()?;
+        tx.commit().ok()?;
+        updated
     }
 
-    /// Delete an account (refuses deleting the last remaining account).
+    /// Delete an account atomically (refuses deleting the last remaining account).
     pub fn delete_account(&self, account_id: i64) -> Result<bool, String> {
-        let conn = self.lock_conn()?;
-        let total: i64 = conn
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let total: i64 = tx
             .query_row("SELECT COUNT(*) FROM steam_accounts", [], |r| r.get(0))
             .unwrap_or(0);
-        let exists: Option<i64> = conn
+        let exists: Option<i64> = tx
             .query_row(
                 "SELECT id FROM steam_accounts WHERE id = ?1",
                 params![account_id],
@@ -193,26 +217,29 @@ impl Database {
         if total <= 1 {
             return Err("Нельзя удалить единственный оставшийся аккаунт.".to_string());
         }
-        let _ = conn.execute(
+        tx.execute(
             "DELETE FROM account_owned_games WHERE account_id = ?1",
             params![account_id],
-        );
-        let _ = conn.execute(
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
             "DELETE FROM wishlist WHERE account_id = ?1 AND source = 'steam_wishlist'",
             params![account_id],
-        );
-        let _ = conn.execute(
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
             "UPDATE wishlist SET account_id = NULL WHERE account_id = ?1",
             params![account_id],
-        );
-        let deleted = conn
+        )
+        .map_err(|e| e.to_string())?;
+        let deleted = tx
             .execute(
                 "DELETE FROM steam_accounts WHERE id = ?1",
                 params![account_id],
             )
             .map_err(|e| e.to_string())?;
         if deleted > 0 {
-            let def_cnt: i64 = conn
+            let def_cnt: i64 = tx
                 .query_row(
                     "SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1",
                     [],
@@ -220,18 +247,20 @@ impl Database {
                 )
                 .unwrap_or(0);
             if def_cnt == 0 {
-                if let Ok(first_id) = conn.query_row(
+                if let Ok(first_id) = tx.query_row(
                     "SELECT id FROM steam_accounts ORDER BY id ASC LIMIT 1",
                     [],
                     |r| r.get::<_, i64>(0),
                 ) {
-                    let _ = conn.execute(
+                    tx.execute(
                         "UPDATE steam_accounts SET is_default = 1 WHERE id = ?1",
                         params![first_id],
-                    );
+                    )
+                    .map_err(|e| e.to_string())?;
                 }
             }
         }
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(deleted > 0)
     }
 

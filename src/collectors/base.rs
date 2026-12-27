@@ -82,7 +82,7 @@ fn currency_patterns() -> &'static [(Regex, &'static str)] {
             ),
             (Regex::new(r"(?i)₸|(?:\bkzt\b|тг\.?|тенге)").unwrap(), "KZT"),
             (Regex::new(r"(?i)₴|(?:\buah\b|грн\.?)").unwrap(), "UAH"),
-            (Regex::new(r"(?i)₺|(?:\btry\b|лир\p{L}*)").unwrap(), "TRY"),
+            (Regex::new(r"₺|\bTRY\b|(?i:лир\p{L}*)").unwrap(), "TRY"),
             (Regex::new(r"(?i)ARS\s*\$|\bars\b").unwrap(), "ARS"),
             (Regex::new(r"(?i)R\$|\bbrl\b").unwrap(), "BRL"),
             (Regex::new(r"(?i)HK\$|\bhkd\b").unwrap(), "HKD"),

@@ -4,6 +4,35 @@
 
 ---
 
+## [0.4.3] — 2026-12-27
+
+Релиз с индикатором обновлений в левой панели и комплексным пакетом исправлений по итогам полного репозиторного аудита (`/ultrareview`).
+
+### Новое: уведомление о выходе новых сборок (Rust + Python + UI)
+- **Индикатор-светодиод в шапке левой панели (`PRICE TERMINAL // v0.4.3`)**: при актуальной сборке отображается мягкий «погашенный» индикатор; при выходе нового релиза на GitHub загорается ярким изумрудно-зелёным огоньком с плавным «дыханием» (`prefers-reduced-motion` учитывается). При наведении/фокусе показывает тултип с номером новой сборки, при клике открывает страницу релиза на GitHub в браузере по умолчанию.
+- **Фоновый чекер релизов (Rust `src/updater.rs` + Python `src/deal_hunter/app.py`)**: опрашивает `GitHub Releases API` при старте и далее каждый час с кэшированием в памяти, ограничением размера ответа (`256 KB`), строгой проверкой semver (игнорирует `draft`/`prerelease`) и валидацией домена `https://github.com/Artemedi/steam-deal-hunter/...`. Отдаётся в `/api/bootstrap` и `GET /api/update-status`.
+
+### Безопасность и целостность данных
+- **Закрыт DNS-rebinding TOCTOU в `safe_fetch_url` (`src/security.rs`)**: валидированные IP-адреса теперь закрепляются на `reqwest::Client` через `resolve_to_addrs` на каждый хоп редиректа, а пустой результат DNS-резолва отклоняется.
+- **Расширен IPv6 SSRF-фильтр**: заблокированы NAT64 (`64:ff9b::/96`), local NAT64 (`64:ff9b:1::/48`), IPv4-compatible (`::/96`), site-local (`fec0::/10`), discard (`100::/64`) и benchmarking (`2001:2::/48`).
+- **Исправлены проверки `Origin` и bracketed IPv6 `Host`**: при `--host 0.0.0.0`/`::` проверка совпадения порта и схемы `Origin` больше не отключается; `allowed_hosts_for_bind` корректно снимает квадратные скобки `[...]` с IPv6-хостов.
+- **Атомарные транзакции SQLite**: `activate_llm_profile`, `update_account` (с гарантией сохранения default-аккаунта), `delete_account` и `update_settings` обёрнуты в `conn.transaction()`.
+- **Харденинг `import_config`, `wishlist` и `stores` (Rust + Python)**: заблокирован захват зарезервированных ID удалённых встроенных площадок (`ggsel` и др.) и невалидных ID при импорте; при `import_keys=false` принудительно сбрасываются флаги `clear_*_key`; `last_best_url` в вишлисте санитизируется через `clean_external_url`; `update_store` запрещает пустое имя и защищает `url_template` встроенных площадок; `check_wishlist_batch` дедуплицирует `item_ids` до `.take(8)`.
+
+### Точность поиска, коллекторы и LLM
+- **Исправлена классификация бандлов `Base + DLC` (`src/matchers/rules.rs`)**: `expanded_edition_re` теперь проверяется раньше `dlc_only_re`, благодаря чему бандлы вроде `ELDEN RING Shadow of the Erdtree Edition` и `RimWorld + 6 DLC` получают `edition_tier = "expanded"` вместо отбрасывания как `dlc`.
+- **Исправлена ложная валюта `TRY` (`src/collectors/base.rs`)**: английское слово `"Try"` больше не перебивает `$`/`€` (для текстового токена `TRY` требуется верхний регистр `\bTRY\b`).
+- **Региональные цены Plati.Market (`src/collectors/plati.rs`)**: корректировка цены под `RU`-вариант Digiseller применяется только для `RU`-аккаунтов; признак `digiseller_has_ru_option` сохраняется в доверенном `raw_meta`.
+- **Усилены post-LLM guards и экономические пороги (`src/service/mod.rs`)**: post-LLM фильтры проверяют standalone-DLC, URL-slug и доверенный `raw_meta["digiseller_has_ru_option"]`; `demote_expanded` и `mark_anomalies` для `other_region_offers` используют `cheapest_steam_rub`, не отбрасывая легитимные дешёвые Deluxe-издания других регионов.
+- **Устойчивость LLM и коллекторов**: `extract_json_obj` обрабатывает одиночный `</think>` и потоково восстанавливает JSON при лишнем тексте с `}`; `OpenRouterClient::list_models` освобождает мьютекс кэша на время HTTP-запроса и записывает `failed_at` при ошибке парсинга; `fetch_steam_wishlist` парсит `final_price_in_cents` и из чисел, и из строк; `SteamHistoryClient` перепроверяет 429-cooldown после семафора; `distill_html_for_llm` берёт валюту из победившего бакета.
+
+### Фронтенд, лаунчеры и CI
+- **UI/UX и доступность (`frontend/`)**: тултип обновления адаптируется к ширине сайдбара при скролле (`width: min(224px, 100%)`); на экранах `< 1024px` добавлен доступ к ящику «Палитра и курсы»; добавлены баннер повтора при сбое `/api/bootstrap`, защита от двойных кликов на `↻` вишлиста и создании аккаунта, `modalSession`-гарды в `StoreModal`, сброс `searchError` при открытии истории, корректная обработка цены `0 ₽` и `aria-label` на иконочных кнопках.
+- **Лаунчеры и автоподбор порта**: из `start.sh` и `start.bat` убран жёсткий `--port 8765` (включён автоподбор свободного порта Rust); в `run.py` добавлен аналогичный автоподбор порта и проброс `SDH_ALLOWED_HOSTS` для `--reload`.
+- **CI/CD**: добавлен `.github/workflows/ci.yml` (`ui_dist` freshness, `cargo fmt`, `clippy`, `cargo test`, `pytest`); в `release.yml` добавлена джоба `verify` и `ref: ${{ inputs.tag || github.ref }}` на `checkout`.
+
+---
+
 ## [0.4.2] — 2026-12-27
 
 Хотфикс-релиз с закрытием утечки скрытых оффлайн-аккаунтов на Plati.Market, улучшением отображения статусов Steam и вкладкой DLC.

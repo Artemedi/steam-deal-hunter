@@ -65,6 +65,7 @@ fn main() {
          pub static EMBEDDED_ASSETS: &[(&str, &str, &[u8])] = &[\n",
     );
     for (rel, full_path) in files {
+        println!("cargo:rerun-if-changed={}", full_path.display());
         let route = format!("/static/{rel}");
         let mime = content_type_for(&full_path);
         let abs = full_path.canonicalize().unwrap_or(full_path);

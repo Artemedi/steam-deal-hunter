@@ -72,8 +72,21 @@ fn is_global_v6(ip: Ipv6Addr) -> bool {
     let segs = ip.segments();
     let is_ula = (segs[0] & 0xfe00) == 0xfc00;
     let is_ll = (segs[0] & 0xffc0) == 0xfe80;
+    let is_site_local = (segs[0] & 0xffc0) == 0xfec0;
     let is_doc = segs[0] == 0x2001 && segs[1] == 0x0db8;
-    !(ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || is_ula || is_ll || is_doc)
+    let is_discard = segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0;
+    let is_benchmark = segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0;
+    let is_nat64_local = segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2] == 0x0001;
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_ula
+        || is_ll
+        || is_site_local
+        || is_doc
+        || is_discard
+        || is_benchmark
+        || is_nat64_local)
 }
 
 /// Validate that an IP address is publicly routable.
@@ -107,6 +120,23 @@ pub fn check_ip_public(ip: IpAddr, allow_vpn_fake_ip: bool) -> Result<(), Unsafe
                 return check_ip_public(IpAddr::V4(mapped), allow_vpn_fake_ip);
             }
             let octets = v6.octets();
+            let segs = v6.segments();
+            // NAT64 well-known prefix 64:ff9b::/96 embeds IPv4 in last 4 bytes (never allow Fake-IP)
+            if segs[0] == 0x0064
+                && segs[1] == 0xff9b
+                && segs[2] == 0
+                && segs[3] == 0
+                && segs[4] == 0
+                && segs[5] == 0
+            {
+                let inner = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+                check_ip_public(IpAddr::V4(inner), false)?;
+            }
+            // Deprecated IPv4-compatible ::/96 embeds IPv4 in last 4 bytes
+            if segs[0..6] == [0, 0, 0, 0, 0, 0] && !v6.is_loopback() && !v6.is_unspecified() {
+                let inner = Ipv4Addr::new(octets[12], octets[13], octets[14], octets[15]);
+                check_ip_public(IpAddr::V4(inner), false)?;
+            }
             // 6to4: 2002::/16 embeds IPv4 in bytes 2..6 (never allow Fake-IP)
             if octets[0] == 0x20 && octets[1] == 0x02 {
                 let inner = Ipv4Addr::new(octets[2], octets[3], octets[4], octets[5]);
@@ -211,25 +241,42 @@ pub fn validate_public_http_url_syntax(raw_url: &str) -> Result<String, UnsafeSt
     validate_url_syntax_and_literal_ip(raw_url).map(|(raw, _, _)| raw)
 }
 
+/// Resolve and validate a public HTTP(S) URL, returning validated `SocketAddr`s for DNS pinning.
+async fn resolve_and_validate_public_http_url(
+    raw_url: &str,
+) -> Result<(String, Option<(String, Vec<std::net::SocketAddr>)>), String> {
+    let (raw, host_opt, port) =
+        validate_url_syntax_and_literal_ip(raw_url).map_err(|e| e.to_string())?;
+    if let Some(host) = host_opt {
+        let allow_fake = host.contains('.');
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|e| format!("Не удалось разрешить домен '{host}': {e}"))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(format!("Домен '{host}' не вернул ни одного IP-адреса."));
+        }
+        for addr in &addrs {
+            check_ip_public(addr.ip(), allow_fake).map_err(|e| e.to_string())?;
+        }
+        return Ok((raw, Some((host, addrs))));
+    }
+    Ok((raw, None))
+}
+
 /// Asynchronously validate a public HTTP(S) URL, optionally resolving DNS records.
 pub async fn async_validate_public_http_url(
     raw_url: &str,
     resolve_dns: bool,
 ) -> Result<String, String> {
-    let (raw, host_opt, port) =
-        validate_url_syntax_and_literal_ip(raw_url).map_err(|e| e.to_string())?;
     if resolve_dns {
-        if let Some(host) = host_opt {
-            let allow_fake = host.contains('.');
-            let addrs = tokio::net::lookup_host((host.as_str(), port))
-                .await
-                .map_err(|e| format!("Не удалось разрешить домен '{host}': {e}"))?;
-            for addr in addrs {
-                check_ip_public(addr.ip(), allow_fake).map_err(|e| e.to_string())?;
-            }
-        }
+        let (raw, _) = resolve_and_validate_public_http_url(raw_url).await?;
+        Ok(raw)
+    } else {
+        validate_url_syntax_and_literal_ip(raw_url)
+            .map(|(raw, _, _)| raw)
+            .map_err(|e| e.to_string())
     }
-    Ok(raw)
 }
 
 /// Build a reusable reqwest client without automatic redirect following.
@@ -242,7 +289,21 @@ pub fn build_no_redirect_client(timeout: Duration) -> reqwest::Client {
         .unwrap_or_default()
 }
 
-/// Fetch a public HTTP(S) URL with per-hop SSRF validation and bounded body size.
+fn build_pinned_no_redirect_client(
+    timeout: Duration,
+    pinned: Option<(&str, &[std::net::SocketAddr])>,
+) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(Policy::none())
+        .user_agent(DEFAULT_USER_AGENT);
+    if let Some((host, addrs)) = pinned {
+        builder = builder.resolve_to_addrs(host, addrs);
+    }
+    builder.build().unwrap_or_default()
+}
+
+/// Fetch a public HTTP(S) URL with per-hop SSRF validation, DNS pinning, and bounded body size.
 /// Returns `(status_code, final_url, content_type, body_text)`.
 pub async fn safe_fetch_url(
     url: &str,
@@ -250,10 +311,13 @@ pub async fn safe_fetch_url(
     timeout: Duration,
     max_bytes: usize,
 ) -> Result<(u16, String, String, String), String> {
-    let mut cur_url = async_validate_public_http_url(url, true).await?;
-    let client = build_no_redirect_client(timeout);
+    let (mut cur_url, mut pinned) = resolve_and_validate_public_http_url(url).await?;
 
     for _ in 0..=MAX_REDIRECTS {
+        let client = build_pinned_no_redirect_client(
+            timeout,
+            pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice())),
+        );
         let mut req = client
             .get(&cur_url)
             .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7");
@@ -281,7 +345,9 @@ pub async fn safe_fetch_url(
                 .and_then(|base| base.join(&location))
                 .map(|u| u.to_string())
                 .map_err(|e| format!("Некорректный redirect URL: {e}"))?;
-            cur_url = async_validate_public_http_url(&next, true).await?;
+            let (validated_next, next_pinned) = resolve_and_validate_public_http_url(&next).await?;
+            cur_url = validated_next;
+            pinned = next_pinned;
             continue;
         }
         let final_url = resp.url().to_string();
@@ -449,10 +515,12 @@ pub async fn localhost_security_guard(
                 .to_ascii_lowercase();
             let o_port = po.port();
             let o_scheme = po.scheme();
-            if !allow_any
-                && (!cfg.trusted_hosts.contains(&o_host)
-                    || (!raw_host.is_empty() && (o_host != req_host || o_port != req_port))
-                    || !matches!(o_scheme, "http" | "https"))
+            let untrusted_origin_host = !allow_any && !cfg.trusted_hosts.contains(&o_host);
+            let mismatched_host_or_port =
+                !raw_host.is_empty() && (o_host != req_host || o_port != req_port);
+            if untrusted_origin_host
+                || mismatched_host_or_port
+                || !matches!(o_scheme, "http" | "https")
             {
                 return json_error(
                     StatusCode::FORBIDDEN,

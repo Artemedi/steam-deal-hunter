@@ -20,12 +20,13 @@ pub const GITHUB_REPO: &str = "Artemedi/steam-deal-hunter";
 pub const GITHUB_LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/Artemedi/steam-deal-hunter/releases/latest";
 /// Fallback HTML URL for the repository releases page.
-pub const GITHUB_RELEASES_URL: &str =
-    "https://github.com/Artemedi/steam-deal-hunter/releases";
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/Artemedi/steam-deal-hunter/releases";
 /// Interval between background update checks (1 hour).
 pub const CHECK_INTERVAL_SECS: u64 = 3600;
 /// Timeout for the GitHub API HTTP request.
 const REQUEST_TIMEOUT_SECS: u64 = 5;
+/// Maximum response body size read from GitHub API (256 KB).
+const MAX_RELEASE_BODY_BYTES: usize = 256 * 1024;
 
 /// Public update status returned by `/api/bootstrap` and `/api/update-status`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -173,6 +174,7 @@ pub fn evaluate_github_release_json(current_version: &str, body: &str) -> Option
 pub struct UpdateChecker {
     current_version: String,
     api_url: String,
+    client: reqwest::Client,
     state: Arc<RwLock<UpdateStatus>>,
 }
 
@@ -180,10 +182,16 @@ impl UpdateChecker {
     /// Create a new checker targeting the default GitHub Releases API.
     pub fn new(current_version: impl Into<String>) -> Self {
         let ver = current_version.into();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+            .user_agent(format!("steam-deal-hunter/{ver}"))
+            .build()
+            .unwrap_or_default();
         Self {
             state: Arc::new(RwLock::new(UpdateStatus::initial(ver.clone()))),
             current_version: ver,
             api_url: GITHUB_LATEST_RELEASE_API.to_string(),
+            client,
         }
     }
 
@@ -194,23 +202,8 @@ impl UpdateChecker {
 
     /// Perform a single GitHub Releases check and update the cached status on success.
     pub async fn check_now(&self) -> UpdateStatus {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .user_agent(format!("steam-deal-hunter/{}", self.current_version))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                log_msg(
-                    LogLevel::Debug,
-                    "deal_hunter.updater",
-                    &format!("Update check skipped (client init failed): {e}"),
-                );
-                return self.status().await;
-            }
-        };
-
-        let resp = match client
+        let mut resp = match self
+            .client
             .get(&self.api_url)
             .header("Accept", "application/vnd.github+json")
             .send()
@@ -236,9 +229,18 @@ impl UpdateChecker {
             return self.status().await;
         }
 
-        let Ok(body) = resp.text().await else {
-            return self.status().await;
-        };
+        let mut buf: Vec<u8> = Vec::with_capacity(4096);
+        while let Ok(Some(chunk)) = resp.chunk().await {
+            let rem = MAX_RELEASE_BODY_BYTES.saturating_sub(buf.len());
+            if rem == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..chunk.len().min(rem)]);
+            if buf.len() >= MAX_RELEASE_BODY_BYTES {
+                break;
+            }
+        }
+        let body = String::from_utf8_lossy(&buf);
 
         if let Some(next_status) = evaluate_github_release_json(&self.current_version, &body) {
             if next_status.update_available {
@@ -249,7 +251,10 @@ impl UpdateChecker {
                         "New release available: v{} (current v{}) -> {}",
                         next_status.latest_version.as_deref().unwrap_or("?"),
                         next_status.current_version,
-                        next_status.release_url.as_deref().unwrap_or(GITHUB_RELEASES_URL)
+                        next_status
+                            .release_url
+                            .as_deref()
+                            .unwrap_or(GITHUB_RELEASES_URL)
                     ),
                 );
             } else {

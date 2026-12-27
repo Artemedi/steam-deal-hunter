@@ -1592,6 +1592,8 @@ class Database:
                     st.is_builtin = True
                     st.kind = existing_st.kind if (existing_st and existing_st.is_builtin) else builtin_kinds[st.id]
                 else:
+                    if st.id in builtin_kinds:
+                        raise ValueError(f"Идентификатор '{st.id}' зарезервирован встроенной площадкой.")
                     st.is_builtin = False
                     if st.kind not in ("custom_html", "custom_json"):
                         raise ValueError(f"Для пользовательской площадки '{st.id}' допустим только custom_html или custom_json.")

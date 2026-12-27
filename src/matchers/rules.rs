@@ -969,10 +969,12 @@ pub fn evaluate_offer_deterministic(
         "key"
     };
     let region_tag = detect_region_tag_deterministic(title, &clean_desc, slug);
-    let edition = if is_dlc_target || dlc_only_re().is_match(title) {
+    let edition = if is_dlc_target {
         "dlc"
     } else if expanded_edition_re().is_match(title) {
         "expanded"
+    } else if dlc_only_re().is_match(title) {
+        "dlc"
     } else {
         "standard"
     };

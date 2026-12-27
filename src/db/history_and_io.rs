@@ -246,6 +246,8 @@ impl Database {
             if !import_keys {
                 upd.api_key = None;
                 upd.steam_api_key = None;
+                upd.clear_api_key = false;
+                upd.clear_steam_api_key = false;
             } else {
                 if upd.api_key.as_deref().is_some_and(|s| !s.trim().is_empty()) {
                     keys_imported = true;
@@ -281,6 +283,17 @@ impl Database {
                 if st.id.is_empty() || st.name.trim().is_empty() {
                     return Err("Каждая площадка должна содержать непустые id и name.".to_string());
                 }
+                if st.id.len() > 64
+                    || !st
+                        .id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    return Err(format!(
+                        "Недопустимый идентификатор площадки '{}' (допустимы латиница, цифры, '_' и '-').",
+                        st.id
+                    ));
+                }
                 let existing = self.get_store(&st.id);
                 let seed_kind = builtin_store_kind(&st.id);
                 if existing.as_ref().is_some_and(|e| e.is_builtin)
@@ -292,6 +305,12 @@ impl Database {
                         .map(|e| e.kind)
                         .unwrap_or_else(|| seed_kind.unwrap().to_string());
                 } else {
+                    if seed_kind.is_some() {
+                        return Err(format!(
+                            "Идентификатор '{}' зарезервирован встроенной площадкой.",
+                            st.id
+                        ));
+                    }
                     st.is_builtin = false;
                     if !matches!(st.kind.as_str(), "custom_html" | "custom_json") {
                         return Err(format!(

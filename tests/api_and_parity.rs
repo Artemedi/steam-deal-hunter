@@ -356,10 +356,15 @@ async fn test_cross_engine_python_sqlite_bootstrap() {
             .expect("parent dir")
             .join("steam-deal-hunter")
     };
-    let py = py_repo.join(".venv").join("Scripts").join("python.exe");
-    if !py.exists() {
+    let py = [
+        py_repo.join(".venv").join("Scripts").join("python.exe"),
+        py_repo.join(".venv").join("bin").join("python"),
+    ]
+    .into_iter()
+    .find(|p| p.exists());
+    let Some(py) = py else {
         return;
-    }
+    };
     let py_src = py_repo.join("src");
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("shared_from_py.db");
@@ -378,6 +383,8 @@ db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600
         db_path.display()
     );
     let status = std::process::Command::new(py)
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONPATH")
         .args(["-c", &script])
         .status()
         .unwrap();
@@ -394,7 +401,7 @@ db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600
     )
     .await;
     assert_eq!(st, StatusCode::OK);
-    assert_eq!(boot["version"], "0.4.2");
+    assert_eq!(boot["version"], steam_deal_hunter::api::APP_VERSION);
     assert_eq!(boot["settings"]["edition_delta_pct"], 22);
     assert_eq!(boot["settings"]["history_limit"], 75);
     assert_eq!(boot["settings"]["has_api_key"], true);

@@ -120,14 +120,16 @@ impl OpenRouterClient {
         let parsed = if let Some(list) = cached_opt {
             list
         } else {
-            let mut guard = self.cache.lock().await;
-            if let Some(ts) = guard.failed_at.get(&ck) {
-                if ts.elapsed() < Duration::from_secs(120) {
-                    return guard
-                        .entries
-                        .get(&ck)
-                        .map(|(_, l)| l.clone())
-                        .ok_or_else(|| "Model catalog recently failed".to_string());
+            {
+                let guard = self.cache.lock().await;
+                if let Some(ts) = guard.failed_at.get(&ck) {
+                    if ts.elapsed() < Duration::from_secs(120) {
+                        return guard
+                            .entries
+                            .get(&ck)
+                            .map(|(_, l)| l.clone())
+                            .ok_or_else(|| "Model catalog recently failed".to_string());
+                    }
                 }
             }
             let client = reqwest::Client::builder()
@@ -138,7 +140,17 @@ impl OpenRouterClient {
             let resp = client.get(format!("{norm_base}/models")).send().await;
             match resp {
                 Ok(r) if r.status().is_success() => {
-                    let payload: Value = r.json().await.map_err(|e| e.to_string())?;
+                    let payload: Value = match r.json().await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.cache
+                                .lock()
+                                .await
+                                .failed_at
+                                .insert(ck.clone(), Instant::now());
+                            return Err(e.to_string());
+                        }
+                    };
                     let arr = payload
                         .get("data")
                         .and_then(Value::as_array)
@@ -146,6 +158,7 @@ impl OpenRouterClient {
                         .cloned()
                         .unwrap_or_default();
                     let mut out = Vec::new();
+                    let mut new_params: Vec<(String, HashSet<String>)> = Vec::new();
                     for m in arr {
                         let Some(mid) = m.get("id").and_then(Value::as_str) else {
                             continue;
@@ -161,10 +174,7 @@ impl OpenRouterClient {
                             })
                             .unwrap_or_default();
                         if !params.is_empty() {
-                            guard.model_params.insert(
-                                (norm_base.clone(), mid.to_string()),
-                                params.iter().cloned().collect(),
-                            );
+                            new_params.push((mid.to_string(), params.iter().cloned().collect()));
                         }
                         let pricing = m.get("pricing").cloned().unwrap_or(Value::Null);
                         let p_prompt = pricing.get("prompt").and_then(Value::as_str).unwrap_or("");
@@ -187,6 +197,10 @@ impl OpenRouterClient {
                             "completion_price": p_comp,
                         }));
                     }
+                    let mut guard = self.cache.lock().await;
+                    for (mid, pset) in new_params {
+                        guard.model_params.insert((norm_base.clone(), mid), pset);
+                    }
                     guard
                         .entries
                         .insert(ck.clone(), (Instant::now(), out.clone()));
@@ -194,11 +208,19 @@ impl OpenRouterClient {
                     out
                 }
                 Ok(r) => {
-                    guard.failed_at.insert(ck.clone(), Instant::now());
+                    self.cache
+                        .lock()
+                        .await
+                        .failed_at
+                        .insert(ck.clone(), Instant::now());
                     return Err(format!("HTTP {}", r.status().as_u16()));
                 }
                 Err(e) => {
-                    guard.failed_at.insert(ck.clone(), Instant::now());
+                    self.cache
+                        .lock()
+                        .await
+                        .failed_at
+                        .insert(ck.clone(), Instant::now());
                     return Err(e.to_string());
                 }
             }

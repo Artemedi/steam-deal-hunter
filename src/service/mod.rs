@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::collectors::builtins::{collect_antibot_probe, collect_igrovoy_rt, collect_iwillplay};
 use crate::collectors::custom_store::collect_custom_store;
-use crate::collectors::plati::collect_plati;
+use crate::collectors::plati::collect_plati_for_region;
 use crate::collectors::steam_history::SteamHistoryClient;
 use crate::collectors::steam_store::{fetch_steam_regional_prices, DEFAULT_REGIONS};
 use crate::db::settings::RawSettings;
@@ -23,10 +23,11 @@ use crate::logging::{log_msg, LogLevel};
 use crate::matchers::llm::{is_local_url, sanitize_log, LlmMeta, OpenRouterClient};
 use crate::matchers::normalize::canonicalize_search_query;
 use crate::matchers::rules::{
-    account_body_re, account_region_to_cc, bonus_footer_re, evaluate_offer_deterministic,
-    expand_custom_regions, expanded_edition_re, find_matching_accounts, hard_prefilter_offer,
-    is_offer_compatible_with_account, is_unrequested_dlc_pack_or_subtitle, needs_llm_review,
-    non_steam_body_line_re, query_targets_dlc, steam_positive_re, strict_non_game_addon_re,
+    account_body_re, account_region_to_cc, bonus_footer_re, dlc_only_re,
+    evaluate_offer_deterministic, expand_custom_regions, expanded_edition_re,
+    find_matching_accounts, hard_prefilter_offer, is_offer_compatible_with_account,
+    is_unrequested_dlc_pack_or_subtitle, needs_llm_review, non_steam_body_line_re,
+    query_targets_dlc, steam_positive_re, strict_non_game_addon_re,
 };
 use crate::models::{
     round1, EvaluatedOffer, Offer, OfferVerdict, SearchRequest, SearchResponse, SteamAccount,
@@ -87,6 +88,16 @@ impl DealHunterService {
         store: &StoreConfig,
         rates: &HashMap<String, f64>,
     ) -> (Vec<Offer>, StoreRunMeta, Vec<SteamRegionalPrice>) {
+        self.run_store_for_region(query, store, rates, "RU").await
+    }
+
+    async fn run_store_for_region(
+        &self,
+        query: &str,
+        store: &StoreConfig,
+        rates: &HashMap<String, f64>,
+        account_region: &str,
+    ) -> (Vec<Offer>, StoreRunMeta, Vec<SteamRegionalPrice>) {
         let t0 = Instant::now();
         let fut = async {
             match store.kind.as_str() {
@@ -104,7 +115,7 @@ impl DealHunterService {
                     (offers, meta, rows)
                 }
                 "builtin_plati" => {
-                    let (o, m) = collect_plati(query, store).await;
+                    let (o, m) = collect_plati_for_region(query, store, account_region).await;
                     (o, m, Vec::new())
                 }
                 "builtin_igrovoy_rt" => {
@@ -382,9 +393,10 @@ impl DealHunterService {
             let svc = self.clone();
             let q = query.clone();
             let r = rates.clone();
-            handles.push(tokio::spawn(
-                async move { svc.run_store(&q, &st, &r).await },
-            ));
+            let reg = active_account.region.clone();
+            handles.push(tokio::spawn(async move {
+                svc.run_store_for_region(&q, &st, &r, &reg).await
+            }));
         }
 
         let mut raw_offers = Vec::new();
@@ -586,7 +598,7 @@ impl DealHunterService {
             latency_llm_ms = llm_meta.latency_ms;
             if !llm_verdicts.is_empty() {
                 let ru_excl_re = RU_EXCL_CHECK.get_or_init(|| {
-                    Regex::new(r"(?i)кроме\s+(?:рф|россии)|без\s+(?:рф|россии)|excl(?:uding|\.)?\s*(?:ru|russia|рф)").unwrap()
+                    Regex::new(r"(?i)кроме\s+(?:рф|россии|ру\b)|без\s+(?:рф|россии)|не\s+для\s+(?:рф|россии)|недоступн\w*\s+(?:в|для)\s+(?:рф|россии)|excl(?:uding|\.)?\s*(?:ru|russia|рф)|\b(?:krome|bez)[-_]rf\b").unwrap()
                 });
                 for o in &llm_candidates {
                     let v = if let Some(mut vc) = llm_verdicts.get(&o.offer_id).cloned() {
@@ -641,7 +653,21 @@ impl DealHunterService {
                             };
                         }
                         if !is_dlc_query && vc.is_valid_steam_game {
-                            if let Some(dlc_reason) =
+                            if dlc_only_re().is_match(&o.title)
+                                && !expanded_edition_re().is_match(&o.title)
+                            {
+                                vc = OfferVerdict {
+                                    offer_id: o.offer_id.clone(),
+                                    is_valid_steam_game: false,
+                                    is_compatible_with_account: false,
+                                    edition_tier: "dlc".into(),
+                                    delivery_type: "other".into(),
+                                    region_tag: "OTHER".into(),
+                                    filter_stage: "prefilter".into(),
+                                    reason: "guard:standalone_dlc_title".into(),
+                                    matched_accounts: Vec::new(),
+                                };
+                            } else if let Some(dlc_reason) =
                                 is_unrequested_dlc_pack_or_subtitle(&query, &o.title)
                             {
                                 vc = OfferVerdict {
@@ -660,10 +686,15 @@ impl DealHunterService {
                         if vc.is_valid_steam_game
                             && matches!(vc.region_tag.as_str(), "RU_CIS" | "RU_ONLY" | "GLOBAL")
                         {
-                            let blob_l = format!("{} {}", o.title, o.description).to_lowercase();
-                            if blob_l.contains("варианты региона (без рф)")
-                                || (ru_excl_re.is_match(&blob_l)
-                                    && !blob_l.contains("варианты региона:"))
+                            let digi_has_ru = o
+                                .raw_meta
+                                .get("digiseller_has_ru_option")
+                                .and_then(Value::as_bool);
+                            let slug = o.url.split('?').next().unwrap_or(&o.url);
+                            let blob_l =
+                                format!("{} {} {}", o.title, o.description, slug).to_lowercase();
+                            if digi_has_ru == Some(false)
+                                || (ru_excl_re.is_match(&blob_l) && digi_has_ru != Some(true))
                             {
                                 vc.region_tag = "CIS_NO_RU".into();
                             }
@@ -821,56 +852,81 @@ impl DealHunterService {
                 }
             }
         }
-        // Lone price anomaly guard (uses account Steam baseline when available, or cheapest
-        // other official Steam region as fallback when the game is delisted in account region).
-        if let Some(abase) = anomaly_base_rub {
-            if abase >= 200.0 {
-                let (drop_thr, confirm_pct, confirm_mult) = if baseline_rub.is_some() {
-                    (-80.0, -75.0, 2.5)
-                } else {
-                    (-65.0, -60.0, 2.2)
-                };
-                let mark_anomalies = |list: &mut [EvaluatedOffer]| {
-                    let snapshot: Vec<(String, f64, f64)> = list
-                        .iter()
-                        .filter_map(|e| {
-                            if e.offer.source == "steam_official" {
-                                return None;
-                            }
-                            let p = e.offer.price_rub?;
-                            let pct = ((p - abase) / abase) * 100.0;
-                            Some((e.offer.offer_id.clone(), p, pct))
-                        })
-                        .collect();
-                    for e in list.iter_mut() {
-                        if e.offer.source == "steam_official" {
-                            continue;
-                        }
-                        if let Some(p) = e.offer.price_rub {
-                            let pct = ((p - abase) / abase) * 100.0;
-                            if pct <= drop_thr {
-                                let confirmed = snapshot.iter().any(|(oid, op, opct)| {
-                                    oid != &e.offer.offer_id
-                                        && (*opct <= confirm_pct
-                                            || (p > 0.0 && *op <= p * confirm_mult))
-                                });
-                                if !confirmed {
-                                    e.price_anomaly = true;
-                                }
-                            }
+        // Lone price anomaly guard (uses account Steam baseline for account offers, and cheapest
+        // official Steam region for other-region offers so cheaper regions are not falsely flagged).
+        let mark_anomalies = |list: &mut [EvaluatedOffer], abase: f64, is_exact_base: bool| {
+            if abase < 200.0 {
+                return;
+            }
+            let (drop_thr, confirm_pct, confirm_mult) = if is_exact_base {
+                (-80.0, -75.0, 2.5)
+            } else {
+                (-65.0, -60.0, 2.2)
+            };
+            let snapshot: Vec<(String, f64, f64)> = list
+                .iter()
+                .filter_map(|e| {
+                    if e.offer.source == "steam_official" {
+                        return None;
+                    }
+                    let p = e.offer.price_rub?;
+                    let pct = ((p - abase) / abase) * 100.0;
+                    Some((e.offer.offer_id.clone(), p, pct))
+                })
+                .collect();
+            for e in list.iter_mut() {
+                if e.offer.source == "steam_official" {
+                    continue;
+                }
+                if let Some(p) = e.offer.price_rub {
+                    let pct = ((p - abase) / abase) * 100.0;
+                    if pct <= drop_thr {
+                        let confirmed = snapshot.iter().any(|(oid, op, opct)| {
+                            oid != &e.offer.offer_id
+                                && (*opct <= confirm_pct || (p > 0.0 && *op <= p * confirm_mult))
+                        });
+                        if !confirmed {
+                            e.price_anomaly = true;
                         }
                     }
-                };
-                mark_anomalies(&mut account_offers);
-                mark_anomalies(&mut other_region_offers);
+                }
             }
+        };
+        if let Some(abase) = anomaly_base_rub {
+            mark_anomalies(&mut account_offers, abase, baseline_rub.is_some());
+        }
+        if let Some(obase) = cheapest_steam_rub.or(anomaly_base_rub) {
+            mark_anomalies(&mut other_region_offers, obase, false);
         }
 
         // Universal economic rule: an expanded edition (Deluxe / Supporter Edition) cannot cost
         // 30%+ less than the cheapest Standard base-game price — otherwise it is almost certainly
         // a DLC upgrade / Supporter pack without the base game.
         if !is_dlc_query {
-            let min_std_rub = account_offers
+            let demote_expanded =
+                |list: &mut Vec<EvaluatedOffer>, rejected: &mut Vec<EvaluatedOffer>, floor: f64| {
+                    let threshold = floor * 0.70;
+                    let mut kept = Vec::with_capacity(list.len());
+                    for mut eo in list.drain(..) {
+                        let is_cheap_exp = eo.offer.source != "steam_official"
+                            && eo.verdict.edition_tier == "expanded"
+                            && eo
+                                .offer
+                                .price_rub
+                                .is_some_and(|p| p > 0.0 && p <= threshold);
+                        if is_cheap_exp {
+                            eo.verdict.is_valid_steam_game = false;
+                            eo.verdict.is_compatible_with_account = false;
+                            eo.verdict.edition_tier = "dlc".into();
+                            eo.verdict.reason = "expanded_cheaper_than_base_dlc".into();
+                            rejected.push(eo);
+                        } else {
+                            kept.push(eo);
+                        }
+                    }
+                    *list = kept;
+                };
+            let min_std_acc = account_offers
                 .iter()
                 .filter(|e| {
                     !e.price_anomaly
@@ -879,37 +935,31 @@ impl DealHunterService {
                 })
                 .filter_map(|e| e.offer.price_rub)
                 .reduce(f64::min);
-            let base_floor = [min_std_rub, anomaly_base_rub]
+            let acc_floor = [min_std_acc, anomaly_base_rub]
                 .into_iter()
                 .flatten()
                 .filter(|&p| p >= 200.0)
                 .reduce(f64::min);
-            if let Some(floor) = base_floor {
-                let threshold = floor * 0.70;
-                let demote_expanded =
-                    |list: &mut Vec<EvaluatedOffer>, rejected: &mut Vec<EvaluatedOffer>| {
-                        let mut kept = Vec::with_capacity(list.len());
-                        for mut eo in list.drain(..) {
-                            let is_cheap_exp = eo.offer.source != "steam_official"
-                                && eo.verdict.edition_tier == "expanded"
-                                && eo
-                                    .offer
-                                    .price_rub
-                                    .is_some_and(|p| p > 0.0 && p <= threshold);
-                            if is_cheap_exp {
-                                eo.verdict.is_valid_steam_game = false;
-                                eo.verdict.is_compatible_with_account = false;
-                                eo.verdict.edition_tier = "dlc".into();
-                                eo.verdict.reason = "expanded_cheaper_than_base_dlc".into();
-                                rejected.push(eo);
-                            } else {
-                                kept.push(eo);
-                            }
-                        }
-                        *list = kept;
-                    };
-                demote_expanded(&mut account_offers, &mut rejected_offers);
-                demote_expanded(&mut other_region_offers, &mut rejected_offers);
+            if let Some(floor) = acc_floor {
+                demote_expanded(&mut account_offers, &mut rejected_offers, floor);
+            }
+
+            let min_std_other = other_region_offers
+                .iter()
+                .filter(|e| {
+                    !e.price_anomaly
+                        && e.verdict.edition_tier == "standard"
+                        && e.offer.price_rub.is_some_and(|p| p > 0.0)
+                })
+                .filter_map(|e| e.offer.price_rub)
+                .reduce(f64::min);
+            let other_floor = [min_std_other, cheapest_steam_rub]
+                .into_iter()
+                .flatten()
+                .filter(|&p| p >= 200.0)
+                .reduce(f64::min);
+            if let Some(floor) = other_floor {
+                demote_expanded(&mut other_region_offers, &mut rejected_offers, floor);
             }
         }
 

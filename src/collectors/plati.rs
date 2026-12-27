@@ -130,6 +130,15 @@ pub fn is_ru_variant_text(text: &str) -> bool {
 /// Inspect Digiseller product detail JSON and adjust price for the RU variant when needed.
 /// Returns `true` if available, `false` if marked unavailable.
 pub fn apply_digiseller_region_options(offer: &mut Offer, product: &Value) -> bool {
+    apply_digiseller_region_options_for_region(offer, product, "RU")
+}
+
+/// Inspect Digiseller product detail JSON and adjust price for `account_region` when applicable.
+pub fn apply_digiseller_region_options_for_region(
+    offer: &mut Offer,
+    product: &Value,
+    account_region: &str,
+) -> bool {
     if let Some(av) = product.get("is_available") {
         if av == &Value::Bool(false) || av.as_i64() == Some(0) || av.as_str() == Some("0") {
             return false;
@@ -200,8 +209,12 @@ pub fn apply_digiseller_region_options(offer: &mut Offer, product: &Value) -> bo
                 .iter()
                 .find(|v| is_ru_variant_text(v.get("text").and_then(Value::as_str).unwrap_or("")));
 
+            let has_ru = ru_var.is_some();
+            offer
+                .raw_meta
+                .insert("digiseller_has_ru_option".into(), Value::Bool(has_ru));
             if let Some(rv) = ru_var {
-                if !is_ru_variant_text(def_text) {
+                if account_region.eq_ignore_ascii_case("RU") && !is_ru_variant_text(def_text) {
                     if let Some(base_price) = offer.price_rub {
                         let raw_mod = rv
                             .get("modify_value")
@@ -276,6 +289,14 @@ pub fn apply_digiseller_region_options(offer: &mut Offer, product: &Value) -> bo
 
 /// Collect offers from Plati.Market via Digiseller Elastic API + legacy `search.ashx` fallback.
 pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, StoreRunMeta) {
+    collect_plati_for_region(query, store, "RU").await
+}
+
+pub async fn collect_plati_for_region(
+    query: &str,
+    store: &StoreConfig,
+    account_region: &str,
+) -> (Vec<Offer>, StoreRunMeta) {
     let t0 = Instant::now();
     let search_term = canonicalize_search_query(query);
     let client = reqwest::Client::builder()
@@ -523,6 +544,7 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
             }
             let c = client.clone();
             let s = sem.clone();
+            let reg = account_region.to_string();
             let mut off_clone = off.clone();
             tasks.push(tokio::spawn(async move {
                 let _p = s.acquire().await.ok();
@@ -539,8 +561,11 @@ pub async fn collect_plati(query: &str, store: &StoreConfig) -> (Vec<Offer>, Sto
                         if let Ok(v) = resp.json::<Value>().await {
                             if let Some(prod) = v.get("product") {
                                 if prod.is_object() {
-                                    let avail =
-                                        apply_digiseller_region_options(&mut off_clone, prod);
+                                    let avail = apply_digiseller_region_options_for_region(
+                                        &mut off_clone,
+                                        prod,
+                                        &reg,
+                                    );
                                     return (off_clone, avail);
                                 }
                             }

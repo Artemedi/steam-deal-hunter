@@ -210,12 +210,17 @@ pub fn sanitize_log(text: &str, max_len: usize) -> String {
 /// ```
 pub fn extract_json_obj(text: &str) -> Result<Value, String> {
     static THINK_RE: OnceLock<Regex> = OnceLock::new();
+    static ORPHAN_THINK_RE: OnceLock<Regex> = OnceLock::new();
     static FENCE_RE: OnceLock<Regex> = OnceLock::new();
     let think_re = THINK_RE.get_or_init(|| Regex::new(r"(?is)<think>.*?</think>").unwrap());
+    let orphan_think_re = ORPHAN_THINK_RE.get_or_init(|| Regex::new(r"(?is)^.*?</think>").unwrap());
     let fence_re =
         FENCE_RE.get_or_init(|| Regex::new(r"(?s)```(?:json)?\s*(\{.*?\})\s*```").unwrap());
 
-    let stripped = think_re.replace_all(text.trim(), "").trim().to_string();
+    let mut stripped = think_re.replace_all(text.trim(), "").trim().to_string();
+    if stripped.to_ascii_lowercase().contains("</think>") {
+        stripped = orphan_think_re.replace(&stripped, "").trim().to_string();
+    }
     let fences: Vec<&str> = fence_re
         .captures_iter(&stripped)
         .filter_map(|c| c.get(1).map(|m| m.as_str()))
@@ -231,6 +236,29 @@ pub fn extract_json_obj(text: &str) -> Result<Value, String> {
         (Some(a), Some(b)) if b > a => &stripped[a..=b],
         _ => &stripped,
     };
+    if let Ok(val) = serde_json::from_str::<Value>(slice) {
+        if val.is_object() {
+            return Ok(val);
+        }
+    }
+    // Fallback: scan `{` boundaries with streaming deserializer to recover from trailing prose or quoted braces.
+    let mut best_any: Option<Value> = None;
+    let mut best_verdicts: Option<Value> = None;
+    for (idx, _) in stripped.match_indices('{') {
+        let mut de = serde_json::Deserializer::from_str(&stripped[idx..]).into_iter::<Value>();
+        if let Some(Ok(val)) = de.next() {
+            if val.is_object() {
+                if val.get("verdicts").is_some() || val.get("games").is_some() {
+                    best_verdicts = Some(val);
+                } else {
+                    best_any = Some(val);
+                }
+            }
+        }
+    }
+    if let Some(v) = best_verdicts.or(best_any) {
+        return Ok(v);
+    }
     let val: Value = serde_json::from_str(slice).map_err(|e| e.to_string())?;
     if !val.is_object() {
         return Err("Top-level JSON is not an object".to_string());

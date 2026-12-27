@@ -113,12 +113,43 @@ class WishlistBatchCheckRequest(BaseModel):
     matcher_mode: str | None = None
 
 
+def _parse_stable_semver(raw: str) -> tuple[int, int, int] | None:
+    s = raw.strip().lstrip("vV").split("+", 1)[0]
+    if "-" in s:
+        return None
+    parts = s.split(".")
+    if len(parts) not in (2, 3):
+        return None
+    try:
+        major = int(parts[0])
+        minor = int(parts[1])
+        patch = int(parts[2]) if len(parts) == 3 else 0
+    except ValueError:
+        return None
+    return (major, minor, patch)
+
+
+def _sanitize_release_url(raw: str | None) -> str:
+    fallback = "https://github.com/Artemedi/steam-deal-hunter/releases"
+    if not raw or not isinstance(raw, str):
+        return fallback
+    p = urlsplit(raw.strip())
+    if (
+        p.scheme == "https"
+        and (p.hostname or "").lower() == "github.com"
+        and p.path.lower().startswith("/artemedi/steam-deal-hunter/")
+    ):
+        return raw.strip()
+    return fallback
+
+
 def create_app(
     db_path: Path | None = None,
     openrouter_client: OpenRouterClient | None = None,
     fx_converter: FxConverter | None = None,
     allowed_hosts: set[str] | None = None,
     log_dir: Path | None = None,
+    enable_update_checker: bool = False,
 ) -> FastAPI:
     if log_dir is not None:
         setup_logging(log_dir=log_dir, attach_uvicorn=True)
@@ -128,12 +159,67 @@ def create_app(
         # Ensure reload worker processes also initialize daily file logging
         setup_logging(attach_uvicorn=True)
 
+    app_version = "0.4.3"
+    update_status: dict[str, Any] = {
+        "current_version": app_version,
+        "latest_version": None,
+        "update_available": False,
+        "release_url": None,
+        "release_name": None,
+        "checked_at": None,
+    }
+
+    async def _poll_github_releases_loop() -> None:
+        import datetime as _dt
+        import httpx as _httpx
+
+        api_url = "https://api.github.com/repos/Artemedi/steam-deal-hunter/releases/latest"
+        while True:
+            try:
+                async with _httpx.AsyncClient(
+                    timeout=5.0,
+                    headers={
+                        "User-Agent": f"steam-deal-hunter/{app_version}",
+                        "Accept": "application/vnd.github+json",
+                    },
+                ) as client:
+                    resp = await client.get(api_url)
+                    if resp.status_code == 200 and len(resp.content) <= 256 * 1024:
+                        data = resp.json()
+                        if not data.get("draft") and not data.get("prerelease"):
+                            tag = str(data.get("tag_name") or "").strip()
+                            cur_t = _parse_stable_semver(app_version)
+                            lat_t = _parse_stable_semver(tag)
+                            if tag and cur_t and lat_t:
+                                avail = lat_t > cur_t
+                                update_status.update(
+                                    {
+                                        "latest_version": tag.lstrip("vV"),
+                                        "update_available": avail,
+                                        "release_url": _sanitize_release_url(data.get("html_url")) if avail else None,
+                                        "release_name": (str(data.get("name") or "").strip() or None),
+                                        "checked_at": _dt.datetime.now(_dt.timezone.utc).isoformat(),
+                                    }
+                                )
+            except Exception as exc:
+                logger.debug("Update check skipped: %s", exc)
+            await asyncio.sleep(3600)
+
     @contextlib.asynccontextmanager
     async def _lifespan(_app: FastAPI):
         ensure_uvicorn_file_logging()
-        yield
+        task = None
+        if enable_update_checker:
+            task = asyncio.create_task(_poll_github_releases_loop())
+        try:
+            yield
+        finally:
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
-    app = FastAPI(title="Steam Deal Hunter", version="0.4.2", lifespan=_lifespan)
+    app = FastAPI(title="Steam Deal Hunter", version=app_version, lifespan=_lifespan)
     db = Database(db_path or DEFAULT_DB_PATH)
     or_client = openrouter_client or OpenRouterClient()
     fx = fx_converter or FxConverter()
@@ -152,6 +238,12 @@ def create_app(
         "test",
         "testserver",
     }
+    env_hosts = os.environ.get("SDH_ALLOWED_HOSTS", "").strip()
+    if env_hosts:
+        for h in env_hosts.split(","):
+            h_clean = h.strip().lower().strip("[]")
+            if h_clean:
+                trusted_hosts.add(h_clean)
     if allowed_hosts:
         trusted_hosts |= {h.strip().lower() for h in allowed_hosts if h.strip()}
 
@@ -250,6 +342,7 @@ def create_app(
         rates, fx_source = await fx.get_rates()
         return {
             "version": app.version,
+            "update_status": dict(update_status),
             "settings": db.get_public_settings().model_dump(),
             "accounts": [a.model_dump() for a in db.list_accounts()],
             "stores": [s.model_dump() for s in db.list_stores()],
@@ -259,6 +352,10 @@ def create_app(
             "fx_rates": rates,
             "fx_source": fx_source,
         }
+
+    @app.get("/api/update-status")
+    async def get_update_status():
+        return dict(update_status)
 
     # ---------- Settings & OpenRouter ----------
     @app.get("/api/settings")

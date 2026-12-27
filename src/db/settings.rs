@@ -290,11 +290,13 @@ impl Database {
         self.get_raw_settings().to_public()
     }
 
-    /// Validate and persist partial settings updates.
+    /// Validate and persist partial settings updates atomically.
     pub fn update_settings(&self, upd: &AppSettingsUpdate) -> Result<AppSettingsPublic, String> {
         {
-            let conn = self.lock_conn()?;
-            apply_settings_update_conn(&conn, upd)?;
+            let mut conn = self.lock_conn()?;
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            apply_settings_update_conn(&tx, upd)?;
+            tx.commit().map_err(|e| e.to_string())?;
         }
         Ok(self.get_public_settings())
     }

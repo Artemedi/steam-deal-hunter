@@ -188,11 +188,12 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
-    /// Copy a saved LLM profile into active settings.
+    /// Copy a saved LLM profile into active settings atomically.
     pub fn activate_llm_profile(&self, profile_id: i64) -> Option<AppSettingsPublic> {
         {
-            let conn = self.lock_conn().ok()?;
-            let row: (String, String, String, String, String, i64) = conn
+            let mut conn = self.lock_conn().ok()?;
+            let tx = conn.transaction().ok()?;
+            let row: (String, String, String, String, String, i64) = tx
                 .query_row(
                     "SELECT api_provider, api_base_url, api_key, model, fallback_models, free_only FROM llm_profiles WHERE id = ?1",
                     params![profile_id],
@@ -209,11 +210,13 @@ impl Database {
                 ("free_only", if row.5 != 0 { "1" } else { "0" }.to_string()),
             ];
             for (k, v) in pairs {
-                let _ = conn.execute(
+                tx.execute(
                     "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
                     params![k, v],
-                );
+                )
+                .ok()?;
             }
+            tx.commit().ok()?;
         }
         Some(self.get_public_settings())
     }

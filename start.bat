@@ -7,13 +7,13 @@ echo Starting Steam Deal Hunter...
 
 if exist "steam-deal-hunter.exe" (
     echo Using standalone Rust binary: steam-deal-hunter.exe
-    "steam-deal-hunter.exe" --host 127.0.0.1 --port 8765 --open %*
+    "steam-deal-hunter.exe" --host 127.0.0.1 --open %*
     goto end
 )
 
 if exist "target\release\steam-deal-hunter.exe" (
     echo Using compiled Rust binary: target\release\steam-deal-hunter.exe
-    "target\release\steam-deal-hunter.exe" --host 127.0.0.1 --port 8765 --open %*
+    "target\release\steam-deal-hunter.exe" --host 127.0.0.1 --open %*
     goto end
 )
 
@@ -21,7 +21,7 @@ echo Rust binary not found; falling back to Python backend...
 
 where uv >nul 2>nul
 if %errorlevel%==0 (
-    uv run python run.py --host 127.0.0.1 --port 8765 --open %*
+    uv run python run.py --host 127.0.0.1 --open %*
     goto end
 )
 
@@ -53,7 +53,7 @@ if errorlevel 1 goto fail
 type nul > ".venv\.installed"
 
 :run_app
-".venv\Scripts\python.exe" run.py --host 127.0.0.1 --port 8765 --open %*
+".venv\Scripts\python.exe" run.py --host 127.0.0.1 --open %*
 
 :end
 if errorlevel 1 goto fail

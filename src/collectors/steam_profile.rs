@@ -378,7 +378,10 @@ pub async fn fetch_steam_wishlist(
                         let bpo = &it["best_purchase_option"];
                         let price_rub = bpo
                             .get("final_price_in_cents")
-                            .and_then(Value::as_f64)
+                            .and_then(|v| {
+                                v.as_f64()
+                                    .or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()))
+                            })
                             .and_then(|c| {
                                 let curr = detect_currency_from_formatted(
                                     bpo.get("formatted_final_price")

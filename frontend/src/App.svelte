@@ -28,8 +28,17 @@
 
   // ---------- Global Reactive State (Svelte 5 Runes) ----------
   let loadingBoot = $state(true);
+  let bootError = $state('');
   let activeView = $state('search'); // 'search' | 'wishlist' | 'accounts' | 'stores' | 'settings'
-  let theme = $state(localStorage.getItem('sdh_theme') || 'dark');
+  let theme = $state(
+    (() => {
+      try {
+        return localStorage.getItem('sdh_theme') === 'light' ? 'light' : 'dark';
+      } catch {
+        return 'dark';
+      }
+    })()
+  );
   let customPalettes = $state({
     dark: loadSavedPalette('dark'),
     light: loadSavedPalette('light'),
@@ -39,7 +48,7 @@
   let toastTimer = null;
 
   // Bootstrap Data
-  let appVersion = $state('0.4.2');
+  let appVersion = $state('0.4.3');
   let updateStatus = $state(null);
   let settings = $state({
     has_api_key: false,
@@ -100,6 +109,7 @@
   let wlBatchTotal = $state(0);
   let wlStopRequested = $state(false);
   let wlImporting = $state(false);
+  let checkingWlIds = $state([]);
   let wlAbortController = null;
 
   // Account Form State
@@ -117,6 +127,7 @@
   };
   let accForm = $state({ ...EMPTY_ACC });
   let accBusyId = $state(null);
+  let savingAccount = $state(false);
   let accNameError = $state('');
 
   // Store Modal State
@@ -239,13 +250,25 @@
           ? ((b.last_steam_price_rub - b.last_best_price_rub) / b.last_steam_price_rub) * 100
           : -999999;
         if (Math.abs(pb - pa) > 0.01) return pb - pa;
-        const sa = a.last_steam_price_rub && a.last_best_price_rub ? a.last_steam_price_rub - a.last_best_price_rub : -999999;
-        const sb = b.last_steam_price_rub && b.last_best_price_rub ? b.last_steam_price_rub - b.last_best_price_rub : -999999;
+        const sa =
+          a.last_steam_price_rub > 0 && a.last_best_price_rub != null
+            ? a.last_steam_price_rub - a.last_best_price_rub
+            : -999999;
+        const sb =
+          b.last_steam_price_rub > 0 && b.last_best_price_rub != null
+            ? b.last_steam_price_rub - b.last_best_price_rub
+            : -999999;
         return sb - sa;
       }
       if (wlSort === 'savings_desc') {
-        const sa = a.last_steam_price_rub && a.last_best_price_rub ? a.last_steam_price_rub - a.last_best_price_rub : -999999;
-        const sb = b.last_steam_price_rub && b.last_best_price_rub ? b.last_steam_price_rub - b.last_best_price_rub : -999999;
+        const sa =
+          a.last_steam_price_rub > 0 && a.last_best_price_rub != null
+            ? a.last_steam_price_rub - a.last_best_price_rub
+            : -999999;
+        const sb =
+          b.last_steam_price_rub > 0 && b.last_best_price_rub != null
+            ? b.last_steam_price_rub - b.last_best_price_rub
+            : -999999;
         return sb - sa;
       }
       return (b.id || 0) - (a.id || 0);
@@ -383,6 +406,7 @@
 
   async function loadBootstrap() {
     loadingBoot = true;
+    bootError = '';
     try {
       const data = await api('/api/bootstrap');
       if (data.version) appVersion = data.version;
@@ -402,6 +426,7 @@
       matcherMode = settings.default_matcher_mode || 'hybrid_all';
       syncSettingsForm(settings);
     } catch (err) {
+      bootError = err.message || 'Не удалось связаться с локальным сервером.';
       showToast(`Ошибка загрузки: ${err.message}`, 'err');
     } finally {
       loadingBoot = false;
@@ -506,6 +531,7 @@
     }
     const seq = ++searchSeq;
     searching = false;
+    searchError = '';
     try {
       const res = await api(`/api/history/${id}`);
       if (seq !== searchSeq) return;
@@ -654,6 +680,8 @@
   }
 
   async function checkSingleWishlist(item, mode = null, signal = undefined, opts = {}) {
+    if (checkingWlIds.includes(item.id)) return null;
+    checkingWlIds = [...checkingWlIds, item.id];
     try {
       const q = mode ? `?matcher_mode=${encodeURIComponent(mode)}` : '';
       const res = await api(`/api/wishlist/${item.id}/check${q}`, { method: 'POST', signal });
@@ -671,6 +699,8 @@
         showToast(`${item.query}: ${err.message}`, 'err');
       }
       return null;
+    } finally {
+      checkingWlIds = checkingWlIds.filter((id) => id !== item.id);
     }
   }
 
@@ -853,6 +883,7 @@
   }
 
   async function saveAccount() {
+    if (savingAccount) return;
     accNameError = '';
     if (!accForm.name.trim()) {
       const autoName = deriveNameFromSteamUrl(accForm.steam_profile_url, accForm.region);
@@ -863,6 +894,7 @@
         return;
       }
     }
+    savingAccount = true;
     try {
       if (accForm.id) {
         await api(`/api/accounts/${accForm.id}`, { method: 'PUT', body: accForm });
@@ -876,6 +908,8 @@
       resetAccForm();
     } catch (err) {
       showToast(err.message, 'err');
+    } finally {
+      savingAccount = false;
     }
   }
 
@@ -1270,14 +1304,26 @@
           </div>
         </div>
 
-        <button
-          type="button"
-          class="ed-btn !py-1 !px-2 text-xs lg:hidden"
-          onclick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-          title="Переключить тему"
-        >
-          {theme === 'dark' ? '☀' : '☾'}
-        </button>
+        <div class="flex items-center gap-1.5 lg:hidden shrink-0">
+          <button
+            type="button"
+            class="ed-btn !py-1 !px-2 text-xs"
+            onclick={toggleSidebarDrawer}
+            title="Палитра, курсы ЦБ и командная палитра"
+            aria-label="Открыть палитру и курсы ЦБ"
+          >
+            ⚙
+          </button>
+          <button
+            type="button"
+            class="ed-btn !py-1 !px-2 text-xs"
+            onclick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+            title="Переключить тему"
+            aria-label="Переключить тему"
+          >
+            {theme === 'dark' ? '☀' : '☾'}
+          </button>
+        </div>
       </div>
 
       <!-- Vertical Navigation Tabs -->
@@ -1318,7 +1364,7 @@
     </div>
 
     <!-- Sidebar Bottom: Clean Collapsed Drawer ("Ящик стола") + Theme Toggle -->
-    <div class="hidden lg:flex flex-col gap-2 pt-3" style="border-top: 1px solid var(--border)">
+    <div class="{sidebarDrawerOpen ? 'flex' : 'hidden lg:flex'} flex-col gap-2 pt-3" style="border-top: 1px solid var(--border)">
       {#if sidebarDrawerOpen}
         <div class="flex flex-col gap-2.5 pb-1">
           <PaletteCustomizer
@@ -1372,7 +1418,7 @@
         </div>
       {/if}
 
-      <div class="flex items-center justify-between gap-1.5">
+      <div class="hidden lg:flex items-center justify-between gap-1.5">
         <button
           type="button"
           class="ed-btn !py-1.5 !px-2.5 text-[11.5px] flex-1 !justify-between"
@@ -1387,6 +1433,7 @@
           class="ed-btn !py-1.5 !px-2.5 text-xs shrink-0"
           onclick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
           title="Переключить тему"
+          aria-label="Переключить тему"
         >
           {theme === 'dark' ? '☀' : '☾'}
         </button>
@@ -1414,8 +1461,20 @@
   <!-- MAIN EDITORIAL STAGE -->
   <main class="editorial-stage">
     <div class="stage-inner flex flex-col gap-5">
+      <!-- Bootstrap Error Retry Banner -->
+      {#if !loadingBoot && bootError}
+        <div class="ed-card p-3.5 flex flex-wrap items-center justify-between gap-3" style="border-color: var(--rose-bd); background: var(--rose-soft);" role="alert">
+          <div class="text-xs font-semibold" style="color: var(--rose)">
+            Ошибка загрузки данных сервера: {bootError}
+          </div>
+          <button type="button" class="ed-btn text-xs" onclick={loadBootstrap}>
+            ↻ Повторить
+          </button>
+        </div>
+      {/if}
+
       <!-- Quick Onboarding LLM Key Banner -->
-      {#if !loadingBoot && !llmReady && !bannerDismissed}
+      {#if !loadingBoot && !bootError && !llmReady && !bannerDismissed}
         <div class="ed-card ed-card-amber p-3.5 flex flex-wrap items-center justify-between gap-3">
           <div class="flex flex-col gap-0.5 max-w-xl">
             <div class="text-xs font-bold flex items-center gap-2">
@@ -2147,7 +2206,7 @@
                     {#each filteredWishlist as item (item.id)}
                       <tr
                         class="transition-colors"
-                        style="border-bottom: 1px solid var(--border); {item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub ? 'background: var(--ok-soft);' : ''}"
+                        style="border-bottom: 1px solid var(--border); {item.target_price_rub && item.last_best_price_rub != null && item.last_best_price_rub <= item.target_price_rub ? 'background: var(--ok-soft);' : ''}"
                       >
                         <td class="py-2.5 pr-3 align-middle">
                           <div class="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -2167,7 +2226,7 @@
                                 ✓ Есть
                               </span>
                             {/if}
-                            {#if item.target_price_rub && item.last_best_price_rub && item.last_best_price_rub <= item.target_price_rub}
+                            {#if item.target_price_rub && item.last_best_price_rub != null && item.last_best_price_rub <= item.target_price_rub}
                               <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0" style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);">
                                 ЦЕЛЬ
                               </span>
@@ -2276,14 +2335,26 @@
                         <td class="py-2.5 pl-2 align-middle text-right whitespace-nowrap">
                           <div class="inline-flex items-center gap-1">
                             {#if safeExternalUrl(item.last_best_url)}
-                              <a href={safeExternalUrl(item.last_best_url)} target="_blank" rel="noopener noreferrer" class="ed-btn !py-1 !px-1.5 text-xs">
+                              <a href={safeExternalUrl(item.last_best_url)} target="_blank" rel="noopener noreferrer" class="ed-btn !py-1 !px-1.5 text-xs" aria-label={`Открыть предложение для ${item.query}`}>
                                 ↗
                               </a>
                             {/if}
-                            <button type="button" class="ed-btn !py-1 !px-1.5 text-xs" disabled={wlBatchRunning} onclick={() => checkSingleWishlist(item)}>
-                              ↻
+                            <button
+                              type="button"
+                              class="ed-btn !py-1 !px-1.5 text-xs"
+                              disabled={wlBatchRunning || checkingWlIds.includes(item.id)}
+                              onclick={() => checkSingleWishlist(item)}
+                              aria-label={`Проверить цену ${item.query}`}
+                            >
+                              {checkingWlIds.includes(item.id) ? '…' : '↻'}
                             </button>
-                            <button type="button" class="ed-btn ed-btn-rose !py-1 !px-1.5 text-xs" disabled={wlBatchRunning} onclick={() => removeWishlistItem(item.id)}>
+                            <button
+                              type="button"
+                              class="ed-btn ed-btn-rose !py-1 !px-1.5 text-xs"
+                              disabled={wlBatchRunning || checkingWlIds.includes(item.id)}
+                              onclick={() => removeWishlistItem(item.id)}
+                              aria-label={`Удалить ${item.query} из вишлиста`}
+                            >
                               ✕
                             </button>
                           </div>
@@ -3052,8 +3123,12 @@
     initialStore={editingStore}
     onClose={() => (storeModalOpen = false)}
     onSaved={async () => {
-      stores = await api('/api/stores');
-      showToast('Площадка сохранена');
+      try {
+        stores = await api('/api/stores');
+        showToast('Площадка сохранена');
+      } catch (err) {
+        showToast(`Площадка сохранена, но список не обновился: ${err.message}`, 'err');
+      }
     }}
     onDeleted={(deleted) => {
       stores = stores.filter((s) => s.id !== deleted.id);

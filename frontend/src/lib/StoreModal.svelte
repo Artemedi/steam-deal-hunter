@@ -58,6 +58,7 @@
       showManualPaste = false;
       analyzing = false;
       testing = false;
+      saving = false;
       deleting = false;
       analyzeReport = null;
       testResult = null;
@@ -199,6 +200,7 @@
   }
 
   async function saveStore() {
+    const seq = modalSession;
     saving = true;
     errorMsg = '';
     try {
@@ -216,12 +218,14 @@
           body: payload,
         });
       }
-      onSaved(saved);
-      onClose();
+      if (seq === modalSession && open) {
+        await onSaved(saved);
+        onClose();
+      }
     } catch (err) {
-      errorMsg = err.message;
+      if (seq === modalSession && open) errorMsg = err.message;
     } finally {
-      saving = false;
+      if (seq === modalSession) saving = false;
     }
   }
 
@@ -231,18 +235,21 @@
       ? `Удалить встроенную площадку «${initialStore.name}»? Её можно будет вернуть кнопкой «Восстановить встроенные».`
       : `Удалить площадку «${initialStore.name}»?`;
     if (!window.confirm(msg)) return;
+    const seq = modalSession;
     deleting = true;
     errorMsg = '';
     try {
       await api(`/api/stores/${encodeURIComponent(initialStore.id)}`, {
         method: 'DELETE',
       });
-      onDeleted(initialStore);
-      onClose();
+      if (seq === modalSession && open) {
+        onDeleted(initialStore);
+        onClose();
+      }
     } catch (err) {
-      errorMsg = err.message;
+      if (seq === modalSession && open) errorMsg = err.message;
     } finally {
-      deleting = false;
+      if (seq === modalSession) deleting = false;
     }
   }
 </script>

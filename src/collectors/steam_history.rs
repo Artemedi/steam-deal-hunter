@@ -89,43 +89,59 @@ impl SteamHistoryClient {
                 entry = stale_entry;
             } else {
                 let _p = self.sem.acquire().await.ok();
-                let resp = self
-                    .client
-                    .post(AUGMENTED_STEAM_URL)
-                    .json(
-                        &json!({"country": cc, "apps": [app_id], "shops": [61], "voucher": false}),
-                    )
-                    .send()
-                    .await;
-                match resp {
-                    Ok(r) if r.status().as_u16() == 429 => {
-                        *self.rate_limited_until.lock().await =
-                            Some(Instant::now() + RATE_LIMIT_COOLDOWN);
-                        log_msg(
-                            LogLevel::Warning,
-                            "deal_hunter.steam_history",
-                            &format!("Augmented Steam API HTTP 429 for app_id={app_id} cc={cc}"),
-                        );
-                        entry = stale_entry;
-                    }
-                    Ok(r) if r.status().is_success() => {
-                        let key = format!("app/{app_id}");
-                        let raw = r
-                            .json::<Value>()
-                            .await
-                            .ok()
-                            .and_then(|v| v["prices"].get(&key).cloned())
-                            .filter(Value::is_object);
-                        if let Some(e) = raw {
-                            if let Some(d) = db {
-                                d.set_steam_history_cache(app_id, cc, &e);
-                            }
-                            entry = Some(e);
-                        } else {
+                let cooling_after = self
+                    .rate_limited_until
+                    .lock()
+                    .await
+                    .is_some_and(|until| Instant::now() < until);
+                if cooling_after {
+                    log_msg(
+                        LogLevel::Debug,
+                        "deal_hunter.steam_history",
+                        &format!(
+                            "Augmented Steam skipped after queue (429 cooldown) app_id={app_id} cc={cc}"
+                        ),
+                    );
+                    entry = stale_entry;
+                } else {
+                    let resp = self
+                        .client
+                        .post(AUGMENTED_STEAM_URL)
+                        .json(&json!({"country": cc, "apps": [app_id], "shops": [61], "voucher": false}))
+                        .send()
+                        .await;
+                    match resp {
+                        Ok(r) if r.status().as_u16() == 429 => {
+                            *self.rate_limited_until.lock().await =
+                                Some(Instant::now() + RATE_LIMIT_COOLDOWN);
+                            log_msg(
+                                LogLevel::Warning,
+                                "deal_hunter.steam_history",
+                                &format!(
+                                    "Augmented Steam API HTTP 429 for app_id={app_id} cc={cc}"
+                                ),
+                            );
                             entry = stale_entry;
                         }
+                        Ok(r) if r.status().is_success() => {
+                            let key = format!("app/{app_id}");
+                            let raw = r
+                                .json::<Value>()
+                                .await
+                                .ok()
+                                .and_then(|v| v["prices"].get(&key).cloned())
+                                .filter(Value::is_object);
+                            if let Some(e) = raw {
+                                if let Some(d) = db {
+                                    d.set_steam_history_cache(app_id, cc, &e);
+                                }
+                                entry = Some(e);
+                            } else {
+                                entry = stale_entry;
+                            }
+                        }
+                        _ => entry = stale_entry,
                     }
-                    _ => entry = stale_entry,
                 }
             }
         }
