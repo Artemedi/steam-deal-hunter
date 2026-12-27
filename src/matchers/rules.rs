@@ -843,14 +843,27 @@ pub fn evaluate_offer_deterministic(
             format!("low_similarity:{:.0}", tsr.max(ratio)),
         );
     }
-    if qc.split_whitespace().count() == 1 && fuzz_token_sort_ratio(&qc, &tc_cmp) < 72.0 {
-        return reject_verdict(
-            &offer.offer_id,
-            "deterministic",
-            "other",
-            "other",
-            "different_game_title".into(),
-        );
+    if qc.split_whitespace().count() == 1 {
+        let q_len = qc.chars().count();
+        let q_latin = qc.chars().all(|c| c.is_ascii_alphanumeric());
+        let q_cyr = qc
+            .chars()
+            .all(|c| ('\u{0400}'..='\u{04FF}').contains(&c) || c.is_ascii_digit());
+        let tc_has_latin = tc_cmp.chars().any(|c| c.is_ascii_alphabetic());
+        let tc_has_cyr = tc_cmp
+            .chars()
+            .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+        let same_script = (q_latin && tc_has_latin) || (q_cyr && tc_has_cyr);
+        let exact_tok = tc_cmp.split_whitespace().any(|t| t == qc);
+        if (same_script && q_len >= 4 && !exact_tok) || fuzz_token_sort_ratio(&qc, &tc_cmp) < 72.0 {
+            return reject_verdict(
+                &offer.offer_id,
+                "deterministic",
+                "other",
+                "other",
+                "different_game_title".into(),
+            );
+        }
     }
     let q_sig: Vec<&str> = qc
         .split_whitespace()
@@ -862,7 +875,18 @@ pub fn evaluate_offer_deterministic(
         let tc_toks: Vec<&str> = tc_cmp.split_whitespace().collect();
         let matched = q_sig
             .iter()
-            .filter(|qt| tc_toks.iter().any(|tt| fuzz_ratio(qt, tt) >= 82.0))
+            .filter(|qt| {
+                let qlen = qt.chars().count();
+                tc_toks.iter().any(|tt| {
+                    if *tt == **qt {
+                        true
+                    } else if qlen <= 4 {
+                        false
+                    } else {
+                        fuzz_ratio(qt, tt) >= 86.0
+                    }
+                })
+            })
             .count();
         if (matched as f64 / q_sig.len() as f64) < 0.74 {
             return reject_verdict(

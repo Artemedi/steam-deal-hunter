@@ -610,6 +610,7 @@ impl DealHunterService {
                 let ru_excl_re = RU_EXCL_CHECK.get_or_init(|| {
                     Regex::new(r"(?i)кроме\s+(?:рф|россии|ру\b)|без\s+(?:рф|россии)|не\s+для\s+(?:рф|россии)|недоступн\w*\s+(?:в|для)\s+(?:рф|россии)|excl(?:uding|\.)?\s*(?:ru|russia|рф)|\b(?:krome|bez)[-_]rf\b").unwrap()
                 });
+                let mut partial_fallback_count = 0usize;
                 for o in &llm_candidates {
                     let v = if let Some(mut vc) = llm_verdicts.get(&o.offer_id).cloned() {
                         let clean_desc = bonus_footer_re()
@@ -718,9 +719,24 @@ impl DealHunterService {
                         }
                         vc
                     } else {
+                        partial_fallback_count += 1;
                         evaluate_offer_deterministic(&query, o, Some(is_dlc_query))
                     };
                     verdict_map.insert(o.offer_id.clone(), v);
+                }
+                if partial_fallback_count > 0 && llm_errors > 0 {
+                    let err_txt = sanitize_log(llm_meta.error.as_deref().unwrap_or("ошибка"), 200);
+                    notice = Some(format!(
+                        "LLM ответила не на все батчи ({err_txt}). Для {partial_fallback_count} предложений применён локальный детерминированный фильтр."
+                    ));
+                    log_msg(
+                        LogLevel::Warning,
+                        "deal_hunter.service",
+                        &format!(
+                            "Search partial LLM fallback ({partial_fallback_count} offers): {err_txt}"
+                        ),
+                    );
+                    effective_matcher = format!("{effective_matcher}+partial_fallback");
                 }
             } else {
                 let err_txt = sanitize_log(llm_meta.error.as_deref().unwrap_or("ошибка"), 240);

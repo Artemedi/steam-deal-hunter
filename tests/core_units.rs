@@ -908,3 +908,42 @@ fn test_distill_prefix_currency_skeleton_and_main_excerpt() {
     );
     assert!(d_skel.dom_excerpt.contains("description-price placeholder"));
 }
+
+#[test]
+fn test_single_word_exact_token_and_token_alignment() {
+    let mk = |title: &str| Offer {
+        offer_id: "store:1".into(),
+        source: "ggsel_2".into(),
+        title: title.into(),
+        description: "Steam Key RU/CIS".into(),
+        price_rub: Some(515.0),
+        url: "https://example.com/item/1".into(),
+        ..Default::default()
+    };
+
+    // Single-word collisions must be rejected deterministically (Witchfire != Witchspire)
+    let v_ws = evaluate_offer_deterministic("Witchfire", &mk("Witchspire (PC)"), Some(false));
+    assert!(!v_ws.is_valid_steam_game);
+    assert_eq!(v_ws.reason, "different_game_title");
+
+    let v_terr = evaluate_offer_deterministic(
+        "Terraria",
+        &mk("Terrain of Magical Expertise (PC)"),
+        Some(false),
+    );
+    assert!(!v_terr.is_valid_steam_game);
+
+    let v_hades = evaluate_offer_deterministic("Hades", &mk("Shades (PC)"), Some(false));
+    assert!(!v_hades.is_valid_steam_game);
+    assert_eq!(v_hades.reason, "different_game_title");
+
+    // Exact single-word match still passes
+    let v_ok =
+        evaluate_offer_deterministic("Witchfire", &mk("Witchfire Steam Gift RU/CIS"), Some(false));
+    assert!(v_ok.is_valid_steam_game);
+
+    // Multi-word short-token alignment rejects 1-char different short words (God != Gold)
+    let v_gow =
+        evaluate_offer_deterministic("God of War", &mk("Gold of War Steam Key"), Some(false));
+    assert!(!v_gow.is_valid_steam_game);
+}
