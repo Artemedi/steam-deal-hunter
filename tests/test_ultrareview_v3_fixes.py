@@ -94,7 +94,7 @@ async def test_ur3_2_single_model_429_retry_and_empty_timeout_message():
     )
     assert verdicts2 == {}
     assert "ReadTimeout" in (meta2.get("error") or "")
-    assert "timeout>65s" in (meta2.get("error") or "")
+    assert "timeout>20s" in (meta2.get("error") or "")
 
 
 def test_ur3_5_ur3_6_ur3_12_profile_key_inherit_manual_wl_and_import_limits(tmp_path: Path):

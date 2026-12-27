@@ -528,9 +528,13 @@ class OpenRouterClient:
         free_only: bool = True,
         base_url: str = OPENROUTER_BASE,
         steam_reference: dict[str, Any] | None = None,
+        budget_secs: float | None = None,
     ) -> tuple[dict[str, OfferVerdict], dict[str, Any]]:
         if not offers:
             return {}, {"calls": 0, "retries_429": 0, "errors": 0, "models_used": [], "latency_ms": 0.0}
+        norm_base = normalize_base_url(base_url)
+        default_budget = 60.0 if is_local_url(norm_base) else 28.0
+        total_budget = max(2.0, min(budget_secs, default_budget) if budget_secs is not None else default_budget)
         if len(offers) <= MAX_OFFERS_PER_LLM_CALL:
             return await self._evaluate_offers_single_call(
                 query=query,
@@ -541,13 +545,19 @@ class OpenRouterClient:
                 free_only=free_only,
                 base_url=base_url,
                 steam_reference=steam_reference,
+                budget_secs=total_budget,
             )
+        overall_started = time.perf_counter()
         merged: dict[str, OfferVerdict] = {}
         calls = retries_429 = errors = 0
         models_used: list[str] = []
         latency_ms = 0.0
         last_err: str | None = None
         for i in range(0, len(offers), MAX_OFFERS_PER_LLM_CALL):
+            remaining = total_budget - (time.perf_counter() - overall_started)
+            if remaining < 1.5:
+                last_err = f"LLM budget ({total_budget:.0f}s) exceeded"
+                break
             chunk = offers[i : i + MAX_OFFERS_PER_LLM_CALL]
             cv, cm = await self._evaluate_offers_single_call(
                 query=query,
@@ -558,6 +568,7 @@ class OpenRouterClient:
                 free_only=free_only,
                 base_url=base_url,
                 steam_reference=steam_reference,
+                budget_secs=remaining,
             )
             merged.update(cv)
             calls += int(cm.get("calls") or 0)
@@ -723,6 +734,7 @@ class OpenRouterClient:
         free_only: bool = True,
         base_url: str = OPENROUTER_BASE,
         steam_reference: dict[str, Any] | None = None,
+        budget_secs: float | None = None,
     ) -> tuple[dict[str, OfferVerdict], dict[str, Any]]:
         if not offers:
             return {}, {"calls": 0, "retries_429": 0, "errors": 0, "models_used": [], "latency_ms": 0.0}
@@ -763,6 +775,7 @@ class OpenRouterClient:
             free_only=free_only,
             base_url=base_url,
             log_label=_sanitize_log(query, 120),
+            budget_secs=budget_secs,
         )
         verdicts: dict[str, OfferVerdict] = {}
         for item in raw_items:
@@ -793,6 +806,7 @@ class OpenRouterClient:
         free_only: bool,
         base_url: str,
         log_label: str,
+        budget_secs: float | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         norm_base = normalize_base_url(base_url)
         is_or = is_openrouter_url(norm_base)
@@ -810,29 +824,54 @@ class OpenRouterClient:
                     "error": "Включён режим 'Только :free', но ни одной бесплатной модели не указано.",
                 }
 
+        started = time.perf_counter()
+        is_local = is_local_url(norm_base)
+        default_deadline = 60.0 if is_local else 28.0
+        chain_deadline_s = max(1.0, min(budget_secs, default_deadline) if budget_secs is not None else default_deadline)
+        attempt_timeout = min(self.timeout, 45.0 if is_local else 20.0, chain_deadline_s)
+
         if is_or:
             try:
-                await self.list_models(free_only=free_only, base_url=norm_base, api_key=api_key)
+                rem = min(5.0, max(1.0, chain_deadline_s - (time.perf_counter() - started)))
+                await asyncio.wait_for(
+                    self.list_models(free_only=free_only, base_url=norm_base, api_key=api_key),
+                    timeout=rem,
+                )
             except Exception:
                 pass
 
         headers = self._build_headers(api_key, norm_base)
-        started = time.perf_counter()
         calls = retries_429 = errors = 0
         models_used: list[str] = []
         last_err: str | None = None
-        is_local = is_local_url(norm_base)
-        attempt_timeout = self.timeout if is_local else min(self.timeout, 65.0)
-        chain_deadline_s = 180.0 if is_local else 90.0
 
-        async with self._get_llm_sem(is_local):
+        sem = self._get_llm_sem(is_local)
+        sem_rem = max(0.1, chain_deadline_s - (time.perf_counter() - started))
+        try:
+            await asyncio.wait_for(sem.acquire(), timeout=sem_rem)
+        except Exception:
+            return [], {
+                "calls": 0,
+                "retries_429": 0,
+                "errors": 1,
+                "models_used": [],
+                "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+                "error": f"LLM queue deadline ({chain_deadline_s:.0f}s) exceeded before request",
+            }
+        try:
             async with httpx.AsyncClient(timeout=attempt_timeout, headers=headers, transport=self._transport) as client:
+                deadline_hit = False
                 for mid_idx, mid in enumerate(chain):
-                    max_attempts = 3 if len(chain) == 1 else 2
+                    if deadline_hit:
+                        break
+                    max_attempts = 2 if len(chain) == 1 else 1
                     for attempt in range(max_attempts):
-                        if (time.perf_counter() - started) > chain_deadline_s and calls > 0:
-                            last_err = f"Chain deadline ({chain_deadline_s}s) exceeded"
+                        remaining = chain_deadline_s - (time.perf_counter() - started)
+                        if remaining <= 0.5:
+                            last_err = f"Chain deadline ({chain_deadline_s:.0f}s) exceeded"
+                            deadline_hit = True
                             break
+                        req_timeout = min(attempt_timeout, remaining)
                         calls += 1
                         body = self._build_body(
                             mid,
@@ -850,7 +889,7 @@ class OpenRouterClient:
                             log_label,
                         )
                         try:
-                            resp = await client.post(f"{norm_base}/chat/completions", json=body)
+                            resp = await client.post(f"{norm_base}/chat/completions", json=body, timeout=req_timeout)
                             if resp.status_code == 400 and (
                                 "response_format" in body or "temperature" in body or "reasoning" in body
                             ):
@@ -859,36 +898,42 @@ class OpenRouterClient:
                                 body_retry.pop("reasoning", None)
                                 if "temperature" in resp.text.lower():
                                     body_retry.pop("temperature", None)
-                                if body_retry != body:
+                                rem_retry = chain_deadline_s - (time.perf_counter() - started)
+                                if body_retry != body and rem_retry > 1.0:
                                     logger.debug("LLM %s returned 400; retrying with adjusted params", mid)
-                                    resp = await client.post(f"{norm_base}/chat/completions", json=body_retry)
+                                    resp = await client.post(
+                                        f"{norm_base}/chat/completions",
+                                        json=body_retry,
+                                        timeout=min(attempt_timeout, rem_retry),
+                                    )
                             if resp.status_code in (429, 503):
                                 reason_lbl = "429 rate limited" if resp.status_code == 429 else "503 model busy"
                                 last_err = f"{reason_lbl} on {mid}"
                                 has_more_same = (attempt + 1) < max_attempts
                                 has_more_chain = (mid_idx + 1) < len(chain)
                                 if has_more_same:
-                                    if resp.status_code == 429:
-                                        retries_429 += 1
                                     delay_s = _parse_retry_after(
                                         resp,
-                                        default_s=(1.0 if resp.status_code == 429 else 2.0) * (2 ** attempt),
-                                        cap_s=12.0 if resp.status_code == 503 else 6.0,
+                                        default_s=1.0 if resp.status_code == 429 else 1.5,
+                                        cap_s=3.0 if resp.status_code == 503 else 2.0,
                                     )
-                                    logger.warning(
-                                        "LLM %s on %s; retrying same model in %.1fs (%d/%d)",
-                                        reason_lbl,
-                                        mid,
-                                        delay_s,
-                                        attempt + 1,
-                                        max_attempts,
-                                    )
-                                    await asyncio.sleep(delay_s)
-                                    continue
+                                    if (time.perf_counter() - started) + delay_s + 2.0 < chain_deadline_s:
+                                        if resp.status_code == 429:
+                                            retries_429 += 1
+                                        logger.warning(
+                                            "LLM %s on %s; retrying same model in %.1fs (%d/%d)",
+                                            reason_lbl,
+                                            mid,
+                                            delay_s,
+                                            attempt + 1,
+                                            max_attempts,
+                                        )
+                                        await asyncio.sleep(delay_s)
+                                        continue
                                 models_used.append(mid)
                                 if has_more_chain:
                                     logger.warning("LLM %s on %s; trying fallback", reason_lbl, mid)
-                                    await asyncio.sleep(0.5)
+                                    await asyncio.sleep(0.3)
                                 else:
                                     logger.warning("LLM %s on %s; no retries remaining", reason_lbl, mid)
                                 break
@@ -934,6 +979,8 @@ class OpenRouterClient:
                             last_err = f"{type(exc).__name__} on {mid}: {exc_detail}"
                             logger.warning("LLM exception on %s: %s: %s", mid, type(exc).__name__, exc_detail)
                             break
+        finally:
+            sem.release()
 
         logger.error("LLM evaluate_offers failed across all models (%s): %s", models_used, last_err)
         return [], {
@@ -972,7 +1019,7 @@ class OpenRouterClient:
         started = time.perf_counter()
         last_err: str | None = None
         is_local = is_local_url(norm_base)
-        suggest_timeout = self.timeout if is_local else min(self.timeout, 65.0)
+        suggest_timeout = min(self.timeout, 45.0) if is_local else min(self.timeout, 25.0)
 
         async with self._get_llm_sem(is_local):
             async with httpx.AsyncClient(timeout=suggest_timeout, headers=headers, transport=self._transport) as client:

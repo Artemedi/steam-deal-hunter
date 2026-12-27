@@ -177,6 +177,15 @@ impl DealHunterService {
 
     /// Full multi-store search, LLM/deterministic classification, Steam baseline & history low.
     pub async fn search(&self, req: &SearchRequest) -> SearchResponse {
+        self.search_with_llm_budget(req, None).await
+    }
+
+    /// Full multi-store search with an optional hard LLM time budget (seconds) before deterministic fallback.
+    pub async fn search_with_llm_budget(
+        &self,
+        req: &SearchRequest,
+        llm_budget_secs: Option<f64>,
+    ) -> SearchResponse {
         let prep = self.prepare_search(req).await;
         let acc_steam_row = prep.steam_regional.iter().find(|r| {
             r.available && r.price_rub.is_some() && r.region.eq_ignore_ascii_case(prep.acc_cc)
@@ -206,7 +215,7 @@ impl DealHunterService {
             {
                 Some(
                     self.openrouter
-                        .evaluate_offers(
+                        .evaluate_offers_with_budget(
                             &prep.query,
                             &prep.llm_candidates,
                             &prep.raw_settings.api_key,
@@ -215,6 +224,7 @@ impl DealHunterService {
                             prep.raw_settings.free_only,
                             &prep.raw_settings.api_base_url,
                             prep.steam_ref.clone(),
+                            llm_budget_secs,
                         )
                         .await,
                 )

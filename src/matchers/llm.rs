@@ -486,10 +486,44 @@ impl OpenRouterClient {
         base_url: &str,
         steam_reference: Option<Value>,
     ) -> (HashMap<String, OfferVerdict>, LlmMeta) {
+        self.evaluate_offers_with_budget(
+            query,
+            offers,
+            api_key,
+            model,
+            fallback_models,
+            free_only,
+            base_url,
+            steam_reference,
+            None,
+        )
+        .await
+    }
+
+    /// Evaluate offers with an optional hard total time budget (seconds) across all chunks.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn evaluate_offers_with_budget(
+        &self,
+        query: &str,
+        offers: &[Offer],
+        api_key: &str,
+        model: &str,
+        fallback_models: &[String],
+        free_only: bool,
+        base_url: &str,
+        steam_reference: Option<Value>,
+        budget_secs: Option<f64>,
+    ) -> (HashMap<String, OfferVerdict>, LlmMeta) {
         if offers.is_empty() {
             return (HashMap::new(), LlmMeta::default());
         }
         const MAX_OFFERS_PER_CALL: usize = 15;
+        let norm_base = normalize_base_url(Some(base_url));
+        let default_budget = if is_local_url(&norm_base) { 60.0 } else { 28.0 };
+        let total_budget = budget_secs
+            .map(|b| b.min(default_budget))
+            .unwrap_or(default_budget)
+            .max(2.0);
         if offers.len() <= MAX_OFFERS_PER_CALL {
             return self
                 .evaluate_offers_single_call(
@@ -501,12 +535,19 @@ impl OpenRouterClient {
                     free_only,
                     base_url,
                     steam_reference,
+                    Some(total_budget),
                 )
                 .await;
         }
+        let overall_t0 = Instant::now();
         let mut merged_verdicts = HashMap::new();
         let mut merged_meta = LlmMeta::default();
         for chunk in offers.chunks(MAX_OFFERS_PER_CALL) {
+            let remaining = total_budget - overall_t0.elapsed().as_secs_f64();
+            if remaining < 1.5 {
+                merged_meta.error = Some(format!("LLM budget ({total_budget:.0}s) exceeded"));
+                break;
+            }
             let (cv, cm) = self
                 .evaluate_offers_single_call(
                     query,
@@ -517,6 +558,7 @@ impl OpenRouterClient {
                     free_only,
                     base_url,
                     steam_reference.clone(),
+                    Some(remaining),
                 )
                 .await;
             merged_verdicts.extend(cv);
@@ -603,6 +645,7 @@ impl OpenRouterClient {
                         free_only,
                         base_url,
                         sr.cloned(),
+                        None,
                     )
                     .await;
                 out[gi].extend(cv);
@@ -706,6 +749,7 @@ impl OpenRouterClient {
                 fallback_models,
                 free_only,
                 base_url,
+                None,
             )
             .await;
         let mut out = HashMap::new();
@@ -777,6 +821,7 @@ impl OpenRouterClient {
         free_only: bool,
         base_url: &str,
         steam_reference: Option<Value>,
+        budget_secs: Option<f64>,
     ) -> (HashMap<String, OfferVerdict>, LlmMeta) {
         if offers.is_empty() {
             return (HashMap::new(), LlmMeta::default());
@@ -822,6 +867,7 @@ impl OpenRouterClient {
                 fallback_models,
                 free_only,
                 base_url,
+                budget_secs,
             )
             .await;
         let mut verdicts = HashMap::new();
@@ -894,6 +940,7 @@ impl OpenRouterClient {
         fallback_models: &[String],
         free_only: bool,
         base_url: &str,
+        budget_secs: Option<f64>,
     ) -> (Vec<Value>, LlmMeta) {
         let norm_base = normalize_base_url(Some(base_url));
         let is_or = is_openrouter_url(&norm_base);
@@ -916,17 +963,30 @@ impl OpenRouterClient {
                 );
             }
         }
+
+        let t0 = Instant::now();
+        let is_local = is_local_url(&norm_base);
+        let default_deadline = if is_local { 60.0 } else { 28.0 };
+        let deadline_s = budget_secs
+            .map(|b| b.min(default_deadline))
+            .unwrap_or(default_deadline)
+            .max(1.0);
+        let attempt_timeout = if is_local {
+            self.timeout_secs.min(45.0)
+        } else {
+            self.timeout_secs.min(20.0)
+        }
+        .min(deadline_s);
+
         if is_or {
-            let _ = self.list_models(free_only, &norm_base, api_key).await;
+            let rem = (deadline_s - t0.elapsed().as_secs_f64()).clamp(1.0, 5.0);
+            let _ = tokio::time::timeout(
+                Duration::from_secs_f64(rem),
+                self.list_models(free_only, &norm_base, api_key),
+            )
+            .await;
         }
 
-        let is_local = is_local_url(&norm_base);
-        let attempt_timeout = if is_local {
-            self.timeout_secs
-        } else {
-            self.timeout_secs.min(65.0)
-        };
-        let deadline_s = if is_local { 180.0 } else { 90.0 };
         let Ok(client) = reqwest::Client::builder()
             .timeout(Duration::from_secs_f64(attempt_timeout))
             .default_headers(Self::build_headers(api_key, &norm_base))
@@ -947,17 +1007,35 @@ impl OpenRouterClient {
         } else {
             &self.cloud_sem
         };
-        let _permit = sem.acquire().await.ok();
-        let t0 = Instant::now();
+        let sem_rem = (deadline_s - t0.elapsed().as_secs_f64()).max(0.1);
+        let _permit =
+            match tokio::time::timeout(Duration::from_secs_f64(sem_rem), sem.acquire()).await {
+                Ok(Ok(p)) => p,
+                _ => {
+                    return (
+                        Vec::new(),
+                        LlmMeta {
+                            errors: 1,
+                            latency_ms: (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0,
+                            error: Some(format!(
+                                "LLM queue deadline ({deadline_s:.0}s) exceeded before request"
+                            )),
+                            ..Default::default()
+                        },
+                    );
+                }
+            };
         let mut meta = LlmMeta::default();
 
-        for mid in &chain {
-            let max_attempts = if chain.len() == 1 { 3 } else { 2 };
+        'chain: for mid in &chain {
+            let max_attempts = if chain.len() == 1 { 2 } else { 1 };
             for attempt in 0..max_attempts {
-                if meta.calls > 0 && t0.elapsed().as_secs_f64() > deadline_s {
-                    meta.error = Some(format!("Chain deadline ({deadline_s}s) exceeded"));
-                    break;
+                let remaining = deadline_s - t0.elapsed().as_secs_f64();
+                if remaining <= 0.5 {
+                    meta.error = Some(format!("Chain deadline ({deadline_s:.0}s) exceeded"));
+                    break 'chain;
                 }
+                let req_timeout = Duration::from_secs_f64(attempt_timeout.min(remaining));
                 meta.calls += 1;
                 let mut body = self
                     .build_chat_body(
@@ -971,6 +1049,7 @@ impl OpenRouterClient {
                     .await;
                 let resp_res = client
                     .post(format!("{norm_base}/chat/completions"))
+                    .timeout(req_timeout)
                     .json(&body)
                     .send()
                     .await;
@@ -996,9 +1075,11 @@ impl OpenRouterClient {
                             obj.remove("temperature");
                         }
                     }
-                    if body != before {
+                    let rem_retry = deadline_s - t0.elapsed().as_secs_f64();
+                    if body != before && rem_retry > 1.0 {
                         match client
                             .post(format!("{norm_base}/chat/completions"))
+                            .timeout(Duration::from_secs_f64(attempt_timeout.min(rem_retry)))
                             .json(&body)
                             .send()
                             .await
@@ -1036,19 +1117,21 @@ impl OpenRouterClient {
                     };
                     meta.error = Some(format!("{lbl} on {mid}"));
                     if attempt + 1 < max_attempts {
-                        if code == 429 {
-                            meta.retries_429 += 1;
-                        }
-                        let def = (if code == 429 { 1.0 } else { 2.0 }) * 2f64.powi(attempt);
-                        let cap = if code == 503 { 12.0 } else { 6.0 };
+                        let def = if code == 429 { 1.0 } else { 1.5 };
+                        let cap = if code == 503 { 3.0 } else { 2.0 };
                         let delay = parse_retry_after(retry_hdr.as_deref(), &txt, def, cap);
-                        log_msg(
-                            LogLevel::Warning,
-                            "deal_hunter.llm",
-                            &format!("LLM {lbl} on {mid}; retrying in {delay:.1}s"),
-                        );
-                        tokio::time::sleep(Duration::from_secs_f64(delay)).await;
-                        continue;
+                        if t0.elapsed().as_secs_f64() + delay + 2.0 < deadline_s {
+                            if code == 429 {
+                                meta.retries_429 += 1;
+                            }
+                            log_msg(
+                                LogLevel::Warning,
+                                "deal_hunter.llm",
+                                &format!("LLM {lbl} on {mid}; retrying in {delay:.1}s"),
+                            );
+                            tokio::time::sleep(Duration::from_secs_f64(delay)).await;
+                            continue;
+                        }
                     }
                     meta.models_used.push(mid.clone());
                     break;
@@ -1132,9 +1215,9 @@ impl OpenRouterClient {
         }
         let is_local = is_local_url(&norm_base);
         let timeout_s = if is_local {
-            self.timeout_secs
+            self.timeout_secs.min(45.0)
         } else {
-            self.timeout_secs.min(65.0)
+            self.timeout_secs.min(25.0)
         };
         let Ok(client) = reqwest::Client::builder()
             .timeout(Duration::from_secs_f64(timeout_s))

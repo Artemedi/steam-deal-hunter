@@ -325,7 +325,7 @@ pub(crate) async fn ext_search(
         store_ids: None,
         save_history: true,
     };
-    let resp = st.service.search(&req).await;
+    let resp = st.service.search_with_llm_budget(&req, Some(18.0)).await;
     let summary = compact_search_summary(&resp);
     Json(json!({
         "ok": true,

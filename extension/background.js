@@ -198,7 +198,7 @@ async function handleMessage(msg) {
         query: String(msg.query || '').trim(),
         matcher_mode: msg.fastDeterministic ? 'deterministic' : undefined,
       },
-      timeoutMs: 30000,
+      timeoutMs: 45000,
     });
     if (!res.ok) return res;
     return {
