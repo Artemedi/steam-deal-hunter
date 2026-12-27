@@ -1064,8 +1064,5 @@ pub fn needs_llm_review(
             .unwrap()
         })
         .is_match(&blob);
-    if offer.description.chars().count() > 220 || ambiguous {
-        return true;
-    }
-    false
+    offer.description.chars().count() > 220 || ambiguous
 }
