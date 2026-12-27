@@ -83,6 +83,54 @@
       }
     },
     {
+      "id": "plati_ru_rub",
+      "group": "РФ / СНГ (RUB)",
+      "label": "Plati.Market RU (RUB, JSON API)",
+      "config": {
+        "kind": "custom_json",
+        "name": "Plati RU (RUB)",
+        "url_template": "https://plati.io/api/search.ashx?query={query}&pagesize=12&response=json&currency=RUR",
+        "default_currency": "RUB",
+        "items_path": "items",
+        "title_field": "name",
+        "price_field": "price_rur",
+        "url_field": "url",
+        "desc_field": ""
+      }
+    },
+    {
+      "id": "steam_account",
+      "group": "РФ / СНГ (RUB)",
+      "label": "Steam-Account (RUB, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Steam-Account",
+        "url_template": "https://steam-account.ru/search?q={query}",
+        "default_currency": "RUB",
+        "card_selector": ".page-content .game-item",
+        "title_selector": ".game-name",
+        "price_selector": ".price-span",
+        "link_selector": ".game-item__alpha-part a",
+        "desc_selector": ".key-type span"
+      }
+    },
+    {
+      "id": "paygame",
+      "group": "РФ / СНГ (RUB)",
+      "label": "PayGame (RUB, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "PayGame",
+        "url_template": "https://paygame.ru/search?q={query}",
+        "default_currency": "RUB",
+        "card_selector": "a[href^=\"/offers/\"]",
+        "title_selector": ".sc-15ji33p-14",
+        "price_selector": ".sc-15ji33p-13",
+        "link_selector": "",
+        "desc_selector": ".sc-15ji33p-3"
+      }
+    },
+    {
       "id": "plati_kz_usd",
       "group": "Казахстан / СНГ / Украина",
       "label": "Plati.Market KZ (USD, JSON API)",
@@ -115,24 +163,24 @@
       }
     },
     {
-      "id": "gamesplanet_us",
-      "group": "Международные (Global)",
-      "label": "Gamesplanet US (USD, HTML)",
+      "id": "gamazey_ua",
+      "group": "Казахстан / СНГ / Украина",
+      "label": "Gamazey (UA) (UAH, Авто HTML)",
       "config": {
         "kind": "custom_html",
-        "name": "Gamesplanet US",
-        "url_template": "https://us.gamesplanet.com/search?query={query}",
-        "default_currency": "USD",
-        "card_selector": "div.col-8.pl-2",
-        "title_selector": "h4 a",
-        "price_selector": ".price_current",
-        "link_selector": "h4 a",
-        "desc_selector": "p.text-muted"
+        "name": "Gamazey (UA)",
+        "url_template": "https://gamazey.com.ua/search/?search={query}",
+        "default_currency": "UAH",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
       }
     },
     {
       "id": "gamesplanet_eu",
-      "group": "Международные (Global)",
+      "group": "Европа (EUR / GBP)",
       "label": "Gamesplanet EU (EUR, HTML)",
       "config": {
         "kind": "custom_html",
@@ -148,7 +196,7 @@
     },
     {
       "id": "gamesplanet_uk",
-      "group": "Международные (Global)",
+      "group": "Европа (EUR / GBP)",
       "label": "Gamesplanet UK (GBP, HTML)",
       "config": {
         "kind": "custom_html",
@@ -163,24 +211,8 @@
       }
     },
     {
-      "id": "wingamestore",
-      "group": "Международные (Global)",
-      "label": "WinGameStore (USD, HTML)",
-      "config": {
-        "kind": "custom_html",
-        "name": "WinGameStore",
-        "url_template": "https://www.wingamestore.com/search/?SearchWord={query}",
-        "default_currency": "USD",
-        "card_selector": "li.prodband",
-        "title_selector": "a.click-box",
-        "price_selector": "span.price",
-        "link_selector": "a.click-box",
-        "desc_selector": ""
-      }
-    },
-    {
       "id": "gamebillet",
-      "group": "Международные (Global)",
+      "group": "Европа (EUR / GBP)",
       "label": "GameBillet (EUR, HTML)",
       "config": {
         "kind": "custom_html",
@@ -196,7 +228,7 @@
     },
     {
       "id": "yuplay_global",
-      "group": "Международные (Global)",
+      "group": "Европа (EUR / GBP)",
       "label": "Yuplay Global (EUR, HTML)",
       "config": {
         "kind": "custom_html",
@@ -212,7 +244,7 @@
     },
     {
       "id": "gamersgate",
-      "group": "Международные (Global)",
+      "group": "Европа (EUR / GBP)",
       "label": "GamersGate (EUR, HTML)",
       "config": {
         "kind": "custom_html",
@@ -223,6 +255,278 @@
         "title_selector": ".catalog-item--title a",
         "price_selector": ".catalog-item--price > span",
         "link_selector": ".catalog-item--title a",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "gamesplanet_fr",
+      "group": "Европа (EUR / GBP)",
+      "label": "Gamesplanet FR (EUR, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Gamesplanet FR",
+        "url_template": "https://fr.gamesplanet.com/search?query={query}",
+        "default_currency": "EUR",
+        "card_selector": "div.col-8.pl-2",
+        "title_selector": "h4 a",
+        "price_selector": ".price_current",
+        "link_selector": "h4 a",
+        "desc_selector": "p.text-muted"
+      }
+    },
+    {
+      "id": "eneba",
+      "group": "Европа (EUR / GBP)",
+      "label": "Eneba (EUR, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Eneba",
+        "url_template": "https://www.eneba.com/store/all?text={query}",
+        "default_currency": "EUR",
+        "card_selector": "div.uy1qit",
+        "title_selector": "span.YLosEL",
+        "price_selector": "span.L5ErLT",
+        "link_selector": "a.oSVLlh",
+        "desc_selector": "div.Pm6lW1"
+      }
+    },
+    {
+      "id": "premiumcdkeys",
+      "group": "Европа (EUR / GBP)",
+      "label": "PremiumCDKeys (EUR, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "PremiumCDKeys",
+        "url_template": "https://www.premiumcdkeys.com/search?q={query}",
+        "default_currency": "EUR",
+        "card_selector": ".t4s-product-info",
+        "title_selector": ".t4s-product-title a",
+        "price_selector": ".t4s-product-price",
+        "link_selector": ".t4s-product-title a",
+        "desc_selector": ".t4s-rte"
+      }
+    },
+    {
+      "id": "royalcdkeys",
+      "group": "США / Global (USD)",
+      "label": "RoyalCDKeys (USD, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "RoyalCDKeys",
+        "url_template": "https://royalcdkeys.com/search?q={query}",
+        "default_currency": "USD",
+        "card_selector": "div.rk-card",
+        "title_selector": "a.rk-card__title-link",
+        "price_selector": "span.rk-card__price",
+        "link_selector": "a.rk-card__title-link",
+        "desc_selector": ".rk-card__meta"
+      }
+    },
+    {
+      "id": "gamesplanet_us",
+      "group": "США / Global (USD)",
+      "label": "Gamesplanet US (USD, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Gamesplanet US",
+        "url_template": "https://us.gamesplanet.com/search?query={query}",
+        "default_currency": "USD",
+        "card_selector": "div.col-8.pl-2",
+        "title_selector": "h4 a",
+        "price_selector": ".price_current",
+        "link_selector": "h4 a",
+        "desc_selector": "p.text-muted"
+      }
+    },
+    {
+      "id": "wingamestore",
+      "group": "США / Global (USD)",
+      "label": "WinGameStore (USD, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "WinGameStore",
+        "url_template": "https://www.wingamestore.com/search/?SearchWord={query}",
+        "default_currency": "USD",
+        "card_selector": "li.prodband",
+        "title_selector": "a.click-box",
+        "price_selector": "span.price",
+        "link_selector": "a.click-box",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "nuuvem",
+      "group": "США / Global (USD)",
+      "label": "Nuuvem (USD, HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Nuuvem",
+        "url_template": "https://www.nuuvem.com/us-en/catalog/search/{query}",
+        "default_currency": "USD",
+        "card_selector": ".products-items .nvm-grid > div",
+        "title_selector": ".game-card__product-name",
+        "price_selector": ".product-price--val",
+        "link_selector": "a",
+        "desc_selector": ".drm-activation"
+      }
+    },
+    {
+      "id": "yandex_market_ru",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "Яндекс Маркет (RUB, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Яндекс Маркет",
+        "url_template": "https://market.yandex.ru/search?text={query}",
+        "default_currency": "RUB",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "moyo_ua",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "MOYO (UA) (UAH, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "MOYO (UA)",
+        "url_template": "https://www.moyo.ua/search/new/?q={query}",
+        "default_currency": "UAH",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "prom_ua",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "Prom.ua (UA) (UAH, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Prom.ua (UA)",
+        "url_template": "https://prom.ua/ua/search?search_term={query}",
+        "default_currency": "UAH",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "epicentrk_ua",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "Эпицентр (UA) (UAH, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Эпицентр (UA)",
+        "url_template": "https://epicentrk.ua/ua/search/?q={query}",
+        "default_currency": "UAH",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "olx_ua",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "OLX Украина (UAH, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "OLX Украина",
+        "url_template": "https://www.olx.ua/list/q-{query}/",
+        "default_currency": "UAH",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "sulpak_kz",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "Sulpak (KZ) (KZT, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Sulpak (KZ)",
+        "url_template": "https://www.sulpak.kz/Search?query={query}",
+        "default_currency": "KZT",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "olx_kz",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "OLX Казахстан (KZT, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "OLX Казахстан",
+        "url_template": "https://www.olx.kz/list/q-{query}/",
+        "default_currency": "KZT",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "onliner_baraholka_by",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "Барахолка Onliner (BY) (BYN, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Барахолка Onliner (BY)",
+        "url_template": "https://baraholka.onliner.by/search.php?q={query}",
+        "default_currency": "BYN",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "amazon_us",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "Amazon US (USD, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "Amazon US",
+        "url_template": "https://www.amazon.com/s?k={query}+pc+game+code",
+        "default_currency": "USD",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
+        "desc_selector": ""
+      }
+    },
+    {
+      "id": "gamestop_us",
+      "group": "Маркетплейсы / Объявления (Авто HTML)",
+      "label": "GameStop (USD, Авто HTML)",
+      "config": {
+        "kind": "custom_html",
+        "name": "GameStop",
+        "url_template": "https://www.gamestop.com/search/?q={query}",
+        "default_currency": "USD",
+        "card_selector": "",
+        "title_selector": "",
+        "price_selector": "",
+        "link_selector": "",
         "desc_selector": ""
       }
     },
