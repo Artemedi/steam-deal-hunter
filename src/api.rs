@@ -11,6 +11,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::api_ext::{
+    ext_add_wishlist, ext_lookup, ext_ping, ext_search, get_extension_settings,
+    update_extension_settings,
+};
 use crate::api_stores_wishlist::{
     add_wishlist, analyze_store, check_wishlist_batch, check_wishlist_item, clear_wishlist,
     create_store, delete_store, delete_wishlist, get_history_detail, list_history, list_stores,
@@ -25,8 +29,8 @@ use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
 use crate::updater::UpdateChecker;
 
-/// Application version matching Python `v0.4.3`.
-pub const APP_VERSION: &str = "0.4.3";
+/// Application version matching Python `v0.5.0`.
+pub const APP_VERSION: &str = "0.5.0";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -131,6 +135,14 @@ pub fn build_router_with_updater(
         .route("/api/bootstrap", get(bootstrap))
         .route("/api/update-status", get(get_update_status))
         .route("/api/settings", get(get_settings).put(update_settings))
+        .route(
+            "/api/settings/extension",
+            get(get_extension_settings).post(update_extension_settings),
+        )
+        .route("/api/ext/ping", get(ext_ping))
+        .route("/api/ext/lookup", get(ext_lookup))
+        .route("/api/ext/search", post(ext_search))
+        .route("/api/ext/wishlist", post(ext_add_wishlist))
         .route("/api/settings/export", get(export_settings))
         .route("/api/settings/import", post(import_settings))
         .route(

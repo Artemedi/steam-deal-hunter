@@ -159,7 +159,7 @@ def create_app(
         # Ensure reload worker processes also initialize daily file logging
         setup_logging(attach_uvicorn=True)
 
-    app_version = "0.4.3"
+    app_version = "0.5.0"
     update_status: dict[str, Any] = {
         "current_version": app_version,
         "latest_version": None,

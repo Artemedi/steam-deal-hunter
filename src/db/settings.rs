@@ -300,4 +300,112 @@ impl Database {
         }
         Ok(self.get_public_settings())
     }
+
+    /// Return current browser-extension integration status and pairing token.
+    pub fn get_extension_settings(&self) -> ExtensionSettings {
+        let Ok(conn) = self.lock_conn() else {
+            return ExtensionSettings {
+                enabled: false,
+                token: String::new(),
+            };
+        };
+        let enabled = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'ext_enabled'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some("1");
+        let token = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'ext_token'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        ExtensionSettings { enabled, token }
+    }
+
+    /// Enable/disable browser extension integration and/or rotate its 256-bit pairing token.
+    pub fn update_extension_settings(
+        &self,
+        enabled: Option<bool>,
+        regenerate_token: bool,
+    ) -> Result<ExtensionSettings, String> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let cur_enabled = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'ext_enabled'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .as_deref()
+            == Some("1");
+        let cur_token = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'ext_token'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+
+        let next_enabled = enabled.unwrap_or(cur_enabled);
+        let next_token = if regenerate_token || (next_enabled && cur_token.is_empty()) {
+            generate_ext_token()?
+        } else {
+            cur_token
+        };
+
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('ext_enabled', ?1)",
+            params![if next_enabled { "1" } else { "0" }],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES ('ext_token', ?1)",
+            params![&next_token],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+
+        Ok(ExtensionSettings {
+            enabled: next_enabled,
+            token: next_token,
+        })
+    }
+}
+
+/// Browser extension integration settings (opt-in + 256-bit pairing token).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ExtensionSettings {
+    pub enabled: bool,
+    pub token: String,
+}
+
+/// Generate a cryptographically secure 256-bit hex pairing token using OS CSPRNG.
+pub fn generate_ext_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).map_err(|e| format!("CSPRNG error: {e}"))?;
+    let mut out = String::with_capacity(64);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
 }

@@ -426,7 +426,7 @@ pub struct AppSettingsUpdate {
 }
 
 /// Tracked wishlist entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WishlistItem {
     #[serde(default)]
     pub id: Option<i64>,

@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import shared from '../shared.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const extDir = path.resolve(__dirname, '..');
+
+test('parseSteamAppId extracts numeric app ids and rejects invalid urls', () => {
+  assert.equal(shared.parseSteamAppId('https://store.steampowered.com/app/1091500/Cyberpunk_2077/'), 1091500);
+  assert.equal(shared.parseSteamAppId('https://store.steampowered.com/app/105600?l=russian'), 105600);
+  assert.equal(shared.parseSteamAppId('https://store.steampowered.com/bundle/1234/'), null);
+  assert.equal(shared.parseSteamAppId('javascript:alert(1)'), null);
+});
+
+test('cleanSteamTitle strips Steam suffixes and discount prefixes', () => {
+  assert.equal(shared.cleanSteamTitle('Save 25% on Rune Dice on Steam'), 'Rune Dice');
+  assert.equal(shared.cleanSteamTitle('Сэкономьте 50% при покупке Terraria в Steam'), 'Terraria');
+  assert.equal(shared.cleanSteamTitle('  Cyberpunk 2077  '), 'Cyberpunk 2077');
+});
+
+test('safeHttpUrl blocks javascript/data/file URLs and allows http(s)', () => {
+  assert.equal(shared.safeHttpUrl('https://plati.market/itm/123'), 'https://plati.market/itm/123');
+  assert.equal(shared.safeHttpUrl('http://127.0.0.1:8765/?q=Terraria'), 'http://127.0.0.1:8765/?q=Terraria');
+  assert.equal(shared.safeHttpUrl('javascript:alert(1)'), null);
+  assert.equal(shared.safeHttpUrl('data:text/html,<h1>x</h1>'), null);
+  assert.equal(shared.safeHttpUrl('file:///etc/passwd'), null);
+  assert.equal(shared.safeHttpUrl(null), null);
+});
+
+test('clampPort validates TCP port bounds', () => {
+  assert.equal(shared.clampPort(8765), 8765);
+  assert.equal(shared.clampPort('8768'), 8768);
+  assert.equal(shared.clampPort(80), 8765);
+  assert.equal(shared.clampPort(99999), 8765);
+  assert.equal(shared.clampPort('abc'), 8765);
+});
+
+test('Chromium and Firefox MV3 manifests have minimal least-privilege permissions', () => {
+  for (const file of ['manifest.json', 'manifest.firefox.json']) {
+    const raw = fs.readFileSync(path.join(extDir, file), 'utf8');
+    const m = JSON.parse(raw);
+    assert.equal(m.manifest_version, 3, file);
+    assert.deepEqual(m.permissions, ['storage'], `${file} must only request storage permission`);
+    assert.deepEqual(
+      m.host_permissions,
+      ['http://127.0.0.1/*', 'http://localhost/*'],
+      `${file} must only request loopback host_permissions`
+    );
+    assert.deepEqual(
+      m.content_scripts[0].matches,
+      ['https://store.steampowered.com/app/*'],
+      `${file} must scope content script strictly to Steam app pages`
+    );
+  }
+});

@@ -562,3 +562,217 @@ async fn test_update_status_endpoint_and_bootstrap() {
     );
     assert_eq!(boot["update_status"]["update_available"], false);
 }
+
+#[tokio::test]
+async fn test_extension_api_security_and_workflow() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("ext_api.db")).unwrap();
+    let app = build_router(db, ["127.0.0.1".into()]);
+    let local_hdrs = [("host", "127.0.0.1:8765"), ("x-sdh-client", "1")];
+    let chrome_origin = "chrome-extension://abcdefghijklmnop";
+    let firefox_origin = "moz-extension://12345678-1234-1234-1234-1234567890ab";
+
+    // 1. Extension integration is disabled by default -> 403
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/ext/ping",
+        &[("host", "127.0.0.1:8765"), ("origin", chrome_origin)],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 2. Enable via local UI endpoint -> generates 64-char hex token
+    let (st, ext_cfg) = send(
+        &app,
+        Method::POST,
+        "/api/settings/extension",
+        &local_hdrs,
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ext_cfg["enabled"], true);
+    let token = ext_cfg["token"].as_str().unwrap().to_string();
+    assert_eq!(token.len(), 64);
+    let auth_hdr = format!("Bearer {token}");
+
+    // 3. Missing or wrong bearer token -> 401
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/ext/ping",
+        &[("host", "127.0.0.1:8765"), ("origin", chrome_origin)],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/ext/ping",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", chrome_origin),
+            ("authorization", "Bearer wrongtoken"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+    // 4. Web origin (even Steam itself!) is strictly blocked on /api/ext/* -> 403
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/ext/ping",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", "https://store.steampowered.com"),
+            ("authorization", auth_hdr.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 5. Extension origins are strictly blocked on regular /api/settings and /api/settings/export -> 403
+    for ext_orig in [chrome_origin, firefox_origin] {
+        let (st, _) = send(
+            &app,
+            Method::GET,
+            "/api/settings",
+            &[
+                ("host", "127.0.0.1:8765"),
+                ("origin", ext_orig),
+                ("authorization", auth_hdr.as_str()),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        let (st_exp, _) = send(
+            &app,
+            Method::GET,
+            "/api/settings/export",
+            &[
+                ("host", "127.0.0.1:8765"),
+                ("origin", ext_orig),
+                ("x-sdh-client", "1"),
+                ("authorization", auth_hdr.as_str()),
+            ],
+            None,
+        )
+        .await;
+        assert_eq!(st_exp, StatusCode::FORBIDDEN);
+    }
+
+    // 6. DNS Rebinding Host is blocked on /api/ext/* -> 421
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/ext/ping",
+        &[
+            ("host", "evil.attacker:8765"),
+            ("origin", chrome_origin),
+            ("authorization", auth_hdr.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::MISDIRECTED_REQUEST);
+
+    // 7. Valid extension ping + lookup + wishlist add works for Chromium & Firefox origins
+    let (st, ping) = send(
+        &app,
+        Method::GET,
+        "/api/ext/ping",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", firefox_origin),
+            ("authorization", auth_hdr.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ping["ok"], true);
+    assert_eq!(ping["version"], steam_deal_hunter::api::APP_VERSION);
+
+    // Mutating POST /api/ext/wishlist without X-SDH-Client -> 403
+    let (st, _) = send(
+        &app,
+        Method::POST,
+        "/api/ext/wishlist",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", chrome_origin),
+            ("authorization", auth_hdr.as_str()),
+        ],
+        Some(json!({"query": "Rune Dice", "app_id": 2500000})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // Mutating POST /api/ext/wishlist with X-SDH-Client + Bearer -> 200
+    let (st, wl) = send(
+        &app,
+        Method::POST,
+        "/api/ext/wishlist",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", chrome_origin),
+            ("x-sdh-client", "1"),
+            ("authorization", auth_hdr.as_str()),
+        ],
+        Some(json!({"query": "Rune Dice", "app_id": 2500000})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(wl["ok"], true);
+
+    // Lookup immediately reflects in_wishlist == true (cache-only, zero external calls)
+    let (st, lookup) = send(
+        &app,
+        Method::GET,
+        "/api/ext/lookup?app_id=2500000&query=Rune%20Dice",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", chrome_origin),
+            ("authorization", auth_hdr.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(lookup["in_wishlist"], true);
+
+    // 8. Token rotation immediately invalidates old token
+    let (st, rotated) = send(
+        &app,
+        Method::POST,
+        "/api/settings/extension",
+        &local_hdrs,
+        Some(json!({"regenerate_token": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_ne!(rotated["token"].as_str().unwrap(), token);
+
+    let (st, _) = send(
+        &app,
+        Method::GET,
+        "/api/ext/ping",
+        &[
+            ("host", "127.0.0.1:8765"),
+            ("origin", chrome_origin),
+            ("authorization", auth_hdr.as_str()),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+}

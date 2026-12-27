@@ -435,6 +435,33 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
         .trim()
 }
 
+/// Constant-time byte-slice equality check for bearer token comparison.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Return `true` only for valid browser extension origins (`chrome-extension://` or `moz-extension://`).
+pub fn is_extension_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    matches!(parsed.scheme(), "chrome-extension" | "moz-extension")
+        && parsed.host_str().is_some_and(|h| !h.is_empty())
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && matches!(parsed.path(), "" | "/")
+}
+
 /// Axum middleware enforcing Host validation, Origin/Sec-Fetch-Site checks, and `X-SDH-Client: 1`.
 pub async fn localhost_security_guard(
     State(cfg): State<SecurityConfig>,
@@ -446,6 +473,7 @@ pub async fn localhost_security_guard(
     let method = req.method().clone();
     let headers = req.headers();
     let is_api = path.starts_with("/api/");
+    let is_ext_api = path.starts_with("/api/ext/");
     let allow_any = cfg.trusted_hosts.contains("*");
 
     let raw_host = header_str(headers, "host").to_ascii_lowercase();
@@ -490,44 +518,96 @@ pub async fn localhost_security_guard(
         );
     }
 
+    let mut ext_cors_origin: Option<String> = None;
+
     if is_api {
-        let sec_site = header_str(headers, "sec-fetch-site").to_ascii_lowercase();
-        if sec_site == "cross-site" {
-            return json_error(
-                StatusCode::FORBIDDEN,
-                "Межсайтовый запрос к локальному API заблокирован (Sec-Fetch-Site).",
-            );
-        }
         let origin = header_str(headers, "origin");
-        if !origin.is_empty() {
-            if origin.eq_ignore_ascii_case("null") {
-                return json_error(StatusCode::FORBIDDEN, "Запрос с Origin: null заблокирован.");
+        let is_ext_origin = !origin.is_empty() && is_extension_origin(origin);
+
+        if is_ext_api {
+            if !origin.is_empty() {
+                if !is_ext_origin {
+                    return json_error(
+                        StatusCode::FORBIDDEN,
+                        format!("Доступ к /api/ext/ разрешён только браузерному расширению (получен Origin '{origin}')."),
+                    );
+                }
+                ext_cors_origin = Some(origin.to_string());
+            } else {
+                let sec_site = header_str(headers, "sec-fetch-site").to_ascii_lowercase();
+                if sec_site == "cross-site" {
+                    return json_error(
+                        StatusCode::FORBIDDEN,
+                        "Межсайтовый запрос к /api/ext/ заблокирован (Sec-Fetch-Site).",
+                    );
+                }
             }
-            let Ok(po) = Url::parse(origin) else {
-                return json_error(StatusCode::FORBIDDEN, "Некорректный заголовок Origin.");
-            };
-            let o_host = po
-                .host_str()
-                .unwrap_or("")
-                .trim_end_matches('.')
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .to_ascii_lowercase();
-            let o_port = po.port();
-            let o_scheme = po.scheme();
-            let untrusted_origin_host = !allow_any && !cfg.trusted_hosts.contains(&o_host);
-            let mismatched_host_or_port =
-                !raw_host.is_empty() && (o_host != req_host || o_port != req_port);
-            if untrusted_origin_host
-                || mismatched_host_or_port
-                || !matches!(o_scheme, "http" | "https")
-            {
+            if method == Method::OPTIONS {
+                let mut preflight = StatusCode::NO_CONTENT.into_response();
+                if let Some(ref ext_orig) = ext_cors_origin {
+                    if let Ok(val) = header::HeaderValue::from_str(ext_orig) {
+                        preflight
+                            .headers_mut()
+                            .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+                        preflight.headers_mut().insert(
+                            header::ACCESS_CONTROL_ALLOW_METHODS,
+                            header::HeaderValue::from_static("GET, POST, OPTIONS"),
+                        );
+                        preflight.headers_mut().insert(
+                            header::ACCESS_CONTROL_ALLOW_HEADERS,
+                            header::HeaderValue::from_static(
+                                "Authorization, Content-Type, X-SDH-Client",
+                            ),
+                        );
+                        preflight
+                            .headers_mut()
+                            .insert(header::VARY, header::HeaderValue::from_static("Origin"));
+                    }
+                }
+                return preflight;
+            }
+        } else {
+            let sec_site = header_str(headers, "sec-fetch-site").to_ascii_lowercase();
+            if sec_site == "cross-site" {
                 return json_error(
                     StatusCode::FORBIDDEN,
-                    format!("Запрос с внешнего Origin ('{origin}') заблокирован."),
+                    "Межсайтовый запрос к локальному API заблокирован (Sec-Fetch-Site).",
                 );
             }
+            if !origin.is_empty() {
+                if origin.eq_ignore_ascii_case("null") {
+                    return json_error(
+                        StatusCode::FORBIDDEN,
+                        "Запрос с Origin: null заблокирован.",
+                    );
+                }
+                let Ok(po) = Url::parse(origin) else {
+                    return json_error(StatusCode::FORBIDDEN, "Некорректный заголовок Origin.");
+                };
+                let o_host = po
+                    .host_str()
+                    .unwrap_or("")
+                    .trim_end_matches('.')
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_ascii_lowercase();
+                let o_port = po.port();
+                let o_scheme = po.scheme();
+                let untrusted_origin_host = !allow_any && !cfg.trusted_hosts.contains(&o_host);
+                let mismatched_host_or_port =
+                    !raw_host.is_empty() && (o_host != req_host || o_port != req_port);
+                if untrusted_origin_host
+                    || mismatched_host_or_port
+                    || !matches!(o_scheme, "http" | "https")
+                {
+                    return json_error(
+                        StatusCode::FORBIDDEN,
+                        format!("Запрос с внешнего Origin ('{origin}') заблокирован."),
+                    );
+                }
+            }
         }
+
         let is_mutating = matches!(
             method,
             Method::POST | Method::PUT | Method::DELETE | Method::PATCH
@@ -541,7 +621,15 @@ pub async fn localhost_security_guard(
         }
     }
 
-    let resp = next.run(req).await;
+    let mut resp = next.run(req).await;
+    if let Some(ext_orig) = ext_cors_origin {
+        if let Ok(val) = header::HeaderValue::from_str(&ext_orig) {
+            resp.headers_mut()
+                .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            resp.headers_mut()
+                .insert(header::VARY, header::HeaderValue::from_static("Origin"));
+        }
+    }
     if is_api {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status().as_u16();

@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod api_ext;
 pub mod api_stores_wishlist;
 pub mod bench_parity;
 pub mod cli;

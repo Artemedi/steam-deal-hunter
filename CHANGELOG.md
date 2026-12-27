@@ -4,6 +4,26 @@
 
 ---
 
+## [0.5.0] — 2026-12-27
+
+Крупный релиз с официальным **браузерным расширением Steam Deal Hunter Companion (Chromium + Firefox, Manifest V3)** и изолированным защищённым API `/api/ext/*`.
+
+### Новое: браузерное расширение для Steam Store (`extension/`)
+- **Кроссбраузерный Manifest V3 без сторонних зависимостей**: отдельные манифесты для Chromium (`Chrome`, `Edge`, `Brave`, `Opera`, `Vivaldi`, `Яндекс.Браузер`) и `Firefox` с минимальными правами (`permissions: ["storage"]`, `host_permissions` только на `127.0.0.1`/`localhost`, content-скрипт только на `https://store.steampowered.com/app/*`).
+- **Компактная карточка в Shadow DOM на странице игры Steam**: не конфликтует со стилями Steam и Augmented Steam, не использует `innerHTML` для данных магазинов; при открытии страницы мгновенно проверяет кэш SQLite (не расходуя LLM-квоту), по клику запускает живой поиск («Найти цены»), показывает топ-3 предложения, компактные региональные чипы Steam, кнопку «+ Вишлист» в 1 клик и ссылку «Открыть полный разбор в SDH ↗» (`/?q=...`).
+- **Popup-настройки расширения**: ввод токена сопряжения, автопоиск локального порта (`8765–8770`), индикатор подключения, опциональный «Быстрый автопоиск (без ИИ)» и опция «Скрывать плашку, если SDH не запущен».
+
+### Безопасность и API (`/api/ext/*` + настройки в UI)
+- **Изолированный Bearer-API (`src/api_ext.rs`, `src/security.rs`)**:
+  - Интеграция с расширением выключена по умолчанию (`opt-in`), управляется из раздела «5. ИИ и Steam API» → «Плагин для Steam Store» с генерацией 256-битного CSPRNG-токена (`getrandom`) и возможностью мгновенной ротации.
+  - `Origin: chrome-extension://...` и `moz-extension://...` допускаются **только** на узкий `/api/ext/*` (`ping`, `lookup`, `search`, `wishlist`) и **только** при валидном `Authorization: Bearer <token>` (constant-time сравнение) + `X-SDH-Client: 1` на мутациях; доступ расширения к `/api/settings`, `/api/settings/export` и ключам LLM полностью заблокирован (`403`).
+  - Веб-источники (включая `https://store.steampowered.com`) и DNS-rebinding `Host` строго блокируются на `/api/ext/*`.
+  - Контент-скрипт никогда не получает токен — все запросы к `127.0.0.1` идут исключительно из изолированного background worker.
+- **Deep-link `/?q=<игра>` в веб-интерфейсе (`frontend/src/App.svelte`)**: автоматический запуск поиска при переходе со страницы Steam в локальный SDH.
+- **Тесты и CI/Release**: добавлен полный набор security/workflow-тестов `test_extension_api_security_and_workflow` в `tests/api_and_parity.rs`, юнит-тесты `extension/tests/extension.test.js` (`node --test`), а `release.yml` автоматически собирает и прикладывает `sdh-extension-chromium.zip` и `sdh-extension-firefox.zip` к релизу.
+
+---
+
 ## [0.4.3] — 2026-12-27
 
 Релиз с индикатором обновлений в левой панели и комплексным пакетом исправлений по итогам полного репозиторного аудита (`/ultrareview`).

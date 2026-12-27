@@ -37,12 +37,14 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Build frontend & check ui_dist
+      - name: Build frontend, run JS tests & check ui_dist
         run: |
           cd frontend
           npm ci
+          npm test
           npm run build
           cd ..
+          node --test extension/tests/extension.test.js
           git diff --exit-code ui_dist/
 
       - name: Install Rust toolchain
@@ -121,19 +123,9 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS (${{ matrix.asset_name }})
+    name: Build macOS (arm64 + x64)
     runs-on: macos-latest
     continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            asset_name: steam-deal-hunter-macos-arm64
-            self_test: true
-          - target: x86_64-apple-darwin
-            asset_name: steam-deal-hunter-macos-x64
-            self_test: false
 
     steps:
       - name: Checkout
@@ -141,35 +133,32 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchain (arm64 + x64 targets)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: macos-universal
 
-      - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Run self-test
-        if: matrix.self_test
-        shell: bash
-        run: ./target/${{ matrix.target }}/release/steam-deal-hunter --self-test --no-open
-
-      - name: Stage release asset
-        shell: bash
+      - name: Build macOS arm64 & x64 release binaries
         run: |
+          cargo build --release --target aarch64-apple-darwin
+          ./target/aarch64-apple-darwin/release/steam-deal-hunter --self-test --no-open
+          cargo build --release --target x86_64-apple-darwin
           mkdir -p release-assets
-          cp "target/${{ matrix.target }}/release/steam-deal-hunter" "release-assets/${{ matrix.asset_name }}"
+          cp target/aarch64-apple-darwin/release/steam-deal-hunter release-assets/steam-deal-hunter-macos-arm64
+          cp target/x86_64-apple-darwin/release/steam-deal-hunter release-assets/steam-deal-hunter-macos-x64
 
-      - name: Upload binary artifact
+      - name: Upload macOS binary artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: rust-${{ matrix.target }}
-          path: release-assets/${{ matrix.asset_name }}
+          name: rust-macos
+          path: |
+            release-assets/steam-deal-hunter-macos-arm64
+            release-assets/steam-deal-hunter-macos-x64
           if-no-files-found: error
 
   build-portable:
@@ -246,11 +235,52 @@ jobs:
               print(f"Created {zip_path} ({zip_path.stat().st_size} bytes, {len(zf.namelist())} files)")
           PY
 
-      - name: Upload portable artifact
+      - name: Package browser extensions (Chromium + Firefox MV3)
+        run: |
+          python3 - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          root = Path(".").resolve()
+          ext_dir = root / "extension"
+          out_dir = root / "release-assets"
+          out_dir.mkdir(parents=True, exist_ok=True)
+
+          common_files = [
+              "background.js",
+              "content.js",
+              "shared.js",
+              "popup.html",
+              "popup.css",
+              "popup.js",
+              "README.md",
+              "icons/icon16.png",
+              "icons/icon48.png",
+              "icons/icon128.png",
+          ]
+
+          for browser, manifest_src in [
+              ("chromium", "manifest.json"),
+              ("firefox", "manifest.firefox.json"),
+          ]:
+              zp = out_dir / f"sdh-extension-{browser}.zip"
+              with zipfile.ZipFile(zp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                  zf.write(ext_dir / manifest_src, "manifest.json")
+                  for rel in common_files:
+                      zf.write(ext_dir / rel, rel)
+              with zipfile.ZipFile(zp, "r") as zf:
+                  assert zf.testzip() is None
+                  print(f"Created {zp} ({zp.stat().st_size} bytes)")
+          PY
+
+      - name: Upload portable & extension artifacts
         uses: actions/upload-artifact@v4
         with:
           name: portable-zip
-          path: release-assets/steam-deal-hunter-portable.zip
+          path: |
+            release-assets/steam-deal-hunter-portable.zip
+            release-assets/sdh-extension-chromium.zip
+            release-assets/sdh-extension-firefox.zip
           if-no-files-found: error
 
   publish-release:

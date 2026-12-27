@@ -47,8 +47,11 @@
   let toastTimer = null;
 
   // Bootstrap Data
-  let appVersion = $state('0.4.3');
+  let appVersion = $state('0.5.0');
   let updateStatus = $state(null);
+  let extSettings = $state({ enabled: false, token: '', has_token: false });
+  let extBusy = $state(false);
+  let extShowToken = $state(false);
   let settings = $state({
     has_api_key: false,
     api_key_masked: '',
@@ -441,6 +444,7 @@
       searchMode = settings.default_search_mode || 'account_only';
       matcherMode = settings.default_matcher_mode || 'hybrid_all';
       syncSettingsForm(settings);
+      loadExtensionSettings();
     } catch (err) {
       bootError = err.message || 'Не удалось связаться с локальным сервером.';
       showToast(`Ошибка загрузки: ${err.message}`, 'err');
@@ -449,8 +453,54 @@
     }
   }
 
+  async function loadExtensionSettings() {
+    try {
+      const res = await api('/api/settings/extension');
+      if (res && typeof res === 'object') extSettings = res;
+    } catch {
+      // Ignore if running on older backend without extension API
+    }
+  }
+
+  async function updateExtensionIntegration(payload, okMsg) {
+    extBusy = true;
+    try {
+      extSettings = await api('/api/settings/extension', {
+        method: 'POST',
+        body: payload,
+      });
+      showToast(okMsg);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      extBusy = false;
+    }
+  }
+
+  async function copyExtensionToken() {
+    if (!extSettings.token) return;
+    try {
+      await navigator.clipboard.writeText(extSettings.token);
+      showToast('Токен расширения скопирован');
+    } catch {
+      extShowToken = true;
+      showToast('Не удалось скопировать — выделите токен вручную', 'err');
+    }
+  }
+
   onMount(() => {
-    loadBootstrap();
+    loadBootstrap().then(() => {
+      try {
+        const q = new URLSearchParams(window.location.search).get('q')?.trim();
+        if (q) {
+          searchQuery = q;
+          runSearch(q);
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      } catch {
+        // Ignore malformed URL params
+      }
+    });
     // Backend checks GitHub on startup; re-read local cached status once after 4s and hourly thereafter.
     const initialUpdateTimer = setTimeout(refreshUpdateStatus, 4000);
     const hourlyUpdateTimer = setInterval(refreshUpdateStatus, 60 * 60 * 1000);
@@ -3068,6 +3118,75 @@
                 Сохранить все параметры
               </button>
             </div>
+          </section>
+
+          <section class="xl:col-span-12 ed-card p-4 sm:p-5 flex flex-col gap-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div class="ed-kicker">БРАУЗЕРНОЕ РАСШИРЕНИЕ (MANIFEST V3)</div>
+                <h2 class="text-base font-bold mt-0.5">Плагин для Steam Store (Chromium + Firefox)</h2>
+                <p class="text-xs mt-0.5 max-w-2xl" style="color: var(--muted)">
+                  Показывает лучшие цены и региональные цены Steam прямо на странице игры в Steam.
+                  Доступ открыт только на узкий API <code>/api/ext/*</code> по токену сопряжения — настройки и ключи LLM расширению недоступны.
+                </p>
+              </div>
+              <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0">
+                <span style="color: var(--muted)">{extSettings.enabled ? 'Включено' : 'Выключено'}</span>
+                <span class="ed-switch">
+                  <input
+                    type="checkbox"
+                    checked={extSettings.enabled}
+                    disabled={extBusy}
+                    onchange={(e) =>
+                      updateExtensionIntegration(
+                        { enabled: e.currentTarget.checked },
+                        e.currentTarget.checked
+                          ? 'Интеграция с расширением включена'
+                          : 'Интеграция с расширением выключена'
+                      )}
+                  />
+                  <span class="ed-slider"></span>
+                </span>
+              </label>
+            </div>
+
+            {#if extSettings.enabled && extSettings.token}
+              <div class="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  type={extShowToken ? 'text' : 'password'}
+                  readonly
+                  class="ed-input font-mono text-xs flex-1 min-w-[220px]"
+                  value={extSettings.token}
+                  aria-label="Токен сопряжения расширения"
+                />
+                <button
+                  type="button"
+                  class="ed-btn text-xs"
+                  onclick={() => (extShowToken = !extShowToken)}
+                >
+                  {extShowToken ? 'Скрыть' : 'Показать'}
+                </button>
+                <button
+                  type="button"
+                  class="ed-btn ed-btn-soft text-xs"
+                  onclick={copyExtensionToken}
+                >
+                  Копировать токен
+                </button>
+                <button
+                  type="button"
+                  class="ed-btn ed-btn-rose text-xs"
+                  disabled={extBusy}
+                  onclick={() =>
+                    updateExtensionIntegration(
+                      { regenerate_token: true },
+                      'Токен перегенерирован — обновите его в расширении'
+                    )}
+                >
+                  ↻ Новый токен
+                </button>
+              </div>
+            {/if}
           </section>
 
           <section class="xl:col-span-12 ed-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

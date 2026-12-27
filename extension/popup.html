@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Steam Deal Hunter Companion</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="hdr">
+    <div class="brand">
+      <span class="logo">SDH</span>
+      <div>
+        <div class="title">Steam Deal Hunter</div>
+        <div class="sub">Companion для Steam Store</div>
+      </div>
+    </div>
+    <span id="status-pill" class="pill pill-muted">Проверка…</span>
+  </header>
+
+  <main class="body">
+    <div class="field">
+      <label for="token-input">Токен сопряжения (из раздела «ИИ и Steam API»)</label>
+      <input
+        id="token-input"
+        type="password"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="Вставьте 64-символьный токен из SDH"
+      />
+    </div>
+
+    <div class="row">
+      <div class="field flex-1">
+        <label for="port-input">Порт локального SDH</label>
+        <input id="port-input" type="number" min="1024" max="65535" value="8765" />
+      </div>
+      <button id="scan-btn" type="button" class="btn">Найти порт</button>
+    </div>
+
+    <label class="check">
+      <input id="auto-search" type="checkbox" />
+      <span>Быстрый автопоиск (без ИИ) при открытии страницы игры</span>
+    </label>
+
+    <label class="check">
+      <input id="hide-offline" type="checkbox" />
+      <span>Скрывать плашку в Steam, если SDH не запущен</span>
+    </label>
+
+    <div id="msg-box" class="msg" hidden></div>
+
+    <div class="actions">
+      <button id="save-btn" type="button" class="btn btn-primary flex-1">Сохранить и проверить</button>
+      <a id="open-sdh" class="btn" href="http://127.0.0.1:8765" target="_blank" rel="noopener noreferrer">Открыть SDH ↗</a>
+    </div>
+  </main>
+
+  <script src="shared.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
