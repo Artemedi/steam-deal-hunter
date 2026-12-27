@@ -9,7 +9,7 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.4.2-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.4.2" />
+    <img src="https://img.shields.io/badge/release-v0.5.0-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.5.0" />
   </a>
   <img src="https://img.shields.io/badge/single-.exe%20(6.8%20MB)-45b899?style=flat-square&labelColor=0c1117" alt="Single .exe" />
   <img src="https://img.shields.io/badge/Python-3.11%2B%20optional-dfa64b?style=flat-square&labelColor=0c1117" alt="Python optional" />
@@ -50,11 +50,24 @@
 
 ## Что умеет
 
-- Сравнивает официальные цены Steam (**RU · KZ · UA · US**) в рублях по курсам ЦБ РФ.
+- Сравнивает официальные цены Steam (**RU · KZ · UA · US · EU · CH**) и пересчитывает все суммы в выбранную **основную валюту** (`RUB`, `UAH`, `USD`, `EUR`, `KZT`, `TRY`, `PLN`, `GBP`, `CHF`) по курсам ЦБ РФ.
 - Показывает исторический минимум цены (Augmented Steam) и ссылку на SteamDB.
 - Ищет предложения на встроенных площадках (`Plati.Market`, `Steampay`, `Ростелеком Игры`, `iWillPlay`, `GGSel`, `KeysForGamers`) и отсеивает оффлайн-аккаунты, аренду, чужие сиквелы и неподходящие регионы.
 - Отмечает дополнения отдельной меткой **DLC** и опускает их ниже базовой игры, чтобы дешёвое DLC не перебивало поиск.
 - Проверяет вишлист и библиотеку Steam пачкой, позволяет удалять лишние магазины (кроме `Steam Store`) и подключать свои.
+- Автоматически проверяет выход новых релизов на GitHub (при старте и раз в час) и подсвечивает индикатор рядом с версией в левой панели.
+- **Браузерное расширение (Chromium + Firefox, Manifest V3):** показывает компактную карточку с лучшей ценой, региональными ценами Steam и кнопкой «+ Вишлист» прямо на странице игры в Steam (`store.steampowered.com/app/*`).
+
+<details>
+<summary><strong>Установка браузерного расширения (Steam Store Companion)</strong></summary>
+
+1. Запустите **Steam Deal Hunter**, откройте **«5. ИИ и Steam API» → «Плагин для Steam Store»**, включите интеграцию и скопируйте токен сопряжения.
+2. Скачайте архив из [Releases](https://github.com/Artemedi/steam-deal-hunter/releases/latest) и распакуйте в постоянную папку:
+   - **Chrome / Edge / Brave / Opera / Vivaldi / Яндекс.Браузер** → `sdh-extension-chromium.zip` (загрузить через `chrome://extensions` → «Режим разработчика» → «Загрузить распакованное расширение»).
+   - **Firefox** → `sdh-extension-firefox.zip` (`about:debugging#/runtime/this-firefox` → «Загрузить временное дополнение…» → `manifest.json`).
+3. Нажмите на иконку **SDH** в браузере, вставьте токен и нажмите **«Сохранить и проверить»**. Подробнее — в [extension/README.md](extension/README.md).
+
+</details>
 
 ## Без ИИ vs с ИИ (опционально)
 
@@ -103,8 +116,9 @@
 Репозиторий содержит два равноценных движка (**Rust / Axum** и **Python / FastAPI**) с общим фронтендом `ui_dist/`. Таблица бенчмарков `Rust vs Python` перенесена в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```bash
-# UI
-cd frontend && npm ci && npm run build && cd ..
+# UI и браузерное расширение
+cd frontend && npm ci && npm test && npm run build && cd ..
+node --test extension/tests/extension.test.js
 
 # Python
 uv run pytest -q
@@ -121,6 +135,7 @@ cargo test --doc
 
 ## Документация
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — устройство движков (Rust + Python), бенчмарки и безопасность.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — устройство движков (Rust + Python), безопасность и модель расширения.
 - [docs/CUSTOM_STORES.md](docs/CUSTOM_STORES.md) — как подключить свой магазин.
+- [extension/README.md](extension/README.md) — установка и обновление браузерного расширения.
 - [CHANGELOG.md](CHANGELOG.md) — история изменений.

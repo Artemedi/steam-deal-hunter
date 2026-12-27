@@ -1,6 +1,6 @@
 # Архитектура Steam Deal Hunter
 
-Документ описывает устройство **двух равноценных движков** (**Safe Rust / Axum** и **Python / FastAPI**), общего фронтенда (`ui_dist/`), конвейера поиска и матчинга, управления конкурентностью, суточного логирования и модели безопасности версии **`v0.4.2`**.
+Документ описывает устройство **двух равноценных движков** (**Safe Rust / Axum** и **Python / FastAPI**), общего фронтенда (`ui_dist/`), браузерного расширения (`extension/`), конвейера поиска и матчинга, управления конкурентностью, суточного логирования и модели безопасности версии **`v0.5.0`**.
 
 ---
 
@@ -9,7 +9,9 @@
 ```mermaid
 flowchart LR
     UI["Svelte 5 + Tailwind v4<br/>(ui_dist/ · вшит в .exe)"] -->|"REST API + X-SDH-Client: 1"| API["Axum (Rust src/*.rs)<br/>или FastAPI (src/deal_hunter/)"]
+    EXT["MV3 Browser Extension<br/>(Chromium + Firefox · Shadow DOM)"] -->|"/api/ext/* + Bearer token"| API
     API --> SVC["DealHunterService<br/>(service/mod.rs | service.py)"]
+    API --> UPD["UpdateChecker<br/>(GitHub Releases · 1h)"]
     API --> DB[("Общая SQLite WAL<br/>data/deal_hunter.db")]
     API --> LOG["Суточные логи<br/>log/YYYY-MM-DD.log"]
     SVC --> NORM["canonicalize_search_query"]
@@ -18,7 +20,7 @@ flowchart LR
     COL --> FX["Курсы ЦБ РФ (кэш)"]
     COL --> PRE["Детерминированный prefilter"]
     PRE --> LLM["OpenAI-compat батч-матчер<br/>(429/503 retry + fallback)"]
-    API --> PR["SSRF-guarded Page Reader"]
+    API --> PR["SSRF-guarded Page Reader<br/>(DNS pinning)"]
     PR --> LLM
 ```
 
@@ -43,34 +45,45 @@ flowchart LR
 
 ```text
 steam-deal-hunter/
+├── extension/                      # Браузерное расширение Manifest V3 (Chromium + Firefox, zero-build)
+│   ├── manifest.json               # Chromium MV3 (Chrome, Edge, Brave, Opera, Vivaldi, Яндекс)
+│   ├── manifest.firefox.json       # Firefox MV3 (gecko.id + background.scripts)
+│   ├── background.js               # Изолированный воркер (Bearer token + 127.0.0.1/api/ext/*)
+│   ├── content.js / shared.js      # Shadow DOM карточка на store.steampowered.com/app/*
+│   ├── popup.{html,css,js}         # Настройки порта, токена, автопоиска и статуса
+│   └── tests/extension.test.js     # Юнит-тесты хелперов и манифестов (node --test)
 ├── frontend/                       # Исходники общего UI (Svelte 5 Runes + Tailwind v4 + Vite 6)
-│   └── src/
-│       ├── App.svelte              # Навигация, поиск, вишлист, площадки (delete/restore), профили LLM
-│       ├── app.css                 # Дизайн-токены (:root), тёмная/светлая темы
-│       └── lib/                    # api.js, palette.js, PriceRadar, OffersTable, StoreModal и др.
+│   ├── src/
+│   │   ├── App.svelte              # Навигация, поиск (?q=), вишлист, площадки, настройки расширения
+│   │   ├── app.css                 # Дизайн-токены (:root), тёмная/светлая темы, LED-индикатор обновлений
+│   │   └── lib/                    # api.js, money.{js,svelte.js}, palette.js, FxWidget, OffersTable и др.
+│   └── tests/money.test.js         # Юнит-тесты конвертации валют (node --test)
 ├── ui_dist/                        # Собранный общий фронтенд (вшивается в Rust .exe и раздаётся Python)
 ├── src/                            # 100% Safe Rust движок (#![forbid(unsafe_code)])
 │   ├── main.rs / lib.rs / cli.rs   # Точка входа, CLI, автоподбор порта на AddrInUse, --self-test
-│   ├── api.rs                      # Axum REST-роутер (вкл. POST /api/stores/restore-builtins)
+│   ├── api.rs                      # Axum REST-роутер (вкл. /api/update-status, /api/ext/*)
+│   ├── api_ext.rs                  # Узкий Bearer-API для браузерного расширения (/api/ext/*)
 │   ├── api_stores_wishlist.rs      # Хэндлеры площадок, поиска, истории и вишлиста
-│   ├── security.rs                 # Host/Origin/X-SDH-Client guard и SSRF-фильтр
+│   ├── updater.rs                  # Фоновый чекер GitHub Releases (старт + каждый час)
+│   ├── security.rs                 # Host/Origin/X-SDH-Client/Extension guard, DNS-pinned SSRF-фильтр
 │   ├── static_assets.rs            # Встроенные ассеты ui_dist/ (генерируются build.rs)
-│   ├── db/                         # SQLite WAL (bundled rusqlite), stores.rs (delete/restore)
+│   ├── db/                         # SQLite WAL (bundled rusqlite), транзакционные CRUD-модули
 │   ├── collectors/                 # Steam, Plati Elastic, RT, iWillPlay, custom_store, page_reader
 │   ├── matchers/                   # normalize, rules, soa_scorer, llm / llm_protocol
 │   └── service/                    # Оркестрация поиска, baseline и AI-анализатор площадок
 ├── src/deal_hunter/                # Классический Python 3.11+ / FastAPI движок (1:1 паритет)
-│   ├── app.py                      # FastAPI, lifespan логов, Security guard, REST-эндпоинты
+│   ├── app.py                      # FastAPI, lifespan логов/обновлений, Security guard, REST-эндпоинты
 │   ├── service.py                  # Оркестрация поиска, аномалий цен, библиотеки и инспектора
 │   ├── db.py                       # SQLite WAL хранилище, delete_store / restore_builtin_stores
 │   ├── logging_setup.py            # DailyDateFileHandler (log/YYYY-MM-DD.log, 14 дней)
 │   ├── collectors/                 # Зеркальный набор асинхронных коллекторов
 │   └── matchers/                   # rules.py (rapidfuzz) и openrouter.py (OpenAI-compat)
+├── .github/workflows/              # ci.yml (PR/push verify) и release.yml (Win/Linux/macOS/Portable/Ext)
 ├── tests/                          # Автотесты Python (pytest) и Rust (core_units, api_and_parity)
 ├── docs/                           # index.html (/pet-html-ui), ARCHITECTURE.md, CUSTOM_STORES.md, скриншоты
 ├── Cargo.toml / Cargo.lock         # Конфигурация и зависимости Rust-сборки (+ build.rs)
 ├── pyproject.toml / uv.lock        # Конфигурация и зависимости Python 3.11+ (+ run.py)
-└── start.bat / start.sh            # Лаунчеры (start.bat предпочитает steam-deal-hunter.exe)
+└── start.bat / start.sh            # Лаунчеры (автоподбор порта, предпочитают Rust-бинарник)
 ```
 
 ---
@@ -97,7 +110,8 @@ steam-deal-hunter/
 
 ## Конкурентность, логирование и хранение данных
 
-- **Контроль параллельности**: на фронтенде вишлист проверяется пулом из `1–8` воркеров (`wishlist_concurrency`, по умолчанию `3`) с 6-часовым окном свежести. На сервере внешние вызовы защищены `asyncio.Semaphore`: LLM (`1` поток для локальных `Ollama`/`LM Studio`, `2` для облачных API), Augmented Steam (`2` потока + 60-секундный cooldown после `429`), обогащение карточек Digiseller (`4` потока на запрос).
+- **Контроль параллельности**: на фронтенде вишлист проверяется пулом из `1–8` воркеров (`wishlist_concurrency`, по умолчанию `3`) с 6-часовым окном свежести. На сервере внешние вызовы защищены `asyncio.Semaphore` / `tokio::sync::Semaphore`: LLM (`1` поток для локальных `Ollama`/`LM Studio`, `2` для облачных API), Augmented Steam (`2` потока + 60-секундный cooldown после `429` с перепроверкой после семафора), обогащение карточек Digiseller (`6` потоков на запрос).
+- **Фоновая проверка релизов (`src/updater.rs` и `src/deal_hunter/app.py`)**: при старте сервера и далее каждый час выполняется лёгкий запрос к `GitHub Releases API` (таймаут 5 сек, лимит тела 256 KB, фильтрация `draft`/`prerelease`, валидация домена `github.com/Artemedi/steam-deal-hunter/...`). Результат кэшируется в памяти и отдаётся в `/api/bootstrap` и `GET /api/update-status`.
 - **Суточное логирование (`logging_setup.py`)**: `DailyDateFileHandler` пишет полную `DEBUG`/`WARNING`/`ERROR` телеметрию в `log/YYYY-MM-DD.log` (UTF-8), автоматически открывая новый файл после полуночи без переименования открытых дескрипторов на Windows и удаляя файлы старше `14` дней. FastAPI `lifespan`-хук сохраняет привязку логов `uvicorn.error` и `uvicorn.access` после `dictConfig`. API-ключи в лог никогда не попадают.
 - **SQLite WAL и атомарный перенос**: менеджер `_connect()` включает `WAL`, `busy_timeout = 15000` и `foreign_keys = ON`, защищён `threading.RLock()`. Импорт JSON-конфигурации (`import_config`) сначала валидирует все разделы (`settings`, `stores`, `accounts`, `llm_profiles`, лимиты и SSRF), а затем применяет изменения в одной атомарной транзакции.
 
@@ -105,9 +119,10 @@ steam-deal-hunter/
 
 ## Модель безопасности
 
-- **Защита локального контура**: middleware `localhost_security_guard` проверяет доверенный `Host` (защита от DNS rebinding), запрещает межсайтовые запросы (`Sec-Fetch-Site: cross-site` и сверка полной тройки `(scheme, host, port)` у `Origin`) и требует заголовок `X-SDH-Client: 1` на всех мутирующих запросах и на `/api/settings/export`.
-- **Изоляция секретов по `origin`**: сохранённый API-ключ привязан к `(scheme, host, port)` текущего `api_base_url` — при смене провайдера на другой домен ключ не утекает ни при тестовых запросах, ни при сохранении профиля без нового ключа.
-- **SSRF-фильтр (`validate_public_http_url`)**: блокирует loopback, RFC1918, link-local (`169.254.0.0/16`), CGNAT, IPv6-mapped приватные адреса и не-HTTP схемы на каждом шаге редиректа. Диапазон `198.18.0.0/15` разрешён исключительно как результат DNS-резолва доменного имени для совместимости с локальными VPN/TUN Fake-IP клиентами (прямой ввод такого IP в URL блокируется).
+- **Защита локального контура**: middleware `localhost_security_guard` проверяет доверенный `Host` (защита от DNS rebinding, включая корректную обработку bracketed IPv6), запрещает межсайтовые запросы (`Sec-Fetch-Site: cross-site` и проверка `Origin` по хосту/порту/схеме даже при `--host 0.0.0.0`/`::`) и требует заголовок `X-SDH-Client: 1` на всех мутирующих запросах и на `/api/settings/export`.
+- **Изоляция браузерного расширения (`/api/ext/*`)**: интеграция выключена по умолчанию (`opt-in`). `Origin: chrome-extension://...` и `moz-extension://...` допускаются **только** на узкий набор маршрутов `/api/ext/{ping,lookup,search,wishlist}` и **только** при валидном 256-битном Bearer-токене (OS CSPRNG `getrandom`, constant-time сравнение `constant_time_eq`). Веб-источники (включая `https://store.steampowered.com`) и DNS-rebinding `Host` на `/api/ext/*` блокируются; расширение не имеет доступа к `/api/settings`, `/api/settings/export` и ключам LLM. Контент-скрипт на странице Steam никогда не получает токен — все HTTP-запросы идут из изолированного background worker.
+- **Изоляция секретов по `origin`**: сохранённый API-ключ привязан к `(scheme, host, port)` текущего `api_base_url` — при смене провайдера на другой домен ключ не утекает ни при тестовых запросах, ни при сохранении профиля без нового ключа. Все многооператорные записи настроек, профилей и аккаунтов в SQLite выполняются атомарно внутри транзакций.
+- **SSRF-фильтр с DNS-pinning (`safe_fetch_url` / `validate_public_http_url`)**: блокирует loopback, RFC1918, link-local (`169.254.0.0/16`), CGNAT, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), IPv4-compatible (`::/96`), site-local (`fec0::/10`), discard (`100::/64`), benchmarking (`2001:2::/48`), IPv6-mapped приватные адреса и не-HTTP схемы на каждом шаге редиректа. В Rust валидированные IP закрепляются на `reqwest::Client::resolve_to_addrs` на каждый хоп (защита от DNS-rebinding TOCTOU). Диапазон `198.18.0.0/15` разрешён исключительно как результат DNS-резолва доменного имени для совместимости с локальными VPN/TUN Fake-IP клиентами.
 
 ---
 
@@ -115,7 +130,8 @@ steam-deal-hunter/
 
 - Интерфейс спроектирован вокруг центральной оси таблицы (`Цена → vs Steam → Тип/Регион`), чтобы взгляд не бегал по краям широкого монитора.
 - **Регион и кошелёк**: Швейцария выбирается отдельно как `CH`, автоматически устанавливает `CHF` и запрашивает швейцарскую витрину Steam. Профиль и пользовательская площадка поддерживают тот же список валют, что и основная валюта; оба движка принимают CHF, GBP и PLN при сохранении и импорте конфигурации.
-- **Основная валюта**: общий выпадающий список переключает UAH, USD, EUR, RUB, KZT, TRY, PLN, GBP и CHF во всех разделах. Выбор сохраняется в браузере (`sdh_display_currency`). Цены, денежные разницы, история, предпросмотр площадок и калькулятор пересчитываются по курсам приложения; целевая цена вишлиста вводится в выбранной валюте. API и SQLite сохраняют суммы в RUB для совместимости обоих движков. При отсутствии курса сумма не показывается под неверной валютой.
+- **Основная валюта**: компактный селектор внутри блока курсов валют сайдбара (`FxWidget`) переключает UAH, USD, EUR, RUB, KZT, TRY, PLN, GBP и CHF во всех разделах. Выбор сохраняется в браузере (`sdh_display_currency`). Цены, денежные разницы, история, предпросмотр площадок и калькулятор пересчитываются по курсам приложения; целевая цена вишлиста вводится в выбранной валюте. API и SQLite сохраняют суммы в RUB для совместимости обоих движков. При отсутствии курса сумма не показывается под неверной валютой.
+- **Индикатор обновлений и deep-link**: в шапке сайдбара рядом с `PRICE TERMINAL // v0.5.0` расположен LED-индикатор (погашен при актуальной версии, плавно «дышит» изумрудно-зелёным при выходе нового релиза на GitHub с тултипом и переходом на страницу релиза). Веб-интерфейс также поддерживает deep-link `/?q=<название>` для мгновенного открытия разбора из браузерного расширения.
 - Семантическая палитра из 4 слотов (`Фон`, `Акцент`, `Выгода`, `Минус`) пересчитывает все производные поверхности (`--surface-*`, `*-soft`, `*-bd`) и контрастный текст кнопок через `palette.js` независимо для тёмной и светлой тем.
 - Второстепенные инструменты (палитра, курсы ЦБ РФ, командная палитра) убраны в сворачиваемый блок сайдбара, а отладочная телеметрия (`store_runs`, `filter_stage`, причины вердиктов) полностью исключена из DOM по умолчанию (`show_debug_info = False`).
 - Управление площадками: удаление разрешено для всех магазинов, кроме защищённого опорного `steam_official` (`400 Bad Request`). Зарезервированные ID удалённых встроенных площадок нельзя занять пользовательским коннектором (`409 Conflict`). Эндпоинт `POST /api/stores/restore-builtins` возвращает отсутствующие встроенные площадки, не перезаписывая настройки существующих.
