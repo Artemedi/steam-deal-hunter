@@ -561,6 +561,7 @@ impl OpenRouterClient {
                     Some(remaining),
                 )
                 .await;
+            let chunk_failed = cv.is_empty() && cm.errors > 0;
             merged_verdicts.extend(cv);
             merged_meta.calls += cm.calls;
             merged_meta.retries_429 += cm.retries_429;
@@ -574,6 +575,9 @@ impl OpenRouterClient {
             }
             if cm.error.is_some() {
                 merged_meta.error = cm.error;
+            }
+            if chunk_failed {
+                break;
             }
         }
         (merged_verdicts, merged_meta)
@@ -632,7 +636,16 @@ impl OpenRouterClient {
             batches.push(cur);
         }
 
+        let norm_base = normalize_base_url(Some(base_url));
+        let total_budget = if is_local_url(&norm_base) { 60.0 } else { 35.0 };
+        let overall_t0 = Instant::now();
+
         for batch in batches {
+            let remaining = total_budget - overall_t0.elapsed().as_secs_f64();
+            if remaining < 1.5 {
+                agg.error = Some(format!("LLM batch budget ({total_budget:.0}s) exceeded"));
+                break;
+            }
             if batch.len() == 1 {
                 let (gi, q, offs, sr) = batch[0];
                 let (cv, cm) = self
@@ -645,9 +658,10 @@ impl OpenRouterClient {
                         free_only,
                         base_url,
                         sr.cloned(),
-                        None,
+                        Some(remaining),
                     )
                     .await;
+                let failed = cv.is_empty() && cm.errors > 0;
                 out[gi].extend(cv);
                 agg.calls += cm.calls;
                 agg.retries_429 += cm.retries_429;
@@ -661,6 +675,9 @@ impl OpenRouterClient {
                 if cm.error.is_some() {
                     agg.error = cm.error;
                 }
+                if failed {
+                    break;
+                }
                 continue;
             }
 
@@ -672,8 +689,10 @@ impl OpenRouterClient {
                     fallback_models,
                     free_only,
                     base_url,
+                    Some(remaining),
                 )
                 .await;
+            let failed = bm.is_empty() && meta.errors > 0;
             for ((gi, oid), verdict) in bm {
                 out[gi].insert(oid, verdict);
             }
@@ -689,6 +708,9 @@ impl OpenRouterClient {
             if meta.error.is_some() {
                 agg.error = meta.error;
             }
+            if failed {
+                break;
+            }
         }
         (out, agg)
     }
@@ -702,6 +724,7 @@ impl OpenRouterClient {
         fallback_models: &[String],
         free_only: bool,
         base_url: &str,
+        budget_secs: Option<f64>,
     ) -> (HashMap<(usize, String), OfferVerdict>, LlmMeta) {
         let mut tok_map: HashMap<String, (usize, String)> = HashMap::new();
         let mut game_entries = Vec::with_capacity(batch.len());
@@ -749,7 +772,7 @@ impl OpenRouterClient {
                 fallback_models,
                 free_only,
                 base_url,
-                None,
+                budget_secs,
             )
             .await;
         let mut out = HashMap::new();
