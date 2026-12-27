@@ -44,6 +44,7 @@ ACCOUNT_REGION_TO_CC: dict[str, str] = {
     "AR": "AR",
     "US": "US",
     "EU": "DE",
+    "CH": "CH",
     "GLOBAL": "US",
 }
 
@@ -159,6 +160,7 @@ REGION_COMPATIBILITY: dict[str, set[RegionTag]] = {
     "AR": {"GLOBAL"},
     "US": {"GLOBAL"},
     "EU": {"GLOBAL"},
+    "CH": {"GLOBAL"},
     "GLOBAL": {"GLOBAL", "RU_CIS", "RU_ONLY", "CIS_NO_RU", "KZ_ONLY", "UA_ONLY", "TR_ONLY", "OTHER"},
 }
 

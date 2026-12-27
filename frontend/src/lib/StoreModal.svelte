@@ -1,5 +1,6 @@
 <script>
-  import { api, fmtRub, fmtNative } from './api.js';
+  import { displayCurrency, fmtMoney } from './money.svelte.js';
+  import { api, fmtNative, CURR_SYM, SUPPORTED_CURRENCIES } from './api.js';
 
   let {
     open = false,
@@ -409,7 +410,7 @@
                     <div class="flex items-center justify-between gap-2 px-2 py-1 rounded" style="background: var(--surface-2)">
                       <span class="truncate">{ao.title}</span>
                       <span class="font-mono tabular font-semibold shrink-0" style="color: var(--ok)">
-                        {fmtRub(ao.price_rub)}
+                        {fmtMoney(ao.price_rub)}
                       </span>
                     </div>
                   {/each}
@@ -468,12 +469,9 @@
         <label class="flex flex-col gap-1 text-xs">
           <span style="color: var(--muted)">Валюта цен по умолчанию</span>
           <select class="ed-input" bind:value={form.default_currency} disabled={form.is_builtin}>
-            <option value="RUB">RUB (₽)</option>
-            <option value="KZT">KZT (₸)</option>
-            <option value="UAH">UAH (₴)</option>
-            <option value="TRY">TRY (₺)</option>
-            <option value="USD">USD ($)</option>
-            <option value="EUR">EUR (€)</option>
+            {#each SUPPORTED_CURRENCIES as code (code)}
+              <option value={code}>{code}{CURR_SYM[code] && CURR_SYM[code] !== code ? ` (${CURR_SYM[code]})` : ''}</option>
+            {/each}
           </select>
         </label>
 
@@ -556,8 +554,8 @@
                   <div class="flex items-center justify-between gap-2 px-2 py-1 rounded" style="background: var(--surface)">
                     <span class="truncate">{so.title}</span>
                     <span class="font-mono tabular font-semibold shrink-0" style="color: var(--ok)">
-                      {fmtRub(so.price_rub)}
-                      {#if so.native_currency && so.native_currency !== 'RUB'}
+                      {fmtMoney(so.price_rub)}
+                      {#if so.native_currency && so.native_currency !== displayCurrency.code}
                         ({fmtNative(so.native_price, so.native_currency)})
                       {/if}
                     </span>

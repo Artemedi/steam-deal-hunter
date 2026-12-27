@@ -172,7 +172,7 @@ pub fn distill_json_for_llm(data: &Value, base_url: &str) -> DistilledPage {
         }
         if let Some(c) = first.get("currency").and_then(Value::as_str) {
             let cu = c.to_ascii_uppercase();
-            if matches!(cu.as_str(), "RUB" | "KZT" | "UAH" | "TRY" | "USD" | "EUR") {
+            if crate::models::SUPPORTED_CURRENCIES.contains(&cu.as_str()) {
                 curr = cu;
             }
         }

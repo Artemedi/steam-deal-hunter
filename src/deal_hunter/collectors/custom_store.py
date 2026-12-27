@@ -32,7 +32,7 @@ AUTO_CARD_SELECTORS = [
     "article",
 ]
 
-PRICE_TEXT_RE = re.compile(r"\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|₸|₴|₺|\$|€|USD|EUR|KZT|UAH|RUB)", re.I)
+PRICE_TEXT_RE = re.compile(r"\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|₸|₴|₺|\$|€|USD|EUR|KZT|UAH|RUB|£|GBP|zł|PLN|CHF)", re.I)
 
 
 def _format_url(template: str, query: str) -> str:

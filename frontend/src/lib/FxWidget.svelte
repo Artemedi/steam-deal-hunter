@@ -1,5 +1,6 @@
 <script>
-  import { CURR_SYM, REGION_TO_CURRENCY, formatFxUnitRate } from './api.js';
+  import { fmtMoney, formatDisplayRate } from './money.svelte.js';
+  import { CURR_SYM, REGION_TO_CURRENCY } from './api.js';
 
   let {
     fxRates = {},
@@ -76,7 +77,7 @@
         class="text-[10.5px] font-mono cursor-pointer hover:underline"
         style="color: var(--accent-text)"
         onclick={() => (showCalc = !showCalc)}
-        title="Быстрый пересчёт суммы в рубли"
+        title="Пересчёт в основную валюту"
       >
         {showCalc ? 'Скрыть ×' : 'Калькулятор'}
       </button>
@@ -96,10 +97,10 @@
       {/each}
     </div>
 
-    <!-- Exact 1-unit RUB equivalent -->
+    <!-- Equivalent in the selected display currency -->
     {#if activeRate}
       <div class="font-mono tabular text-[11.5px] font-semibold px-2 py-1 rounded" style="background: var(--surface-2); color: var(--fg)">
-        {formatFxUnitRate(selectedCode, fxRates, false)}
+        {formatDisplayRate(selectedCode, fxRates, false)}
       </div>
     {/if}
 
@@ -114,7 +115,7 @@
         />
         <span class="text-[11px]" style="color: var(--muted)">{CURR_SYM[selectedCode] || selectedCode} =</span>
         <span class="font-bold text-xs" style="color: var(--ok)">
-          {convertedRub !== null ? `${convertedRub.toLocaleString('ru-RU')} ₽` : '—'}
+          {fmtMoney(convertedRub)}
         </span>
       </div>
     {/if}

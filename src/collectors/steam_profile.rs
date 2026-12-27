@@ -24,6 +24,7 @@ fn cc_default_currency(cc: &str) -> &'static str {
         "KZ" => "KZT",
         "UA" => "UAH",
         "DE" => "EUR",
+        "CH" => "CHF",
         _ => "USD",
     }
 }

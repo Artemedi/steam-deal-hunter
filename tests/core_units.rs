@@ -834,3 +834,47 @@ fn test_ultrareview_v043_fixes() {
     assert_eq!(o_ru.price_rub, Some(2000.0));
     assert_eq!(o_ru.raw_meta["digiseller_has_ru_option"], json!(true));
 }
+
+#[test]
+fn test_swiss_storefront_country_and_currency() {
+    use steam_deal_hunter::matchers::rules::{account_region_to_cc, expand_custom_regions};
+    use steam_deal_hunter::models::{OfferVerdict, SUPPORTED_CURRENCIES};
+
+    assert_eq!(account_region_to_cc("CH"), "CH");
+    assert!(SUPPORTED_CURRENCIES.contains(&"CHF"));
+    assert!(expand_custom_regions(&["CH".into()]).contains("GLOBAL"));
+    assert_eq!(
+        parse_price_and_currency("19.99 CHF", "RUB"),
+        (Some(19.99), "CHF".into())
+    );
+    let swiss: SteamAccount = serde_json::from_value(json!({
+        "name": "Swiss", "region": "CH", "currency": "CHF"
+    }))
+    .unwrap();
+    let offer = Offer {
+        source: "steam_official".into(),
+        raw_meta: HashMap::from([("steam_official_region".into(), json!("CH"))]),
+        ..Default::default()
+    };
+    let verdict: OfferVerdict = serde_json::from_value(json!({
+        "offer_id": "steam_ch", "is_valid_steam_game": true,
+        "edition_tier": "standard", "delivery_type": "gift", "region_tag": "OTHER"
+    }))
+    .unwrap();
+    assert!(is_offer_compatible_with_account(
+        &swiss,
+        &verdict,
+        false,
+        Some(&offer)
+    ));
+    let euro = SteamAccount {
+        region: "EU".into(),
+        ..swiss
+    };
+    assert!(!is_offer_compatible_with_account(
+        &euro,
+        &verdict,
+        false,
+        Some(&offer)
+    ));
+}

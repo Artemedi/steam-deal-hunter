@@ -90,6 +90,7 @@ fn currency_patterns() -> &'static [(Regex, &'static str)] {
             (Regex::new(r"(?i)(?:CDN|CA)\$|\bcad\b").unwrap(), "CAD"),
             (Regex::new(r"(?i)AU?\$|\baud\b").unwrap(), "AUD"),
             (Regex::new(r"(?i)(?:Mex|MX)\$|\bmxn\b").unwrap(), "MXN"),
+            (Regex::new(r"(?i)\bchf\b|\bsfr\.?|\bfr\.").unwrap(), "CHF"),
             (Regex::new(r"(?i)£|\bgbp\b").unwrap(), "GBP"),
             (Regex::new(r"(?i)zł|\bpln\b").unwrap(), "PLN"),
             (Regex::new(r"(?i)€|\beur\b").unwrap(), "EUR"),

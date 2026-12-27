@@ -1,11 +1,10 @@
 <script>
+  import { displayCurrency, DISPLAY_CURRENCIES, displaySymbol, hasCurrencyRate, fmtMoney, fmtDelta, toDisplayMoney, toStoredMoney, formatDisplayRate } from './lib/money.svelte.js';
   import { onMount, flushSync } from 'svelte';
   import {
     api,
-    fmtRub,
     fmtNative,
     fmtDate,
-    formatFxUnitRate,
     isLocalProvider,
     safeExternalUrl,
     PROVIDER_PRESETS,
@@ -184,11 +183,28 @@
       : fxRates
   );
 
+  $effect(() => {
+    displayCurrency.rates = { ...fxRates, ...(activeView === 'search' ? effectiveSearchFx : {}) };
+  });
+
+  $effect(() => {
+    try { localStorage.setItem('sdh_display_currency', displayCurrency.code); } catch { /* Storage may be unavailable. */ }
+  });
+
+  function changeDisplayCurrency(code) {
+    if (!hasCurrencyRate(code)) return;
+    const targetRub = toStoredMoney(wlNewTarget);
+    displayCurrency.code = code;
+    if (wlNewTarget !== '' && wlNewTarget != null) {
+      wlNewTarget = targetRub === null ? '' : Number(toDisplayMoney(targetRub).toFixed(2));
+    }
+  }
+
   let heroSavings = $derived.by(() => {
     const sb = searchResult?.steam_baseline;
     if (!sb || sb.savings_vs_steam_rub == null || sb.savings_vs_steam_pct == null) return null;
     return {
-      sRub: Math.round(sb.savings_vs_steam_rub),
+      sRub: sb.savings_vs_steam_rub,
       sPct: Math.round(sb.savings_vs_steam_pct),
     };
   });
@@ -290,14 +306,14 @@
     if (!item?.last_steam_price_rub || item.last_steam_price_rub <= 0 || item.last_best_price_rub == null) {
       return null;
     }
-    const diffRub = Math.round(item.last_best_price_rub - item.last_steam_price_rub);
+    const diffRub = item.last_best_price_rub - item.last_steam_price_rub;
     const diffPct = Math.round(((item.last_best_price_rub - item.last_steam_price_rub) / item.last_steam_price_rub) * 100);
     return { diffRub, diffPct };
   }
 
   function wishlistDelta(item) {
     if (item?.prev_best_price_rub == null || item?.last_best_price_rub == null) return null;
-    return Math.round(item.last_best_price_rub - item.prev_best_price_rub);
+    return item.last_best_price_rub - item.prev_best_price_rub;
   }
 
   function wishlistMetaParts(item) {
@@ -306,7 +322,7 @@
       const an = wishlistAccountName(item.account_id);
       if (an) parts.push(an);
     }
-    if (item.target_price_rub) parts.push(`Цель ≤ ${fmtRub(item.target_price_rub)}`);
+    if (item.target_price_rub) parts.push(`Цель ≤ ${fmtMoney(item.target_price_rub)}`);
     if (item.last_checked_at) parts.push(fmtDate(item.last_checked_at));
     return parts.join(' · ');
   }
@@ -573,7 +589,7 @@
 
   function deluxeDeltaInfo(sr) {
     if (!sr?.best_expanded?.offer?.price_rub || !sr?.best_standard?.offer?.price_rub) return null;
-    const dRub = Math.round(sr.best_expanded.offer.price_rub - sr.best_standard.offer.price_rub);
+    const dRub = sr.best_expanded.offer.price_rub - sr.best_standard.offer.price_rub;
     const dPct = Math.round(((sr.best_expanded.offer.price_rub - sr.best_standard.offer.price_rub) / sr.best_standard.offer.price_rub) * 100);
     const isGood = sr.recommended_edition?.verdict?.edition_tier === 'expanded' || dPct <= (sr.edition_delta_pct ?? 15);
     return { dRub, dPct, isGood };
@@ -637,14 +653,16 @@
   async function addManualWishlist() {
     if (!wlNewQuery.trim()) return;
     try {
-      const targetVal = wlNewTarget ? Number(wlNewTarget) : null;
+      const hasTarget = wlNewTarget !== '' && wlNewTarget != null;
+      const targetVal = hasTarget ? toStoredMoney(wlNewTarget) : null;
+      if (hasTarget && targetVal === null) throw new Error('Не удалось пересчитать целевую цену: нет курса валюты.');
       const accId = wlAccountFilter !== 'all' ? Number(wlAccountFilter) : activeAccount?.id ?? null;
       await api('/api/wishlist', {
         method: 'POST',
         body: {
           query: wlNewQuery.trim(),
           account_id: accId,
-          target_price_rub: targetVal && !Number.isNaN(targetVal) ? targetVal : null,
+          target_price_rub: targetVal,
         },
       });
       wlNewQuery = '';
@@ -1461,6 +1479,23 @@
   <!-- MAIN EDITORIAL STAGE -->
   <main class="editorial-stage">
     <div class="stage-inner flex flex-col gap-5">
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <label for="display-currency" class="text-xs" style="color: var(--muted)">Основная валюта:</label>
+        <select
+          id="display-currency"
+          class="ed-input !py-1.5 text-xs font-semibold !w-auto"
+          value={displayCurrency.code}
+          onchange={(event) => changeDisplayCurrency(event.currentTarget.value)}
+        >
+          {#each DISPLAY_CURRENCIES as code (code)}
+            <option value={code} disabled={!hasCurrencyRate(code)}>{code}</option>
+          {/each}
+        </select>
+        {#if !loadingBoot && !hasCurrencyRate(displayCurrency.code)}
+          <span class="text-xs" style="color: var(--amber)">Курс {displayCurrency.code} недоступен</span>
+        {/if}
+      </div>
+
       <!-- Bootstrap Error Retry Banner -->
       {#if !loadingBoot && bootError}
         <div class="ed-card p-3.5 flex flex-wrap items-center justify-between gap-3" style="border-color: var(--rose-bd); background: var(--rose-soft);" role="alert">
@@ -1472,7 +1507,6 @@
           </button>
         </div>
       {/if}
-
       <!-- Quick Onboarding LLM Key Banner -->
       {#if !loadingBoot && !bootError && !llmReady && !bannerDismissed}
         <div class="ed-card ed-card-amber p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -1670,14 +1704,14 @@
                     class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
                     style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
                   >
-                    −{heroSavings.sRub.toLocaleString('ru-RU')} ₽ (−{heroSavings.sPct}% к Steam)
+                    {fmtDelta(-heroSavings.sRub)} (−{heroSavings.sPct}% к Steam)
                   </span>
                 {:else if heroSavings && heroSavings.sRub < -1}
                   <span
                     class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
                     style="background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);"
                   >
-                    +{Math.abs(heroSavings.sRub).toLocaleString('ru-RU')} ₽ (+{Math.abs(heroSavings.sPct)}% к Steam)
+                    {fmtDelta(-heroSavings.sRub)} (+{Math.abs(heroSavings.sPct)}% к Steam)
                   </span>
                 {/if}
               </div>
@@ -1693,7 +1727,7 @@
                           ? 'color: var(--rose)'
                           : ''}
                     >
-                      {fmtRub(searchResult.best_standard.offer.price_rub)}
+                      {fmtMoney(searchResult.best_standard.offer.price_rub)}
                     </div>
                     {#if searchResult.steam_baseline?.best_discount_vs_steam_regular_pct && searchResult.steam_baseline.best_discount_vs_steam_regular_pct > 0}
                       <span
@@ -1736,7 +1770,7 @@
                   </span>
                   {#if searchResult.steam_baseline.account_region_price?.discount_percent && searchResult.steam_baseline.regular_price_rub}
                     <span class="text-[11px] font-mono line-through" style="color: var(--muted)">
-                      {fmtRub(searchResult.steam_baseline.regular_price_rub)}
+                      {fmtMoney(searchResult.steam_baseline.regular_price_rub)}
                     </span>
                   {/if}
                 </div>
@@ -1745,7 +1779,7 @@
                   <div class="flex flex-col gap-0.5">
                     <div class="flex flex-wrap items-baseline gap-2">
                       <div class="text-2xl font-extrabold font-mono tabular" style="color: var(--accent-text)">
-                        {fmtRub(searchResult.steam_baseline.account_region_price.price_rub)}
+                        {fmtMoney(searchResult.steam_baseline.account_region_price.price_rub)}
                       </div>
                       {#if searchResult.steam_baseline.account_region_price.discount_percent}
                         <span
@@ -1756,10 +1790,10 @@
                         </span>
                       {/if}
                     </div>
-                    {#if searchResult.steam_baseline.account_region_price.currency !== 'RUB'}
+                    {#if searchResult.steam_baseline.account_region_price.currency !== displayCurrency.code}
                       <div class="text-[11px] font-mono tabular" style="color: var(--muted)">
                         {fmtNative(searchResult.steam_baseline.account_region_price.native_price, searchResult.steam_baseline.account_region_price.currency)}
-                        · {formatFxUnitRate(
+                        · {formatDisplayRate(
                           searchResult.steam_baseline.account_region_price.currency,
                           effectiveSearchFx,
                           true,
@@ -1783,7 +1817,7 @@
                     {/if}
                     {#if searchResult.steam_baseline.cheapest_steam_price}
                       <span class="text-[11px] font-mono" style="color: var(--muted)">
-                        Мин. в Steam {searchResult.steam_baseline.cheapest_steam_price.region}: {fmtRub(searchResult.steam_baseline.cheapest_steam_price.price_rub)}
+                        Мин. в Steam {searchResult.steam_baseline.cheapest_steam_price.region}: {fmtMoney(searchResult.steam_baseline.cheapest_steam_price.price_rub)}
                       </span>
                     {/if}
                   </div>
@@ -1824,7 +1858,7 @@
                         ? 'background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);'
                         : 'background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);'}
                     >
-                      {heroDeluxe.dRub >= 0 ? `+${heroDeluxe.dRub.toLocaleString('ru-RU')} ₽ (+${heroDeluxe.dPct}%)` : `−${Math.abs(heroDeluxe.dRub).toLocaleString('ru-RU')} ₽ (${heroDeluxe.dPct}%)`}
+                      {fmtDelta(heroDeluxe.dRub)} ({heroDeluxe.dPct >= 0 ? '+' : ''}{heroDeluxe.dPct}%)
                     </span>
                   {/if}
                 </div>
@@ -1833,7 +1867,7 @@
                     class="text-2xl font-extrabold font-mono tabular"
                     style="color: {heroDeluxe ? (heroDeluxe.isGood ? 'var(--ok)' : 'var(--rose)') : 'var(--accent-text)'}"
                   >
-                    {fmtRub(searchResult.best_expanded.offer.price_rub)}
+                    {fmtMoney(searchResult.best_expanded.offer.price_rub)}
                   </div>
                   <div class="text-xs font-semibold truncate">{searchResult.best_expanded.offer.source_name}</div>
                   <div class="text-[11px] truncate" style="color: var(--muted)" title={searchResult.best_expanded.offer.title}>
@@ -1867,11 +1901,11 @@
                   {/if}
                 </div>
                 <div class="flex flex-col gap-0.5">
-                  <div class="text-2xl font-extrabold font-mono tabular">{fmtRub(searchResult.best_other_region.offer.price_rub)}</div>
-                  {#if searchResult.best_other_region.offer.native_currency && searchResult.best_other_region.offer.native_currency !== 'RUB'}
+                  <div class="text-2xl font-extrabold font-mono tabular">{fmtMoney(searchResult.best_other_region.offer.price_rub)}</div>
+                  {#if searchResult.best_other_region.offer.native_currency && searchResult.best_other_region.offer.native_currency !== displayCurrency.code}
                     <div class="text-[11px] font-mono tabular" style="color: var(--muted)">
                       {fmtNative(searchResult.best_other_region.offer.native_price, searchResult.best_other_region.offer.native_currency)}
-                      · {formatFxUnitRate(
+                      · {formatDisplayRate(
                         searchResult.best_other_region.offer.native_currency,
                         effectiveSearchFx,
                         true,
@@ -2093,7 +2127,10 @@
                 type="number"
                 class="ed-input w-36 tabular"
                 bind:value={wlNewTarget}
-                placeholder="Цель ₽ (опц.)"
+                placeholder={`Цель ${displaySymbol()} (опц.)`}
+                aria-label={`Целевая цена в ${displayCurrency.code}`}
+                min="0"
+                step="0.01"
               />
               <button type="button" class="ed-btn ed-btn-primary text-xs" onclick={addManualWishlist}>
                 + Добавить
@@ -2128,7 +2165,7 @@
                 <select class="ed-input !py-1.5 text-xs" bind:value={wlSort}>
                   <option value="added_desc">Сначала новые</option>
                   <option value="savings_pct_desc">По выгоде vs Steam (% ↓)</option>
-                  <option value="savings_desc">По выгоде vs Steam (₽ ↓)</option>
+                  <option value="savings_desc">По выгоде vs Steam ({displaySymbol()} ↓)</option>
                   <option value="best_asc">По лучшей цене ↑</option>
                   <option value="steam_asc">По цене Steam ↑</option>
                   <option value="checked_desc">Недавно проверенные ↓</option>
@@ -2181,17 +2218,17 @@
                       </th>
                       <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('best')}>
-                          Цена ₽{wlSort === 'best_asc' ? ' ↑' : ''}
+                          Цена {displaySymbol()}{wlSort === 'best_asc' ? ' ↑' : ''}
                         </button>
                       </th>
                       <th class="py-2 px-2 text-left font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('savings')}>
-                          vs Steam{wlSort === 'savings_pct_desc' ? ' %↓' : wlSort === 'savings_desc' ? ' ₽↓' : ''}
+                          vs Steam{wlSort === 'savings_pct_desc' ? ' %↓' : wlSort === 'savings_desc' ? ` ${displaySymbol()}↓` : ''}
                         </button>
                       </th>
                       <th class="py-2 px-2 text-right font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
                         <button type="button" class="cursor-pointer hover:underline uppercase" onclick={() => toggleWishlistSort('steam')}>
-                          Steam ₽{wlSort === 'steam_asc' ? ' ↑' : ''}
+                          Steam {displaySymbol()}{wlSort === 'steam_asc' ? ' ↑' : ''}
                         </button>
                       </th>
                       <th class="py-2 px-2 text-left font-semibold uppercase tracking-wider text-[10.5px] whitespace-nowrap">
@@ -2258,11 +2295,11 @@
                               class="text-[13px] font-extrabold leading-tight"
                               style={item._sav && item._sav.diffRub > 1 ? 'color: var(--rose)' : 'color: var(--ok)'}
                             >
-                              {fmtRub(item.last_best_price_rub)}
+                              {fmtMoney(item.last_best_price_rub)}
                             </div>
                             {#if item._delta !== null && item._delta !== 0}
                               <div class="text-[10px] mt-0.5" style="color: {item._delta < 0 ? 'var(--ok)' : 'var(--rose)'}">
-                                Δ {item._delta > 0 ? `+${item._delta}` : item._delta} ₽
+                                Δ {fmtDelta(item._delta)}
                               </div>
                             {/if}
                           {:else}
@@ -2277,14 +2314,14 @@
                                 class="px-2 py-0.5 rounded-full text-[10.5px] font-bold inline-block leading-tight"
                                 style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
                               >
-                                −{Math.abs(item._sav.diffRub).toLocaleString('ru-RU')} ₽ ({item._sav.diffPct}%)
+                                {fmtDelta(item._sav.diffRub)} ({item._sav.diffPct}%)
                               </span>
                             {:else if item._sav.diffRub > 1}
                               <span
                                 class="px-2 py-0.5 rounded-full text-[10.5px] font-bold inline-block leading-tight"
                                 style="background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);"
                               >
-                                +{item._sav.diffRub.toLocaleString('ru-RU')} ₽ (+{item._sav.diffPct}%)
+                                {fmtDelta(item._sav.diffRub)} (+{item._sav.diffPct}%)
                               </span>
                             {:else}
                               <span
@@ -2302,7 +2339,7 @@
                         <td class="py-2.5 px-2 align-middle text-right font-mono tabular">
                           {#if item.last_steam_price_rub}
                             <div class="text-[12.5px] font-semibold leading-tight" style="color: var(--accent-text)">
-                              {fmtRub(item.last_steam_price_rub)}
+                              {fmtMoney(item.last_steam_price_rub)}
                             </div>
                             {#if item.last_steam_discount_pct}
                               <span class="px-1.5 py-0.2 rounded-full text-[10px] font-bold inline-block mt-0.5" style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);">
@@ -2401,7 +2438,7 @@
                           </div>
                         </div>
                         <div class="text-right font-mono tabular shrink-0">
-                          <div class="text-xs font-bold" style="color: var(--accent-text)">{fmtRub(h.best_account_price_rub)}</div>
+                          <div class="text-xs font-bold" style="color: var(--accent-text)">{fmtMoney(h.best_account_price_rub)}</div>
                           <div class="text-[10.5px]" style="color: var(--muted)">{h.best_account_store || '—'}</div>
                         </div>
                       </button>
@@ -2559,7 +2596,7 @@
                     }
                   }}
                 >
-                  {#each ['RU', 'KZ', 'UA', 'CIS', 'TR', 'AR', 'US', 'EU', 'GLOBAL'] as r (r)}
+                  {#each Object.keys(REGION_TO_CURRENCY) as r (r)}
                     <option value={r}>{r} — {REGION_LABELS[r] || r}</option>
                   {/each}
                 </select>
@@ -2568,7 +2605,7 @@
               <label class="flex flex-col gap-1 text-xs">
                 <span style="color: var(--muted)">Валюта кошелька</span>
                 <select class="ed-input" bind:value={accForm.currency}>
-                  {#each ['RUB', 'KZT', 'UAH', 'TRY', 'USD', 'EUR'] as c (c)}
+                  {#each DISPLAY_CURRENCIES as c (c)}
                     <option value={c}>{c}</option>
                   {/each}
                 </select>

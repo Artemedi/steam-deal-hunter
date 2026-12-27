@@ -33,7 +33,10 @@ const AUTO_CARD_SELECTORS: &[&str] = &[
 fn price_text_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|₸|₴|₺|\$|€|USD|EUR|KZT|UAH|RUB)").unwrap()
+        Regex::new(
+            r"(?i)\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|₸|₴|₺|\$|€|USD|EUR|KZT|UAH|RUB|£|GBP|zł|PLN|CHF)",
+        )
+        .unwrap()
     })
 }
 

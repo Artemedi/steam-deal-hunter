@@ -1,8 +1,7 @@
 <script>
+  import { displayCurrency, fmtMoney, fmtDelta, formatDisplayRate } from './money.svelte.js';
   import {
-    fmtRub,
     fmtNative,
-    formatFxUnitRate,
     safeExternalUrl,
     REGION_LABELS,
   } from './api.js';
@@ -58,10 +57,10 @@
         label: o.source_name || o.source,
         sub: o.seller ? `${o.seller} · ${REGION_LABELS[e.verdict?.region_tag] || e.verdict?.region_tag}` : (REGION_LABELS[e.verdict?.region_tag] || ''),
         priceRub: Number(o.price_rub),
-        native: o.native_currency !== 'RUB' ? fmtNative(o.native_price, o.native_currency) : '',
+        native: o.native_currency !== displayCurrency.code ? fmtNative(o.native_price, o.native_currency) : '',
         unitRate:
-          o.native_currency !== 'RUB'
-            ? formatFxUnitRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
+          o.native_currency !== displayCurrency.code
+            ? formatDisplayRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
             : '',
         isBaseline: false,
         tab: 'account',
@@ -83,10 +82,10 @@
           label: o.source_name || o.source,
           sub: REGION_LABELS[bestOther.verdict?.region_tag] || bestOther.verdict?.region_tag || 'Global',
           priceRub: Number(o.price_rub),
-          native: o.native_currency !== 'RUB' ? fmtNative(o.native_price, o.native_currency) : '',
+          native: o.native_currency !== displayCurrency.code ? fmtNative(o.native_price, o.native_currency) : '',
           unitRate:
-            o.native_currency !== 'RUB'
-              ? formatFxUnitRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
+            o.native_currency !== displayCurrency.code
+              ? formatDisplayRate(o.native_currency, effectiveFx, true, o.native_price, o.price_rub)
               : '',
           isBaseline: false,
           tab: 'other',
@@ -109,10 +108,10 @@
           label: `Steam ${sr.region} (${REGION_LABELS[sr.region] || sr.region})`,
           sub: sr.discount_percent ? `Офиц. −${Math.abs(sr.discount_percent)}%` : 'Офиц. витрина',
           priceRub: Number(sr.price_rub),
-          native: sr.currency !== 'RUB' ? fmtNative(sr.native_price, sr.currency) : '',
+          native: sr.currency !== displayCurrency.code ? fmtNative(sr.native_price, sr.currency) : '',
           unitRate:
-            sr.currency !== 'RUB'
-              ? formatFxUnitRate(sr.currency, effectiveFx, true, sr.native_price, sr.price_rub)
+            sr.currency !== displayCurrency.code
+              ? formatDisplayRate(sr.currency, effectiveFx, true, sr.native_price, sr.price_rub)
               : '',
           isBaseline: isAnchor,
           baselineLabel: isAccReg ? 'База Steam' : `Эталон ${srReg}`,
@@ -130,7 +129,7 @@
       const halves = item.isBaseline
         ? BASELINE_HALVES
         : Math.max(1, Math.min(TOTAL_HALVES, Math.round(ratio * BASELINE_HALVES)));
-      const diffRub = baselineSteam && baselineSteam > 0 ? Math.round(item.priceRub - baselineSteam) : null;
+      const diffRub = baselineSteam && baselineSteam > 0 ? (item.priceRub - baselineSteam) : null;
       const diffPct = baselineSteam && baselineSteam > 0 ? Math.round(((item.priceRub - baselineSteam) / baselineSteam) * 100) : null;
       const mood = item.isBaseline ? 'base' : (diffRub !== null && diffRub < -1 ? 'ok' : diffRub !== null && diffRub > 1 ? 'bad' : 'base');
       return { ...item, halves, diffRub, diffPct, mood };
@@ -219,16 +218,14 @@
                       ? 'background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);'
                       : 'background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);'}
                   >
-                    {r.diffRub < 0
-                      ? `−${Math.abs(r.diffRub).toLocaleString('ru-RU')} ₽ (${r.diffPct}%)`
-                      : `+${r.diffRub.toLocaleString('ru-RU')} ₽ (+${r.diffPct}%)`}
+                    {fmtDelta(r.diffRub)} ({r.diffPct > 0 ? '+' : ''}{r.diffPct}%)
                   </span>
                 {/if}
                 <span
                   class="font-extrabold text-sm"
                   style="color: {r.mood === 'ok' ? 'var(--ok)' : r.mood === 'bad' ? 'var(--rose)' : 'var(--accent-text)'}"
                 >
-                  {fmtRub(r.priceRub)}
+                  {fmtMoney(r.priceRub)}
                 </span>
                 {#if r.url}
                   <a

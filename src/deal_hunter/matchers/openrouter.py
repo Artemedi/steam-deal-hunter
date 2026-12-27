@@ -134,7 +134,7 @@ Rules:
   * `price_selector`: selector relative to card for current price (e.g. ".catalog-item__price", ".price", or "").
   * `link_selector`: selector relative to card for `<a href>` ONLY if `card_selector` itself is NOT an `<a>` tag ("" if card is already `a....`).
   * `desc_selector`: optional selector relative to card for platform/region badges or subtitle (or "").
-- `default_currency`: one of "RUB", "KZT", "UAH", "TRY", "USD", "EUR".
+- `default_currency`: one of "RUB", "KZT", "UAH", "TRY", "USD", "EUR", "GBP", "PLN", "CHF".
 - `name`: clean short store brand name (2-24 chars).
 - `confidence`: "high" | "medium" | "low".
 - `explanation`: brief 1-sentence Russian summary of what structure was detected.

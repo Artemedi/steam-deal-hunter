@@ -12,6 +12,8 @@ export const PROVIDER_PRESETS = [
   { id: 'custom', label: 'Свой OpenAI-совместимый URL', baseUrl: '', needsKey: false, defaultModel: '' },
 ];
 
+export const SUPPORTED_CURRENCIES = ['UAH', 'USD', 'EUR', 'RUB', 'KZT', 'TRY', 'PLN', 'GBP', 'CHF'];
+
 export const CURR_SYM = {
   RUB: '₽',
   KZT: '₸',
@@ -20,6 +22,7 @@ export const CURR_SYM = {
   USD: '$',
   EUR: '€',
   GBP: '£',
+  CHF: 'CHF',
   PLN: 'zł',
   ARS: 'ARS$',
   BRL: 'R$',
@@ -34,6 +37,7 @@ export const REGION_TO_CURRENCY = {
   AR: 'USD',
   US: 'USD',
   EU: 'EUR',
+  CH: 'CHF',
   GLOBAL: 'USD',
 };
 
@@ -45,7 +49,8 @@ export const REGION_LABELS = {
   TR: 'Турция',
   AR: 'Аргентина',
   US: 'США',
-  EU: 'Европа',
+  EU: 'Еврозона (витрина Германии)',
+  CH: 'Швейцария',
   GLOBAL: 'Global',
   RU_CIS: 'РФ + СНГ',
   RU_ONLY: 'Только РФ',

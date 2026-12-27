@@ -33,6 +33,7 @@ CURRENCY_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"(?:CDN|CA)\$|\bcad\b", re.I), "CAD"),
     (re.compile(r"AU?\$|\baud\b", re.I), "AUD"),
     (re.compile(r"(?:Mex|MX)\$|\bmxn\b", re.I), "MXN"),
+    (re.compile(r"\bchf\b|\bsfr\.?|\bfr\.", re.I), "CHF"),
     (re.compile(r"£|\bgbp\b", re.I), "GBP"),
     (re.compile(r"zł|\bpln\b", re.I), "PLN"),
     (re.compile(r"€|\beur\b", re.I), "EUR"),
