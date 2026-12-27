@@ -222,6 +222,23 @@ async def test_ur3_14_malformed_host_origin_and_version_in_bootstrap(tmp_path: P
         assert r1.status_code == 200 and r2.status_code == 200
 
 
+def test_python_app_lifespan_with_update_checker_and_sanitizer(tmp_path: Path):
+    """Ensure enable_update_checker=True starts and shuts down cleanly (portable launch regression)."""
+    from fastapi.testclient import TestClient
+    from deal_hunter.app import _parse_stable_semver, _sanitize_release_url, create_app
+
+    assert _parse_stable_semver("v0.5.1") == (0, 5, 1)
+    assert _parse_stable_semver("v0.5.1-rc1") is None
+    assert _sanitize_release_url("https://github.com/Artemedi/steam-deal-hunter/releases/tag/v0.5.1").endswith("/v0.5.1")
+    assert _sanitize_release_url("https://evil.example/x") == "https://github.com/Artemedi/steam-deal-hunter/releases"
+
+    app = create_app(db_path=tmp_path / "lifespan.db", enable_update_checker=True)
+    with TestClient(app) as client:
+        r = client.get("/api/update-status")
+        assert r.status_code == 200
+        assert r.json()["current_version"] == "0.5.0"
+
+
 @pytest.mark.asyncio
 async def test_http_503_retry_and_wishlist_fallback_flag(tmp_path: Path):
     attempts = {"count": 0}
