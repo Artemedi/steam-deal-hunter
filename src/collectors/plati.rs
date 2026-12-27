@@ -2,7 +2,7 @@
 //! and legacy `search.ashx` fallback.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -18,6 +18,11 @@ use crate::security::DEFAULT_USER_AGENT;
 
 pub const DIGISELLER_ELASTIC_URL: &str = "https://api.digiseller.com/api/cataloguer/front/products";
 pub const DIGISELLER_PRODUCT_URL: &str = "https://api.digiseller.com/api/products";
+
+fn digiseller_enrich_sem() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(8))
+}
 
 fn pick_localized(val: Option<&Value>, preferred: &str) -> String {
     let Some(v) = val else { return String::new() };
@@ -530,7 +535,6 @@ pub async fn collect_plati_for_region(
         }
         let lim = store.limit.max(1) as usize;
         let enrich_count = clean_exact.len().min(lim);
-        let sem = Arc::new(Semaphore::new(6));
         let mut tasks = Vec::new();
         for off in clean_exact.iter().take(enrich_count) {
             let pid = off
@@ -543,33 +547,45 @@ pub async fn collect_plati_for_region(
                 continue;
             }
             let c = client.clone();
-            let s = sem.clone();
             let reg = account_region.to_string();
             let mut off_clone = off.clone();
             tasks.push(tokio::spawn(async move {
-                let _p = s.acquire().await.ok();
+                let _p = digiseller_enrich_sem().acquire().await.ok();
                 let url = format!("{DIGISELLER_PRODUCT_URL}/{pid}/data");
-                if let Ok(resp) = c
-                    .get(url)
-                    .header("Accept", "application/json")
-                    .timeout(Duration::from_secs(4))
-                    .query(&[("currency", "RUR")])
-                    .send()
-                    .await
-                {
-                    if resp.status().is_success() {
-                        if let Ok(v) = resp.json::<Value>().await {
-                            if let Some(prod) = v.get("product") {
-                                if prod.is_object() {
-                                    let avail = apply_digiseller_region_options_for_region(
-                                        &mut off_clone,
-                                        prod,
-                                        &reg,
-                                    );
-                                    return (off_clone, avail);
+                for attempt in 0..2u8 {
+                    let res = c
+                        .get(&url)
+                        .header("Accept", "application/json")
+                        .timeout(Duration::from_secs(6))
+                        .query(&[("currency", "RUR")])
+                        .send()
+                        .await;
+                    match res {
+                        Ok(resp) if resp.status().is_success() => {
+                            if let Ok(v) = resp.json::<Value>().await {
+                                if let Some(prod) = v.get("product") {
+                                    if prod.is_object() {
+                                        let avail = apply_digiseller_region_options_for_region(
+                                            &mut off_clone,
+                                            prod,
+                                            &reg,
+                                        );
+                                        return (off_clone, avail);
+                                    }
                                 }
                             }
+                            return (off_clone, true);
                         }
+                        Ok(resp)
+                            if (resp.status().as_u16() == 429 || resp.status().is_server_error())
+                                && attempt == 0 =>
+                        {
+                            tokio::time::sleep(Duration::from_millis(350)).await;
+                        }
+                        Err(_) if attempt == 0 => {
+                            tokio::time::sleep(Duration::from_millis(350)).await;
+                        }
+                        _ => break,
                     }
                 }
                 (off_clone, true)

@@ -947,3 +947,227 @@ fn test_single_word_exact_token_and_token_alignment() {
         evaluate_offer_deterministic("God of War", &mk("Gold of War Steam Key"), Some(false));
     assert!(!v_gow.is_valid_steam_game);
 }
+
+#[test]
+fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
+    let mk = |source: &str, title: &str, desc: &str, url: &str| Offer {
+        offer_id: format!("{source}:reg"),
+        source: source.into(),
+        title: title.into(),
+        description: desc.into(),
+        price_rub: Some(499.0),
+        url: url.into(),
+        ..Default::default()
+    };
+
+    // 1. Emoji-glued sequel digit ("2✅STEAM")
+    let v_rdr = evaluate_offer_deterministic(
+        "Red Dead Redemption",
+        &mk(
+            "plati",
+            "Red Dead Redemption 2✅STEAM GIFT AUTO✅RU+МИР",
+            "Steam gift",
+            "https://plati.market/itm/3907107",
+        ),
+        Some(false),
+    );
+    assert!(!v_rdr.is_valid_steam_game);
+    assert_eq!(v_rdr.reason, "prefilter:sequel_or_spinoff");
+
+    // 2. Strict token coverage on STAR WARS Jedi: Survivor and Section 13
+    for title in [
+        "Star Wars Jedi Knight : Mysteries of the Sith",
+        "Star Wars: Episode I: Jedi Power Battle",
+    ] {
+        let v = evaluate_offer_deterministic(
+            "STAR WARS Jedi: Survivor™",
+            &mk("zaka_zaka", title, "Steam Windows", "https://example.com/1"),
+            Some(false),
+        );
+        assert!(!v.is_valid_steam_game, "expected reject for {title}");
+    }
+    let v_s13 = evaluate_offer_deterministic(
+        "Section 13",
+        &mk(
+            "zaka_zaka",
+            "XIII",
+            "Steam",
+            "https://zaka-zaka.com/game/xiii",
+        ),
+        Some(false),
+    );
+    assert!(!v_s13.is_valid_steam_game);
+
+    // 3. Guild Wars 2 - 3 Rewards Twitch Drop rejected for Guild Wars 3
+    let v_gw = evaluate_offer_deterministic(
+        "Guild Wars 3™",
+        &mk(
+            "plati",
+            "Guild Wars 2 - 3 Rewards Ghoul Backpack Twitch Drop",
+            "Steam",
+            "https://plati.market/itm/6271208",
+        ),
+        Some(false),
+    );
+    assert!(!v_gw.is_valid_steam_game);
+
+    // 4. 1-word query collisions vs valid editions/regions
+    let v_bw = evaluate_offer_deterministic(
+        "BLACKWOOD",
+        &mk(
+            "iwillplay",
+            "The Blackwood Legacy",
+            "Steam",
+            "https://iwillplay.ru/game/the-blackwood-legacy",
+        ),
+        Some(false),
+    );
+    assert!(!v_bw.is_valid_steam_game);
+    assert_eq!(v_bw.reason, "prefilter:different_game_title");
+
+    assert!(evaluate_offer_deterministic(
+        "Returnal",
+        &mk(
+            "plati",
+            "Returnal Deluxe Edition Steam Gift RU",
+            "Steam",
+            "https://plati.market/itm/1"
+        ),
+        Some(false),
+    )
+    .is_valid_steam_game);
+    assert!(evaluate_offer_deterministic(
+        "EXODUS",
+        &mk(
+            "plati",
+            "EXODUS Select Edition UA KZ SNG TR AR Steam Auto",
+            "Steam",
+            "https://plati.market/itm/2"
+        ),
+        Some(false),
+    )
+    .is_valid_steam_game);
+
+    // 5. Unrequested subtitles (enhanced query & 1-word explicit separator)
+    let v_cd = evaluate_offer_deterministic(
+        "Crimson Desert Enhanced",
+        &mk(
+            "iwillplay",
+            "Crimson Desert Enhanced: Charting the Unknown",
+            "Steam",
+            "https://iwillplay.ru/game/crimson-desert-enhanced-charting-the-unknown",
+        ),
+        Some(false),
+    );
+    assert!(!v_cd.is_valid_steam_game);
+    assert_eq!(v_cd.reason, "unrequested_subtitle_or_dlc");
+
+    for (q, t) in [
+        ("Willow Guard", "Willow Guard: Frostreign"),
+        (
+            "Heroes of Science and Fiction",
+            "Heroes of Science and Fiction - Beastmasters",
+        ),
+    ] {
+        let v = evaluate_offer_deterministic(
+            q,
+            &mk("plati", t, "Steam Gift RU", "https://plati.market/itm/3"),
+            Some(false),
+        );
+        assert!(!v.is_valid_steam_game, "expected reject for {q} -> {t}");
+        assert_eq!(v.reason, "unrequested_subtitle_or_dlc");
+    }
+
+    // 6. Steam Guard account bots & Closed Beta Test
+    let v_sg = evaluate_offer_deterministic(
+        "Vampire Crawlers",
+        &mk(
+            "plati",
+            "Vampire Crawlers • Автовыдача Steam Guard",
+            "Выдаётся логин и пароль",
+            "https://plati.market/itm/5840877",
+        ),
+        Some(false),
+    );
+    assert!(!v_sg.is_valid_steam_game);
+    assert_eq!(v_sg.reason, "prefilter:account_rental_or_service");
+
+    let v_beta = evaluate_offer_deterministic(
+        "The Legend of California",
+        &mk(
+            "plati",
+            "The Legend of California Closed Beta Test Steam Key",
+            "Global",
+            "https://plati.market/itm/6399467",
+        ),
+        Some(false),
+    );
+    assert!(!v_beta.is_valid_steam_game);
+    assert_eq!(v_beta.reason, "prefilter:beta_or_twitch_drop");
+
+    // 7. ONLY EUROPA / EU ONLY must be OTHER, not GLOBAL
+    let v_eu = evaluate_offer_deterministic(
+        "Deck of Souls",
+        &mk(
+            "plati",
+            "Deck of Souls Steam Key ONLY EUROPA",
+            "Activation EU only",
+            "https://plati.market/itm/deck-of-souls-steam-key-only-europa/5709966",
+        ),
+        Some(false),
+    );
+    assert!(v_eu.is_valid_steam_game);
+    assert_eq!(v_eu.region_tag, "OTHER");
+
+    // 8. Cross-script reject & unenriched Plati offer go to LLM in hybrid_all
+    let ru_q = "Песнь Копья";
+    let en_offer = mk(
+        "plati",
+        "Spear Song Steam Key",
+        "Steam Key RU",
+        "https://plati.market/itm/5126986",
+    );
+    let en_det = evaluate_offer_deterministic(ru_q, &en_offer, Some(false));
+    assert!(!en_det.is_valid_steam_game);
+    assert!(needs_llm_review(ru_q, &en_offer, &en_det, Some(329.0)));
+
+    let unenriched_plati = mk("plati", "Witchfire Steam Gift RU", "", "https://plati.market/itm/9");
+    let up_det = evaluate_offer_deterministic("Witchfire", &unenriched_plati, Some(false));
+    assert!(needs_llm_review("Witchfire", &unenriched_plati, &up_det, Some(1189.0)));
+
+    // 9. parse_custom_html falls back when link_selector misses and skips cards with empty href
+    let html = r#"
+    <html><body>
+      <div class="card">
+        <a class="title-link" href="/game/ok-1">Valid Game</a>
+        <div class="price">500 ₽</div>
+      </div>
+      <div class="card">
+        <span class="title-link">No Link Game</span>
+        <div class="price">400 ₽</div>
+      </div>
+    </body></html>"#;
+    let store = StoreConfig {
+        id: "test_shop".into(),
+        name: "TestShop".into(),
+        kind: "custom_html".into(),
+        limit: 8,
+        card_selector: "div.card".into(),
+        title_selector: ".title-link".into(),
+        price_selector: ".price".into(),
+        link_selector: "a.missing-selector".into(),
+        ..Default::default()
+    };
+    let fx = FxConverter::new();
+    let rates = fallback_rates();
+    let parsed = parse_custom_html(
+        html,
+        "https://shop.example/search?q=Valid",
+        "Valid Game",
+        &store,
+        &fx,
+        &rates,
+    );
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].url, "https://shop.example/game/ok-1");
+}

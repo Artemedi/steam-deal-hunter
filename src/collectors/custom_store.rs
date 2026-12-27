@@ -261,28 +261,42 @@ pub fn parse_custom_html(
     let lim = store.limit.max(1) as usize;
 
     for node in candidates {
-        let link = if let Some(ref ls) = link_sel {
-            node.select(ls).next()
-        } else if node.value().name() == "a" && node.value().attr("href").is_some() {
-            Some(node)
-        } else {
-            node.select(fallback_a).next()
-        };
-        let href = link
-            .and_then(|l| l.value().attr("href"))
-            .unwrap_or("")
-            .trim();
-        let Some(full_url) = join_http_url(base_url, href) else {
-            continue;
-        };
-        if !href.is_empty() && !seen_urls.insert(full_url.clone()) {
-            continue;
-        }
-
         let title_el = title_sel
             .as_ref()
             .and_then(|s| node.select(s).next())
             .or_else(|| node.select(fallback_title).next());
+
+        let valid_href = |el: ElementRef<'_>| -> Option<String> {
+            let h = el.value().attr("href")?.trim();
+            let low = h.to_ascii_lowercase();
+            if h.is_empty()
+                || low.starts_with('#')
+                || low.starts_with("javascript:")
+                || low.starts_with("mailto:")
+            {
+                None
+            } else {
+                Some(h.to_string())
+            }
+        };
+
+        let link = link_sel
+            .as_ref()
+            .and_then(|ls| node.select(ls).find(|el| valid_href(*el).is_some()))
+            .or_else(|| title_el.filter(|el| valid_href(*el).is_some()))
+            .or_else(|| {
+                (node.value().name() == "a" && valid_href(node).is_some()).then_some(node)
+            })
+            .or_else(|| node.select(fallback_a).find(|el| valid_href(*el).is_some()));
+        let Some(href) = link.and_then(valid_href) else {
+            continue;
+        };
+        let Some(full_url) = join_http_url(base_url, &href) else {
+            continue;
+        };
+        if !seen_urls.insert(full_url.clone()) {
+            continue;
+        }
 
         let mut title = String::new();
         if let Some(te) = title_el {
@@ -658,9 +672,10 @@ pub async fn collect_custom_store(
             http_status: Some(200),
             latency_ms: latency,
             offers_count: cnt,
-            error_detail: (cnt == 0).then(|| {
-                "Карточки товаров не найдены. Укажите CSS-селекторы или JSON-поля.".into()
-            }),
+            error_detail: (cnt == 0
+                && store.card_selector.trim().is_empty()
+                && store.items_path.trim().is_empty())
+            .then(|| "Карточки товаров не найдены. Укажите CSS-селекторы или JSON-поля.".into()),
         },
     )
 }

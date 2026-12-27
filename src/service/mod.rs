@@ -26,8 +26,9 @@ use crate::matchers::rules::{
     account_body_re, account_region_to_cc, bonus_footer_re, dlc_only_re,
     evaluate_offer_deterministic, expand_custom_regions, expanded_edition_re,
     find_matching_accounts, hard_prefilter_offer, is_offer_compatible_with_account,
-    is_unrequested_dlc_pack_or_subtitle, needs_llm_review, non_steam_body_line_re,
-    query_targets_dlc, steam_positive_re, strict_non_game_addon_re,
+    is_unrequested_dlc_pack_or_subtitle, needs_llm_review, non_full_game_title_re,
+    non_steam_body_line_re, other_locked_region_re, query_targets_dlc, steam_positive_re,
+    strict_non_game_addon_re,
 };
 use crate::models::{
     round1, EvaluatedOffer, Offer, OfferVerdict, SearchRequest, SearchResponse, SteamAccount,
@@ -610,6 +611,9 @@ impl DealHunterService {
                 let ru_excl_re = RU_EXCL_CHECK.get_or_init(|| {
                     Regex::new(r"(?i)кроме\s+(?:рф|россии|ру\b)|без\s+(?:рф|россии)|не\s+для\s+(?:рф|россии)|недоступн\w*\s+(?:в|для)\s+(?:рф|россии)|excl(?:uding|\.)?\s*(?:ru|russia|рф)|\b(?:krome|bez)[-_]rf\b").unwrap()
                 });
+                let ru_mention_re = RU_MENTION_RE.get_or_init(|| {
+                    Regex::new(r"(?i)\b(?:рф|росси[яию]|ru\s*only|только\s*рф)\b").unwrap()
+                });
                 let mut partial_fallback_count = 0usize;
                 for o in &llm_candidates {
                     let v = if let Some(mut vc) = llm_verdicts.get(&o.offer_id).cloned() {
@@ -618,6 +622,21 @@ impl DealHunterService {
                             .trim()
                             .to_string();
                         if vc.is_valid_steam_game
+                            && !non_full_game_title_re().is_match(&query)
+                            && non_full_game_title_re().is_match(&o.title)
+                        {
+                            vc = OfferVerdict {
+                                offer_id: o.offer_id.clone(),
+                                is_valid_steam_game: false,
+                                is_compatible_with_account: false,
+                                edition_tier: "other".into(),
+                                delivery_type: "other".into(),
+                                region_tag: "OTHER".into(),
+                                filter_stage: "prefilter".into(),
+                                reason: "guard:beta_or_twitch_drop".into(),
+                                matched_accounts: Vec::new(),
+                            };
+                        } else if vc.is_valid_steam_game
                             && (account_body_re().is_match(&o.description)
                                 || account_body_re().is_match(&clean_desc))
                         {
@@ -708,6 +727,12 @@ impl DealHunterService {
                                 || (ru_excl_re.is_match(&blob_l) && digi_has_ru != Some(true))
                             {
                                 vc.region_tag = "CIS_NO_RU".into();
+                            } else if vc.region_tag == "GLOBAL"
+                                && other_locked_region_re().is_match(&blob_l)
+                                && digi_has_ru != Some(true)
+                                && !ru_mention_re.is_match(&blob_l)
+                            {
+                                vc.region_tag = "OTHER".into();
                             }
                         }
                         if vc.is_valid_steam_game

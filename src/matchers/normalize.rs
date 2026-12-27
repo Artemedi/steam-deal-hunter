@@ -139,43 +139,13 @@ pub fn normalize_text(text: &str) -> String {
             out.push(' ');
             continue;
         }
-        if matches!(
-            c,
-            '®' | '™'
-                | '©'
-                | '«'
-                | '»'
-                | '“'
-                | '”'
-                | '„'
-                | '"'
-                | ':'
-                | '-'
-                | '—'
-                | '–'
-                | '―'
-                | '/'
-                | '·'
-                | '•'
-                | '|'
-                | '+'
-                | '_'
-                | '.'
-                | ','
-                | '!'
-                | '?'
-                | '('
-                | ')'
-                | '['
-                | ']'
-                | '{'
-                | '}'
-                | '\\'
-        ) {
+        let keep_pct =
+            c == '%' && i > 0 && lower[i - 1] == '0' && (i < 2 || !is_word_char(lower[i - 2]));
+        if keep_pct || c.is_alphanumeric() {
+            out.push(c);
+        } else {
             out.push(' ');
-            continue;
         }
-        out.push(c);
     }
     out.split_whitespace()
         .filter(|t| *t != "the")

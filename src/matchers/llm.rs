@@ -19,6 +19,8 @@ struct ModelsCache {
     entries: HashMap<(String, String), (Instant, Vec<Value>)>,
     failed_at: HashMap<(String, String), Instant>,
     model_params: HashMap<(String, String), HashSet<String>>,
+    model_cooldowns: HashMap<(String, String), Instant>,
+    unsupported_params: HashMap<(String, String), (bool, bool, bool)>,
 }
 
 /// Thread-safe OpenAI-compatible LLM client with struct-owned concurrency semaphores.
@@ -37,15 +39,17 @@ impl Default for OpenRouterClient {
 }
 
 impl OpenRouterClient {
-    /// Construct a new client with bounded semaphores (`1` local / `3` cloud).
+    /// Construct a new client with bounded semaphores (`1` local / `2` cloud).
     pub fn new(timeout_secs: f64) -> Self {
         Self {
             local_sem: Arc::new(Semaphore::new(1)),
-            cloud_sem: Arc::new(Semaphore::new(3)),
+            cloud_sem: Arc::new(Semaphore::new(2)),
             cache: Arc::new(Mutex::new(ModelsCache {
                 entries: HashMap::new(),
                 failed_at: HashMap::new(),
                 model_params: HashMap::new(),
+                model_cooldowns: HashMap::new(),
+                unsupported_params: HashMap::new(),
             })),
             timeout_secs,
         }
@@ -272,29 +276,36 @@ impl OpenRouterClient {
         norm_base: &str,
         allow_verdict_tool: bool,
     ) -> Value {
-        let params = if is_or {
-            self.cache
-                .lock()
-                .await
-                .model_params
-                .get(&(norm_base.to_string(), model.to_string()))
-                .cloned()
-        } else {
-            None
+        let key = (norm_base.to_string(), model.to_string());
+        let (params, (no_resp_fmt, no_reasoning, no_temp)) = {
+            let guard = self.cache.lock().await;
+            let p = if is_or {
+                guard.model_params.get(&key).cloned()
+            } else {
+                None
+            };
+            let u = guard
+                .unsupported_params
+                .get(&key)
+                .copied()
+                .unwrap_or((false, false, false));
+            (p, u)
         };
         let mut body = json!({
             "model": model,
-            "temperature": 0.0,
             "messages": [
                 {"role": "system", "content": sys_prompt},
                 {"role": "user", "content": user_content},
             ],
         });
+        if !no_temp {
+            body["temperature"] = json!(0.0);
+        }
         if allow_verdict_tool && is_or && model.starts_with("scaledown/toolcall") {
             body["tools"] = json!([submit_verdicts_tool()]);
             body["tool_choice"] =
                 json!({"type": "function", "function": {"name": "submit_verdicts"}});
-        } else {
+        } else if !no_resp_fmt {
             let use_json_fmt = match &params {
                 None => !model.contains("lightning"),
                 Some(p) => p.contains("response_format"),
@@ -303,14 +314,17 @@ impl OpenRouterClient {
                 body["response_format"] = json!({"type": "json_object"});
             }
         }
-        if is_or {
-            if params.as_ref().is_some_and(|p| p.contains("reasoning"))
-                || (params.is_none() && model.contains("nemotron-3.5"))
-            {
+        if !no_reasoning {
+            let model_l = model.to_ascii_lowercase();
+            if is_or {
+                if params.as_ref().is_some_and(|p| p.contains("reasoning"))
+                    || (params.is_none() && model_l.contains("nemotron-3.5"))
+                {
+                    body["reasoning"] = json!({"effort": "none"});
+                }
+            } else if model_l.contains("nemotron") || model_l.contains("thinking") {
                 body["reasoning"] = json!({"effort": "none"});
             }
-        } else {
-            body["reasoning"] = json!({"effort": "none"});
         }
         body
     }
@@ -518,7 +532,7 @@ impl OpenRouterClient {
         if offers.is_empty() {
             return (HashMap::new(), LlmMeta::default());
         }
-        const MAX_OFFERS_PER_CALL: usize = 15;
+        const MAX_OFFERS_PER_CALL: usize = 18;
         let norm_base = normalize_base_url(Some(base_url));
         let default_budget = if is_local_url(&norm_base) { 60.0 } else { 28.0 };
         let total_budget = budget_secs
@@ -652,7 +666,7 @@ impl OpenRouterClient {
         (merged_verdicts, merged_meta)
     }
 
-    /// Evaluate offers from multiple games packed into compact LLM calls (<= 15 offers, <= 5 games each).
+    /// Evaluate offers from multiple games packed into compact LLM calls (<= 18 offers, <= 5 games each).
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub async fn evaluate_offers_multi_game(
         &self,
@@ -663,7 +677,7 @@ impl OpenRouterClient {
         free_only: bool,
         base_url: &str,
     ) -> (Vec<HashMap<String, OfferVerdict>>, LlmMeta) {
-        const MAX_OFFERS_PER_CALL: usize = 15;
+        const MAX_OFFERS_PER_CALL: usize = 18;
         const MAX_GAMES_PER_CALL: usize = 5;
 
         let mut out: Vec<HashMap<String, OfferVerdict>> =
@@ -1219,9 +1233,37 @@ impl OpenRouterClient {
                     );
                 }
             };
+        // Reorder chain so non-cooled-down models run first (preserving priority order),
+        // followed by cooled-down models sorted by earliest expiry as a last resort.
+        let now = Instant::now();
+        let (healthy_chain, cooled_chain): (Vec<String>, Vec<(Instant, String)>) = {
+            let mut guard = self.cache.lock().await;
+            guard.model_cooldowns.retain(|_, exp| *exp > now);
+            let mut healthy = Vec::new();
+            let mut cooled = Vec::new();
+            for m in chain {
+                if let Some(&exp) = guard.model_cooldowns.get(&(norm_base.clone(), m.clone())) {
+                    if exp > now {
+                        cooled.push((exp, m));
+                        continue;
+                    }
+                }
+                healthy.push(m);
+            }
+            (healthy, cooled)
+        };
+        let healthy_count = healthy_chain.len();
+        let mut cooled_sorted = cooled_chain;
+        cooled_sorted.sort_by_key(|(exp, _)| *exp);
+        let chain: Vec<String> = healthy_chain
+            .into_iter()
+            .chain(cooled_sorted.into_iter().map(|(_, m)| m))
+            .collect();
+
         let mut meta = LlmMeta::default();
 
-        'chain: for mid in &chain {
+        'chain: for (idx, mid) in chain.iter().enumerate() {
+            let has_healthy_remaining = idx + 1 < healthy_count;
             let max_attempts = if chain.len() == 1 { 2 } else { 1 };
             for attempt in 0..max_attempts {
                 let remaining = deadline_s - t0.elapsed().as_secs_f64();
@@ -1262,11 +1304,14 @@ impl OpenRouterClient {
                 if resp.status().as_u16() == 400 {
                     let err_txt = resp.text().await.unwrap_or_default();
                     let before = body.clone();
+                    let mut dropped_rf = false;
+                    let mut dropped_rs = false;
+                    let mut dropped_tmp = false;
                     if let Some(obj) = body.as_object_mut() {
-                        obj.remove("response_format");
-                        obj.remove("reasoning");
+                        dropped_rf = obj.remove("response_format").is_some();
+                        dropped_rs = obj.remove("reasoning").is_some();
                         if err_txt.to_ascii_lowercase().contains("temperature") {
-                            obj.remove("temperature");
+                            dropped_tmp = obj.remove("temperature").is_some();
                         }
                     }
                     let rem_retry = deadline_s - t0.elapsed().as_secs_f64();
@@ -1278,7 +1323,19 @@ impl OpenRouterClient {
                             .send()
                             .await
                         {
-                            Ok(r2) => resp = r2,
+                            Ok(r2) => {
+                                if r2.status().is_success() {
+                                    let mut guard = self.cache.lock().await;
+                                    let entry = guard
+                                        .unsupported_params
+                                        .entry((norm_base.clone(), mid.clone()))
+                                        .or_insert((false, false, false));
+                                    entry.0 |= dropped_rf;
+                                    entry.1 |= dropped_rs;
+                                    entry.2 |= dropped_tmp;
+                                }
+                                resp = r2;
+                            }
                             Err(e) => {
                                 meta.errors += 1;
                                 meta.models_used.push(mid.clone());
@@ -1309,15 +1366,33 @@ impl OpenRouterClient {
                     } else {
                         "503 model busy"
                     };
+                    let cd_def = if code == 429 { 45.0 } else { 15.0 };
+                    let cd_secs = parse_retry_after(retry_hdr.as_deref(), &txt, cd_def, 120.0);
+                    {
+                        let mut guard = self.cache.lock().await;
+                        guard.model_cooldowns.insert(
+                            (norm_base.clone(), mid.clone()),
+                            Instant::now() + Duration::from_secs_f64(cd_secs),
+                        );
+                    }
                     meta.error = Some(format!("{lbl} on {mid}"));
+                    if code == 429 {
+                        meta.retries_429 += 1;
+                    }
+                    if has_healthy_remaining {
+                        log_msg(
+                            LogLevel::Warning,
+                            "deal_hunter.llm",
+                            &format!("LLM {lbl} on {mid}; cooldown {cd_secs:.0}s, failing over immediately"),
+                        );
+                        meta.models_used.push(mid.clone());
+                        break;
+                    }
                     if attempt + 1 < max_attempts {
                         let def = if code == 429 { 1.0 } else { 1.5 };
                         let cap = if code == 503 { 3.0 } else { 2.0 };
                         let delay = parse_retry_after(retry_hdr.as_deref(), &txt, def, cap);
                         if t0.elapsed().as_secs_f64() + delay + 2.0 < deadline_s {
-                            if code == 429 {
-                                meta.retries_429 += 1;
-                            }
                             log_msg(
                                 LogLevel::Warning,
                                 "deal_hunter.llm",
@@ -1384,6 +1459,9 @@ impl OpenRouterClient {
                 meta.latency_ms = (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
                 return (arr.clone(), meta);
             }
+        }
+        if meta.error.is_some() && meta.errors == 0 {
+            meta.errors = 1;
         }
         meta.latency_ms = (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
         (Vec::new(), meta)

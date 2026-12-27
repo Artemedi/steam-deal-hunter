@@ -77,6 +77,7 @@ pub fn hard_account_title_re() -> &'static Regex {
             r"семейн\p{L}*\s+доступ|family\s+sharing|полн\p{L}*\s+перепривязк|",
             r"аренда|rental|\brent\b|подписк\p{L}*|смена\s+региона|region\s+change|",
             r"пополнени[ея]\s+баланс|top[\s-]?up|рандомн?\p{L}*\s+ключ|случайн\p{L}*\s+игр|",
+            r"steam\s*guard|",
             r"random\s+(?:key|game)|супер\s*кредиты|super\s*credits|\+\s*(?:игр[ыа]|games)\b)"
         ))
         .unwrap()
@@ -111,7 +112,31 @@ pub fn account_body_re() -> &'static Regex {
             r"поставляется\s+как\s+(?:[«\x22']?steam[»\x22']?\s+)?аккаунт|",
             r"данные\s+(?:от\s+аккаунта|для\s+входа)|смена\s+почты|родная\s+почта|",
             r"вы\s+получаете\s+аккаунт|семейн\p{L}*\s+библиотек|family\s+sharing|",
-            r"изменяем\s+регион|аренда\s+аккаунта|доступ\s+к\s+аккаунту|войти\s+в\s+(?:полученн\p{L}*\s+)?аккаунт|аккаунт\s+steam\s+с\s+игрой)"
+            r"изменяем\s+регион|аренда\s+аккаунта|доступ\s+к\s+аккаунту|войти\s+в\s+(?:полученн\p{L}*\s+)?аккаунт|аккаунт\s+steam\s+с\s+игрой|steam\s*guard)"
+        ))
+        .unwrap()
+    })
+}
+
+pub fn non_full_game_title_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:\btwitch\s*drops?\b|\b(?:closed|open)\s+beta(?:\s+test)?\b|",
+            r"\bbeta\s+(?:test|key|access)\b|\bplaytest\b|",
+            r"\bбета[\s-]*тест\p{L}*\b|\bтестов\p{L}*\s+доступ\b)"
+        ))
+        .unwrap()
+    })
+}
+
+pub fn other_locked_region_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(concat!(
+            r"(?i)(?:(?:только|only)\s+(?:для\s+)?(?:европ\p{L}*|eu\b|europe|europa|сша|us\b|usa|north\s+america|\bna\b|uk\b|latam|latin\s+america|asia|ази\p{L}*|china|кита\p{L}*|\bcn\b|аргентин\p{L}*|\bar\b|бразили\p{L}*|\bbr\b)",
+            r"|\b(?:eu|europe|europa|us|usa|na|uk|latam|asia|cn|china|ar|argentina|br|brazil)[\s_-]+only\b",
+            r"|\bonly[\s_-]+(?:eu|europe|europa|us|usa|na|uk|latam|asia|cn|china)\b)"
         ))
         .unwrap()
     })
@@ -325,6 +350,33 @@ pub fn has_sequel_mismatch(query: &str, title: &str) -> bool {
     let t_clean = four_pack.replace_all(&noise_clean, "pack");
     let t_clean_toks: Vec<&str> = t_clean.split_whitespace().collect();
 
+    // Reject when query has a numbered sequel (e.g. "guild wars 3") and title carries
+    // a different sequel immediately after the same prefix (e.g. "guild wars 2 - 3 rewards").
+    for (k, &qtok) in q_tokens.iter().enumerate() {
+        if k == 0 || qtok.is_empty() || !qtok.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let prefix = &q_tokens[..k];
+        let exact_slice = &q_tokens[..=k];
+        let has_exact_seq = t_clean_toks
+            .windows(exact_slice.len())
+            .any(|w| w == exact_slice);
+        if !has_exact_seq && t_clean_toks.len() > prefix.len() {
+            for i in 0..=(t_clean_toks.len() - prefix.len() - 1) {
+                if t_clean_toks[i..i + prefix.len()] == *prefix {
+                    let next_tok = t_clean_toks[i + prefix.len()];
+                    if next_tok != qtok {
+                        if let Ok(n) = next_tok.parse::<u32>() {
+                            if (1..=20).contains(&n) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if !q_tokens.is_empty() && t_clean_toks.len() > q_tokens.len() {
         for i in 0..=(t_clean_toks.len() - q_tokens.len() - 1) {
             if t_clean_toks[i..i + q_tokens.len()] == q_tokens[..] {
@@ -377,13 +429,75 @@ const PREFIX_MARKETING_LATIN: &[&str] = &[
     "ua",
     "tr",
     "cis",
+    "sng",
     "ww",
     "row",
     "global",
+    "world",
+    "worldwide",
     "steam",
     "pc",
     "key",
+    "keys",
     "gift",
+    "gifts",
+    "cd",
+    "win",
+    "windows",
+    "mac",
+    "linux",
+    "directors",
+    "director",
+    "cut",
+    "anniversary",
+    "enhanced",
+    "legendary",
+    "premium",
+    "special",
+    "collector",
+    "collectors",
+    "supporter",
+    "founders",
+    "founder",
+    "definitive",
+    "complete",
+    "ultimate",
+    "deluxe",
+    "gold",
+    "royal",
+    "goty",
+    "standard",
+    "bundle",
+    "collection",
+    "trilogy",
+    "anthology",
+    "franchise",
+    "pack",
+    "remake",
+    "remastered",
+    "digital",
+    "online",
+    "preorder",
+    "bonus",
+    "cashback",
+    "free",
+    "select",
+    "choose",
+    "region",
+    "regions",
+    "all",
+    "countries",
+    "russia",
+    "russian",
+    "ukraine",
+    "kazakhstan",
+    "turkey",
+    "europe",
+    "europa",
+    "asia",
+    "latam",
+    "edition",
+    "dlc",
 ];
 
 fn is_ascii_alpha(s: &str) -> bool {
@@ -501,7 +615,12 @@ pub fn has_title_mismatch(query: &str, title: &str) -> Option<&'static str> {
                             && !PREFIX_MARKETING_LATIN.contains(&tok)
                     })
                     .count();
-                if extra >= 2 {
+                let min_extra = if qt.len() >= 4 && is_ascii_alpha(qt) {
+                    1
+                } else {
+                    2
+                };
+                if extra >= min_extra {
                     return Some("prefilter:different_game_title");
                 }
             }
@@ -589,6 +708,15 @@ pub fn hard_prefilter_offer(query: &str, offer: &Offer) -> Option<OfferVerdict> 
             ));
         }
     }
+    if !non_full_game_title_re().is_match(query) && non_full_game_title_re().is_match(title) {
+        return Some(reject_verdict(
+            &offer.offer_id,
+            "prefilter",
+            "other",
+            "other",
+            "prefilter:beta_or_twitch_drop".into(),
+        ));
+    }
     if hard_account_title_re().is_match(title)
         || (standalone_account_title_re().is_match(title)
             && !safe_gift_to_account_re().is_match(title))
@@ -665,6 +793,13 @@ pub fn detect_region_tag_deterministic(title: &str, clean_desc: &str, slug: &str
     if re_ru_excl.is_match(&blob) && !re_ru_opt.is_match(&blob) {
         return "CIS_NO_RU";
     }
+    if other_locked_region_re().is_match(&blob)
+        && !re_ru_only.is_match(&blob)
+        && !re_ru_cis.is_match(&blob)
+        && !re_ru_opt.is_match(&blob)
+    {
+        return "OTHER";
+    }
     if re_global.is_match(&blob) {
         return "GLOBAL";
     }
@@ -731,6 +866,39 @@ const TAIL_ALLOWLIST: &[&str] = &[
     "with",
     "from",
     "into",
+    "deluxe",
+    "ultimate",
+    "gold",
+    "royal",
+    "complete",
+    "goty",
+    "definitive",
+    "standard",
+    "remake",
+    "remastered",
+    "edition",
+    "game",
+    "year",
+    "supporter",
+    "founders",
+    "founder",
+    "cashback",
+    "sng",
+    "world",
+    "select",
+    "choose",
+    "region",
+    "regions",
+    "all",
+    "countries",
+    "russian",
+    "europa",
+    "cd",
+    "keys",
+    "gifts",
+    "windows",
+    "linux",
+    "mac",
 ];
 
 fn trim_alnum_tokens(text: &str) -> Vec<String> {
@@ -763,18 +931,21 @@ pub fn is_unrequested_dlc_pack_or_subtitle(query: &str, title: &str) -> Option<&
 
     // Universal unrequested-subtitle rule for multi-word ASCII games:
     // tokenize after stripping leading/trailing non-alphanumeric chars (emojis, variation selectors)
-    // and check for >= 2 unknown ASCII words immediately after the full core query sequence.
+    // and check for >= 2 unknown ASCII words immediately after the full core query sequence,
+    // OR >= 1 unknown ASCII word (>=4 chars) after an explicit subtitle separator (`:` or ` - `).
     let q_toks = trim_alnum_tokens(&core_title(query));
-    if q_toks.len() >= 2
-        && q_toks.iter().any(|t| is_ascii_alpha(t))
-        && !expanded_edition_re().is_match(title)
-    {
+    let is_elden_erdtree = query.to_ascii_lowercase().contains("elden ring")
+        && title
+            .to_ascii_lowercase()
+            .contains("shadow of the erdtree edition");
+    if q_toks.len() >= 2 && q_toks.iter().any(|t| is_ascii_alpha(t)) && !is_elden_erdtree {
         let t_toks = trim_alnum_tokens(&core_title(title));
         if let Some(pos) = t_toks
             .windows(q_toks.len())
             .position(|w| w == q_toks.as_slice())
         {
-            let extra_latin_tail = t_toks[pos + q_toks.len()..]
+            let tail = &t_toks[pos + q_toks.len()..];
+            let extra_latin_tail = tail
                 .iter()
                 .filter(|w| {
                     w.len() >= 3 && is_ascii_alpha(w) && !TAIL_ALLOWLIST.contains(&w.as_str())
@@ -782,6 +953,43 @@ pub fn is_unrequested_dlc_pack_or_subtitle(query: &str, title: &str) -> Option<&
                 .count();
             if extra_latin_tail >= 2 {
                 return Some("unrequested_subtitle_or_dlc");
+            }
+            // Explicit subtitle separator check (e.g. "Willow Guard: Frostreign",
+            // "Heroes of Science and Fiction - Beastmasters").
+            let has_explicit_sep_after_query = {
+                static SEP_RE: OnceLock<Regex> = OnceLock::new();
+                let sep_re = SEP_RE.get_or_init(|| {
+                    Regex::new(r"(?::|\s+[-–—]\s+)").unwrap()
+                });
+                let tl = title.to_lowercase();
+                if let Some(last_q) = q_toks.last() {
+                    if let Some(idx) = tl.find(last_q.as_str()) {
+                        let after = &tl[idx + last_q.len()..];
+                        let after_trimmed = after
+                            .trim_start_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '-' && c != '–' && c != '—');
+                        let after_prefix: String = after.chars().take(5).collect();
+                        after_trimmed.starts_with(':')
+                            || after_trimmed.starts_with('-')
+                            || after_trimmed.starts_with('–')
+                            || after_trimmed.starts_with('—')
+                            || (after.starts_with(' ') && sep_re.is_match(&after_prefix))
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            };
+            if has_explicit_sep_after_query {
+                let extra_sep_word = tail.iter().any(|w| {
+                    w.len() >= 4
+                        && is_ascii_alpha(w)
+                        && !TAIL_ALLOWLIST.contains(&w.as_str())
+                        && !PREFIX_MARKETING_LATIN.contains(&w.as_str())
+                });
+                if extra_sep_word {
+                    return Some("unrequested_subtitle_or_dlc");
+                }
             }
         }
     }
@@ -868,19 +1076,47 @@ pub fn evaluate_offer_deterministic(
     let q_sig: Vec<&str> = qc
         .split_whitespace()
         .filter(|t| {
-            t.chars().count() >= 3 && !matches!(*t, "and" | "for" | "with" | "edition" | "dlc")
+            let is_num = !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+            is_num
+                || (t.chars().count() >= 2
+                    && !matches!(
+                        *t,
+                        "of" | "in"
+                            | "on"
+                            | "at"
+                            | "to"
+                            | "by"
+                            | "or"
+                            | "is"
+                            | "an"
+                            | "as"
+                            | "and"
+                            | "for"
+                            | "with"
+                            | "from"
+                            | "into"
+                            | "edition"
+                            | "dlc"
+                            | "на"
+                            | "из"
+                            | "за"
+                            | "от"
+                            | "по"
+                            | "во"
+                    ))
         })
         .collect();
-    if q_sig.len() >= 2 {
+    if !q_sig.is_empty() {
         let tc_toks: Vec<&str> = tc_cmp.split_whitespace().collect();
         let matched = q_sig
             .iter()
             .filter(|qt| {
                 let qlen = qt.chars().count();
+                let is_num = !qt.is_empty() && qt.bytes().all(|b| b.is_ascii_digit());
                 tc_toks.iter().any(|tt| {
                     if *tt == **qt {
                         true
-                    } else if qlen <= 4 {
+                    } else if is_num || qlen <= 4 {
                         false
                     } else {
                         fuzz_ratio(qt, tt) >= 86.0
@@ -888,7 +1124,12 @@ pub fn evaluate_offer_deterministic(
                 })
             })
             .count();
-        if (matched as f64 / q_sig.len() as f64) < 0.74 {
+        let ok = if q_sig.len() <= 4 {
+            matched == q_sig.len()
+        } else {
+            (matched as f64 / q_sig.len() as f64) >= 0.80
+        };
+        if !ok {
             return reject_verdict(
                 &offer.offer_id,
                 "deterministic",
@@ -1034,12 +1275,13 @@ pub fn needs_llm_review(
             || det.reason.starts_with("standalone_ost_or_upgrade")
             || det.reason.starts_with("standalone_dlc")
             || det.reason.starts_with("unrequested_subtitle_or_dlc")
-            || det.reason.starts_with("missing_query_subtitle")
-            || det.reason.starts_with("different_game_title")
         {
             return false;
         }
-        if det.reason.starts_with("low_similarity:") {
+        if det.reason.starts_with("low_similarity:")
+            || det.reason.starts_with("missing_query_subtitle")
+            || det.reason.starts_with("different_game_title")
+        {
             let q_has_cyr = query
                 .chars()
                 .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
@@ -1053,6 +1295,10 @@ pub fn needs_llm_review(
                 || (q_has_lat && !q_has_cyr && t_has_cyr && !t_has_lat);
             return cross_script;
         }
+        return true;
+    }
+
+    if offer.source == "plati" && offer.description.trim().is_empty() {
         return true;
     }
 
