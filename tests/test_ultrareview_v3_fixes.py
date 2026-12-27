@@ -195,8 +195,8 @@ async def test_ur3_14_malformed_host_origin_and_version_in_bootstrap(tmp_path: P
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as client:
         boot = (await client.get("/api/bootstrap")).json()
-        assert boot["version"] == "0.5.0"
-        assert boot["update_status"]["current_version"] == "0.5.0"
+        assert boot["version"] == "0.5.3"
+        assert boot["update_status"]["current_version"] == "0.5.3"
 
         r_bad_host = await client.get("/api/bootstrap", headers={"Host": "127.0.0.1:99999"})
         assert r_bad_host.status_code == 421
@@ -236,7 +236,7 @@ def test_python_app_lifespan_with_update_checker_and_sanitizer(tmp_path: Path):
     with TestClient(app) as client:
         r = client.get("/api/update-status")
         assert r.status_code == 200
-        assert r.json()["current_version"] == "0.5.0"
+        assert r.json()["current_version"] == "0.5.3"
 
 
 @pytest.mark.asyncio

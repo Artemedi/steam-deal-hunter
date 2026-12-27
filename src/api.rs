@@ -29,8 +29,8 @@ use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
 use crate::updater::UpdateChecker;
 
-/// Application version matching Python `v0.5.0`.
-pub const APP_VERSION: &str = "0.5.0";
+/// Application version matching Python `v0.5.3`.
+pub const APP_VERSION: &str = "0.5.3";
 
 #[derive(Clone)]
 pub struct AppState {
