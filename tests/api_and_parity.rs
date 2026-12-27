@@ -776,3 +776,117 @@ async fn test_extension_api_security_and_workflow() {
     .await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn test_store_templates_crud_import_export_and_ssrf_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("templates.db")).unwrap();
+    let app = build_router(
+        db,
+        steam_deal_hunter::api::allowed_hosts_for_bind("127.0.0.1"),
+    );
+    let hdrs = [
+        ("host", "127.0.0.1:8765"),
+        ("origin", "http://127.0.0.1:8765"),
+        ("x-sdh-client", "1"),
+    ];
+
+    // 1. Seeded default templates are loaded from embedded templates/store-templates.json
+    let (st, res) = send(&app, Method::GET, "/api/store-templates", &hdrs, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let initial = res["templates"].as_array().unwrap();
+    assert!(initial.len() >= 14);
+    assert!(initial.iter().any(|t| t["id"] == "gabestore"));
+    assert!(initial.iter().any(|t| t["id"] == "gamesplanet_us"));
+
+    // 2. Delete a default template & verify it's removed
+    let (st, res) = send(
+        &app,
+        Method::DELETE,
+        "/api/store-templates/gabestore",
+        &hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(!res["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == "gabestore"));
+
+    // 3. Save custom template & export JSON
+    let (st, saved) = send(
+        &app,
+        Method::POST,
+        "/api/store-templates",
+        &hdrs,
+        Some(json!({
+            "group": "Свои",
+            "label": "MyShop (USD, HTML)",
+            "config": {
+                "kind": "custom_html",
+                "name": "MyShop",
+                "url_template": "https://myshop.example/search?q={query}",
+                "default_currency": "USD",
+                "card_selector": ".card",
+                "title_selector": ".title",
+                "price_selector": ".price"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(saved["template"]["id"], "myshop");
+
+    let (st, exported) = send(
+        &app,
+        Method::GET,
+        "/api/store-templates/export",
+        &hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(exported["schema"], "sdh_store_templates_v1");
+    assert!(exported["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == "myshop"));
+
+    // 4. Reject private/SSRF URL and builtin kind on import
+    let (st, _) = send(
+        &app,
+        Method::POST,
+        "/api/store-templates/import",
+        &hdrs,
+        Some(json!({
+            "templates": [{
+                "id": "evil",
+                "label": "Evil",
+                "config": {
+                    "kind": "custom_html",
+                    "name": "Evil",
+                    "url_template": "http://127.0.0.1:8765/api/settings/export"
+                }
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 5. Reset defaults restores deleted built-in template while keeping custom ones
+    let (st, reset) = send(
+        &app,
+        Method::POST,
+        "/api/store-templates/reset",
+        &hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let after = reset["templates"].as_array().unwrap();
+    assert!(after.iter().any(|t| t["id"] == "gabestore"));
+    assert!(after.iter().any(|t| t["id"] == "myshop"));
+}

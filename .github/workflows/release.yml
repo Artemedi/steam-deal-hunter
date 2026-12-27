@@ -161,8 +161,8 @@ jobs:
             release-assets/steam-deal-hunter-macos-x64
           if-no-files-found: error
 
-  build-portable:
-    name: Build portable Python ZIP
+  package-extras:
+    name: Package Browser Extensions & Store Templates
     runs-on: ubuntu-latest
 
     steps:
@@ -171,80 +171,23 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v5
-
-      - name: Sync dependencies & run tests
-        run: |
-          uv sync
-          uv run pytest -q
-          uv run python run.py --self-test --no-open
-
-      - name: Package steam-deal-hunter-portable.zip
+      - name: Package browser extensions (Chromium + Firefox MV3) & store templates
         run: |
           python3 - <<'PY'
-          import zipfile
-          from pathlib import Path
-
-          root = Path(".").resolve()
-          out_dir = root / "release-assets"
-          out_dir.mkdir(parents=True, exist_ok=True)
-          zip_path = out_dir / "steam-deal-hunter-portable.zip"
-
-          def add_file(zf: zipfile.ZipFile, src: Path, arc: str, executable: bool = False) -> None:
-              data = src.read_bytes()
-              if arc == "start.sh":
-                  data = data.replace(b"\r\n", b"\n")
-              info = zipfile.ZipInfo(arc)
-              info.compress_type = zipfile.ZIP_DEFLATED
-              mode = 0o100755 if executable else 0o100644
-              info.external_attr = mode << 16
-              zf.writestr(info, data)
-
-          def add_tree(zf: zipfile.ZipFile, base: Path, skip_pycache: bool = True) -> None:
-              for path in sorted(base.rglob("*")):
-                  if not path.is_file():
-                      continue
-                  if skip_pycache and ("__pycache__" in path.parts or path.suffix in {".pyc", ".pyo"}):
-                      continue
-                  arc = path.relative_to(root).as_posix()
-                  add_file(zf, path, arc, executable=False)
-
-          single_files = [
-              ("run.py", False),
-              ("pyproject.toml", False),
-              ("uv.lock", False),
-              ("start.bat", False),
-              ("start.sh", True),
-              ("README.md", False),
-              ("CHANGELOG.md", False),
-          ]
-
-          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-              add_tree(zf, root / "src" / "deal_hunter")
-              add_tree(zf, root / "ui_dist", skip_pycache=False)
-              add_tree(zf, root / "docs", skip_pycache=False)
-              for rel, exe in single_files:
-                  p = root / rel
-                  if p.is_file():
-                      add_file(zf, p, rel, executable=exe)
-
-          with zipfile.ZipFile(zip_path, "r") as zf:
-              bad = zf.testzip()
-              assert bad is None, f"Corrupt zip entry: {bad}"
-              print(f"Created {zip_path} ({zip_path.stat().st_size} bytes, {len(zf.namelist())} files)")
-          PY
-
-      - name: Package browser extensions (Chromium + Firefox MV3)
-        run: |
-          python3 - <<'PY'
-          import zipfile
+          import json, shutil, zipfile
           from pathlib import Path
 
           root = Path(".").resolve()
           ext_dir = root / "extension"
           out_dir = root / "release-assets"
           out_dir.mkdir(parents=True, exist_ok=True)
+
+          # Validate and copy store-templates.json
+          tpl_src = root / "templates" / "store-templates.json"
+          tpl_data = json.loads(tpl_src.read_text(encoding="utf-8"))
+          assert tpl_data.get("schema") == "sdh_store_templates_v1"
+          assert len(tpl_data.get("templates", [])) > 0
+          shutil.copy2(tpl_src, out_dir / "store-templates.json")
 
           common_files = [
               "background.js",
@@ -273,12 +216,12 @@ jobs:
                   print(f"Created {zp} ({zp.stat().st_size} bytes)")
           PY
 
-      - name: Upload portable & extension artifacts
+      - name: Upload extension & template artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: portable-zip
+          name: extras-assets
           path: |
-            release-assets/steam-deal-hunter-portable.zip
+            release-assets/store-templates.json
             release-assets/sdh-extension-chromium.zip
             release-assets/sdh-extension-firefox.zip
           if-no-files-found: error
@@ -286,8 +229,8 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [verify, build-rust, build-macos, build-portable]
-    if: ${{ always() && needs.verify.result == 'success' && needs.build-rust.result == 'success' && needs.build-portable.result == 'success' }}
+    needs: [verify, build-rust, build-macos, package-extras]
+    if: ${{ always() && needs.verify.result == 'success' && needs.build-rust.result == 'success' && needs.package-extras.result == 'success' }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}

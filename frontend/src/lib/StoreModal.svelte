@@ -50,6 +50,29 @@
   let modalSession = 0;
 
   let selectedPresetId = $state('');
+  let templates = $state([]);
+  let templateBusy = $state(false);
+  let templateMsg = $state('');
+  let templateImportInput = $state(null);
+
+  let groupedTemplates = $derived.by(() => {
+    const map = new Map();
+    for (const tpl of templates) {
+      const grp = tpl.group || 'Свои';
+      if (!map.has(grp)) map.set(grp, []);
+      map.get(grp).push(tpl);
+    }
+    return Array.from(map.entries()).map(([group, items]) => ({ group, items }));
+  });
+
+  async function loadTemplates() {
+    try {
+      const res = await api('/api/store-templates');
+      templates = Array.isArray(res?.templates) ? res.templates : [];
+    } catch {
+      templates = [];
+    }
+  }
 
   $effect(() => {
     if (open) {
@@ -57,6 +80,7 @@
       form = initialStore ? { ...EMPTY_STORE, ...initialStore } : { ...EMPTY_STORE };
       analyzeUrl = initialStore?.url_template || '';
       selectedPresetId = '';
+      templateMsg = '';
       useReaderFallback = false;
       pastedHtmlOrJson = '';
       showManualPaste = false;
@@ -67,283 +91,14 @@
       analyzeReport = null;
       testResult = null;
       errorMsg = '';
+      loadTemplates();
     }
   });
 
-  const STORE_PRESET_GROUPS = [
-    {
-      group: 'РФ / СНГ (RUB)',
-      items: [
-        {
-          id: 'steampay',
-          label: 'Steampay (RUB, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Steampay',
-            url_template: 'https://steampay.com/search?q={query}',
-            default_currency: 'RUB',
-            card_selector: 'a.catalog-item',
-            title_selector: '.catalog-item__name',
-            price_selector: '.catalog-item__price',
-            link_selector: '',
-            desc_selector: '.catalog-item__info',
-          },
-        },
-        {
-          id: 'gabestore',
-          label: 'GabeStore (RUB, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'GabeStore',
-            url_template: 'https://gabestore.ru/catalog?ProductFilter%5Bsearch%5D={query}',
-            default_currency: 'RUB',
-            card_selector: 'div.shop-item',
-            title_selector: 'a.shop-item__name',
-            price_selector: '.shop-item__price-current',
-            link_selector: 'a.shop-item__name',
-            desc_selector: '',
-          },
-        },
-        {
-          id: 'zaka_zaka',
-          label: 'Zaka-Zaka (RUB, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Zaka-Zaka',
-            url_template: 'https://zaka-zaka.com/search/ask/{query}',
-            default_currency: 'RUB',
-            card_selector: 'a.game-block',
-            title_selector: '.tile__title',
-            price_selector: '.tile__price-now',
-            link_selector: '',
-            desc_selector: '.tile__meta',
-          },
-        },
-        {
-          id: 'playo',
-          label: 'Playo (RUB, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Playo',
-            url_template: 'https://playo.ru/search/{query}/',
-            default_currency: 'RUB',
-            card_selector: 'a.link_preview',
-            title_selector: '.inf',
-            price_selector: '.price',
-            link_selector: '',
-            desc_selector: '',
-          },
-        },
-        {
-          id: 'keysforgamers',
-          label: 'Keysforgamers Steam (RUB, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Keysforgamers',
-            url_template: 'https://keysforgamers.com/ru/buy-game-keys/steam-games?name={query}',
-            default_currency: 'RUB',
-            card_selector: 'div.catalog-card__item',
-            title_selector: '.catalog-card__item-title',
-            price_selector: 'div.catalog-card__price',
-            link_selector: 'a.catalog-card__img-link',
-            desc_selector: 'div.catalog-card__platform-container',
-          },
-        },
-      ],
-    },
-    {
-      group: 'Казахстан / СНГ / Украина',
-      items: [
-        {
-          id: 'plati_kz_usd',
-          label: 'Plati.Market KZ (USD, JSON API)',
-          config: {
-            kind: 'custom_json',
-            name: 'Plati KZ (USD)',
-            url_template: 'https://plati.io/api/search.ashx?query={query}+KZ&pagesize=12&response=json&currency=USD',
-            default_currency: 'USD',
-            items_path: 'items',
-            title_field: 'name',
-            price_field: 'price_usd',
-            url_field: 'url',
-            desc_field: '',
-          },
-        },
-        {
-          id: 'plati_cis_uah',
-          label: 'Plati.Market СНГ / UA (UAH, JSON API)',
-          config: {
-            kind: 'custom_json',
-            name: 'Plati UA (UAH)',
-            url_template: 'https://plati.io/api/search.ashx?query={query}&pagesize=12&response=json&currency=UAH',
-            default_currency: 'UAH',
-            items_path: 'items',
-            title_field: 'name',
-            price_field: 'price_uah',
-            url_field: 'url',
-            desc_field: '',
-          },
-        },
-      ],
-    },
-    {
-      group: 'Международные (Global)',
-      items: [
-        {
-          id: 'gamesplanet_us',
-          label: 'Gamesplanet US (USD, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Gamesplanet US',
-            url_template: 'https://us.gamesplanet.com/search?query={query}',
-            default_currency: 'USD',
-            card_selector: 'div.col-8.pl-2',
-            title_selector: 'h4 a',
-            price_selector: '.price_current',
-            link_selector: 'h4 a',
-            desc_selector: 'p.text-muted',
-          },
-        },
-        {
-          id: 'gamesplanet_eu',
-          label: 'Gamesplanet EU (EUR, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Gamesplanet EU',
-            url_template: 'https://de.gamesplanet.com/search?query={query}',
-            default_currency: 'EUR',
-            card_selector: 'div.col-8.pl-2',
-            title_selector: 'h4 a',
-            price_selector: '.price_current',
-            link_selector: 'h4 a',
-            desc_selector: 'p.text-muted',
-          },
-        },
-        {
-          id: 'gamesplanet_uk',
-          label: 'Gamesplanet UK (GBP, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Gamesplanet UK',
-            url_template: 'https://uk.gamesplanet.com/search?query={query}',
-            default_currency: 'GBP',
-            card_selector: 'div.col-8.pl-2',
-            title_selector: 'h4 a',
-            price_selector: '.price_current',
-            link_selector: 'h4 a',
-            desc_selector: 'p.text-muted',
-          },
-        },
-        {
-          id: 'wingamestore',
-          label: 'WinGameStore (USD, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'WinGameStore',
-            url_template: 'https://www.wingamestore.com/search/?SearchWord={query}',
-            default_currency: 'USD',
-            card_selector: 'li.prodband',
-            title_selector: 'a.click-box',
-            price_selector: 'span.price',
-            link_selector: 'a.click-box',
-            desc_selector: '',
-          },
-        },
-        {
-          id: 'gamebillet',
-          label: 'GameBillet (EUR, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'GameBillet',
-            url_template: 'https://www.gamebillet.com/search?q={query}',
-            default_currency: 'EUR',
-            card_selector: '.product-card-content',
-            title_selector: 'h3 a',
-            price_selector: '.current-price',
-            link_selector: 'h3 a',
-            desc_selector: '',
-          },
-        },
-        {
-          id: 'yuplay_global',
-          label: 'Yuplay Global (EUR, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'Yuplay Global',
-            url_template: 'https://www.yuplay.com/products/?search={query}',
-            default_currency: 'EUR',
-            card_selector: '.catalog-data-container',
-            title_selector: '.catalog-item-name a',
-            price_selector: '.catalog-item-sale-price',
-            link_selector: '.catalog-item-name a',
-            desc_selector: '',
-          },
-        },
-        {
-          id: 'gamersgate',
-          label: 'GamersGate (EUR, HTML)',
-          config: {
-            kind: 'custom_html',
-            name: 'GamersGate',
-            url_template: 'https://www.gamersgate.com/games/?query={query}',
-            default_currency: 'EUR',
-            card_selector: '.catalog-item--description',
-            title_selector: '.catalog-item--title a',
-            price_selector: '.catalog-item--price > span',
-            link_selector: '.catalog-item--title a',
-            desc_selector: '',
-          },
-        },
-      ],
-    },
-    {
-      group: 'Универсальные',
-      items: [
-        {
-          id: 'auto_html',
-          label: 'Авто HTML (без CSS-селекторов)',
-          config: {
-            kind: 'custom_html',
-            name: 'Свой магазин (Авто HTML)',
-            url_template: 'https://example.com/search?q={query}',
-            default_currency: 'RUB',
-            card_selector: '',
-            title_selector: '',
-            price_selector: '',
-            link_selector: '',
-            desc_selector: '',
-          },
-        },
-        {
-          id: 'json_api',
-          label: 'Свой JSON REST API',
-          config: {
-            kind: 'custom_json',
-            name: 'Свой JSON API',
-            url_template: 'https://plati.io/api/search.ashx?query={query}&pagesize=10&response=json',
-            default_currency: 'RUB',
-            items_path: 'items',
-            title_field: 'name',
-            price_field: 'price_rur',
-            url_field: 'url',
-            desc_field: '',
-          },
-        },
-      ],
-    },
-  ];
-
   function applyPreset(presetId) {
     if (!presetId) return;
-    let found = null;
-    for (const grp of STORE_PRESET_GROUPS) {
-      const hit = grp.items.find((p) => p.id === presetId);
-      if (hit) {
-        found = hit;
-        break;
-      }
-    }
-    if (!found) return;
+    const found = templates.find((p) => p.id === presetId);
+    if (!found || !found.config) return;
     form = {
       ...form,
       card_selector: '',
@@ -359,6 +114,143 @@
       ...found.config,
     };
     analyzeUrl = form.url_template;
+    templateMsg = `Применён шаблон «${found.label}».`;
+  }
+
+  async function saveCurrentAsTemplate() {
+    if (!form.name.trim() || !form.url_template.trim()) {
+      errorMsg = 'Для сохранения шаблона заполните название магазина и URL-шаблон.';
+      return;
+    }
+    templateBusy = true;
+    errorMsg = '';
+    templateMsg = '';
+    try {
+      const modeLbl = form.kind === 'custom_json' ? 'JSON API' : 'HTML';
+      const payload = {
+        id: '',
+        group: 'Свои',
+        label: `${form.name.trim()} (${form.default_currency || 'RUB'}, ${modeLbl})`,
+        config: {
+          kind: form.kind,
+          name: form.name.trim(),
+          url_template: form.url_template.trim(),
+          default_currency: form.default_currency || 'RUB',
+          card_selector: form.card_selector || '',
+          title_selector: form.title_selector || '',
+          price_selector: form.price_selector || '',
+          link_selector: form.link_selector || '',
+          desc_selector: form.desc_selector || '',
+          items_path: form.items_path || '',
+          title_field: form.title_field || '',
+          price_field: form.price_field || '',
+          url_field: form.url_field || '',
+          desc_field: form.desc_field || '',
+        },
+      };
+      const res = await api('/api/store-templates', { method: 'POST', body: payload });
+      templates = res.templates || templates;
+      if (res.template?.id) selectedPresetId = res.template.id;
+      templateMsg = `Шаблон «${res.template?.label || form.name}» сохранён.`;
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      templateBusy = false;
+    }
+  }
+
+  async function deleteSelectedTemplate() {
+    if (!selectedPresetId) return;
+    const found = templates.find((p) => p.id === selectedPresetId);
+    templateBusy = true;
+    errorMsg = '';
+    templateMsg = '';
+    try {
+      const res = await api(`/api/store-templates/${encodeURIComponent(selectedPresetId)}`, {
+        method: 'DELETE',
+      });
+      templates = res.templates || [];
+      selectedPresetId = '';
+      templateMsg = `Шаблон «${found?.label || selectedPresetId}» удалён из списка.`;
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      templateBusy = false;
+    }
+  }
+
+  async function exportTemplatesJson() {
+    templateBusy = true;
+    errorMsg = '';
+    try {
+      const resp = await fetch('/api/store-templates/export', { headers: { 'X-SDH-Client': '1' } });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const text = await resp.text();
+      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'store-templates.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      templateMsg = `Экспортировано шаблонов: ${templates.length}.`;
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      templateBusy = false;
+    }
+  }
+
+  async function handleImportTemplatesFile(event) {
+    const file = event.currentTarget?.files?.[0];
+    if (!file) return;
+    templateBusy = true;
+    errorMsg = '';
+    templateMsg = '';
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await api('/api/store-templates/import', { method: 'POST', body: parsed });
+      templates = res.templates || templates;
+      templateMsg = `Импортировано шаблонов: ${res.imported}.`;
+    } catch (e) {
+      errorMsg = `Ошибка импорта JSON: ${e.message}`;
+    } finally {
+      if (event.currentTarget) event.currentTarget.value = '';
+      templateBusy = false;
+    }
+  }
+
+  async function syncTemplatesFromGithub() {
+    templateBusy = true;
+    errorMsg = '';
+    templateMsg = '';
+    try {
+      const res = await api('/api/store-templates/sync-github', { method: 'POST' });
+      templates = res.templates || templates;
+      templateMsg = `Обновлено с GitHub: ${res.imported} шаблонов.`;
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      templateBusy = false;
+    }
+  }
+
+  async function resetDefaultTemplates() {
+    templateBusy = true;
+    errorMsg = '';
+    templateMsg = '';
+    try {
+      const res = await api('/api/store-templates/reset', { method: 'POST' });
+      templates = res.templates || templates;
+      templateMsg = `Восстановлено стандартных шаблонов: ${res.restored}.`;
+    } catch (e) {
+      errorMsg = e.message;
+    } finally {
+      templateBusy = false;
+    }
   }
 
   async function runLlmAutoAnalyze() {
@@ -658,25 +550,100 @@
           {/if}
         </div>
 
-        <div class="flex flex-col sm:flex-row sm:items-center gap-2 p-2.5 rounded-lg" style="background: var(--surface-2)">
-          <label for="store-preset-select" class="text-xs font-semibold shrink-0" style="color: var(--muted)">
-            Готовый шаблон:
-          </label>
-          <select
-            id="store-preset-select"
-            class="ed-input flex-1 text-xs !py-1.5"
-            bind:value={selectedPresetId}
-            onchange={(e) => applyPreset(e.currentTarget.value)}
-          >
-            <option value="">— Выберите проверенную площадку (РФ / КЗ / Global) —</option>
-            {#each STORE_PRESET_GROUPS as grp (grp.group)}
-              <optgroup label={grp.group}>
-                {#each grp.items as preset (preset.id)}
-                  <option value={preset.id}>{preset.label}</option>
-                {/each}
-              </optgroup>
-            {/each}
-          </select>
+        <div class="flex flex-col gap-2 p-2.5 rounded-lg" style="background: var(--surface-2)">
+          <div class="flex flex-col sm:flex-row sm:items-center gap-2">
+            <label for="store-preset-select" class="text-xs font-semibold shrink-0" style="color: var(--muted)">
+              Готовый шаблон:
+            </label>
+            <select
+              id="store-preset-select"
+              class="ed-input flex-1 text-xs !py-1.5"
+              bind:value={selectedPresetId}
+              disabled={templateBusy}
+              onchange={(e) => applyPreset(e.currentTarget.value)}
+            >
+              <option value="">— Выберите площадку ({templates.length}) —</option>
+              {#each groupedTemplates as grp (grp.group)}
+                <optgroup label={grp.group}>
+                  {#each grp.items as preset (preset.id)}
+                    <option value={preset.id}>{preset.label}</option>
+                  {/each}
+                </optgroup>
+              {/each}
+            </select>
+            {#if selectedPresetId}
+              <button
+                type="button"
+                class="ed-btn !py-1.5 !px-2.5 text-xs shrink-0"
+                style="color: var(--rose)"
+                disabled={templateBusy}
+                onclick={deleteSelectedTemplate}
+                title="Удалить выбранный шаблон из выпадающего списка"
+              >
+                Удалить
+              </button>
+            {/if}
+          </div>
+
+          <div class="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              class="ed-btn !py-1 !px-2 text-[11px]"
+              disabled={templateBusy}
+              onclick={saveCurrentAsTemplate}
+              title="Сохранить текущие поля формы в библиотеку шаблонов"
+            >
+              + В шаблоны
+            </button>
+            <button
+              type="button"
+              class="ed-btn !py-1 !px-2 text-[11px]"
+              disabled={templateBusy}
+              onclick={() => templateImportInput?.click()}
+              title="Импортировать шаблоны площадок из JSON-файла"
+            >
+              Импорт JSON
+            </button>
+            <input
+              bind:this={templateImportInput}
+              type="file"
+              accept=".json,application/json"
+              class="hidden"
+              onchange={handleImportTemplatesFile}
+            />
+            <button
+              type="button"
+              class="ed-btn !py-1 !px-2 text-[11px]"
+              disabled={templateBusy || templates.length === 0}
+              onclick={exportTemplatesJson}
+              title="Выгрузить все шаблоны в store-templates.json"
+            >
+              Экспорт JSON
+            </button>
+            <button
+              type="button"
+              class="ed-btn !py-1 !px-2 text-[11px]"
+              disabled={templateBusy}
+              onclick={syncTemplatesFromGithub}
+              title="Загрузить актуальный templates/store-templates.json с GitHub без обновления программы"
+            >
+              Обновить с GitHub
+            </button>
+            <button
+              type="button"
+              class="ed-btn !py-1 !px-2 text-[11px]"
+              style="color: var(--muted)"
+              disabled={templateBusy}
+              onclick={resetDefaultTemplates}
+              title="Восстановить встроенные шаблоны площадок"
+            >
+              Сброс
+            </button>
+          </div>
+
+          {#if templateMsg}
+            <div class="text-[11px]" style="color: var(--ok)">{templateMsg}</div>
+          {/if}
         </div>
       {/if}
 

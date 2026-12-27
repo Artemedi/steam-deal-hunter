@@ -5,6 +5,7 @@ pub mod history_and_io;
 pub mod profiles;
 pub mod settings;
 pub mod stores;
+pub mod templates;
 pub mod wishlist;
 
 use std::fs;
@@ -222,6 +223,27 @@ impl Database {
             stores::seed_default_stores(&conn)?;
         }
 
+        let tpl_seeded: String = conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'store_templates_seeded'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
+        if tpl_seeded != "1" {
+            let tpl_cnt: i64 = conn
+                .query_row("SELECT COUNT(*) FROM store_templates", [], |r| r.get(0))
+                .unwrap_or(0);
+            if tpl_cnt == 0 {
+                templates::seed_default_templates_conn(&conn)?;
+            } else {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO settings (key, value) VALUES ('store_templates_seeded', '1')",
+                    [],
+                );
+            }
+        }
+
         let defaults = [
             ("api_key", ""),
             ("api_provider", "openrouter"),
@@ -366,5 +388,12 @@ CREATE TABLE IF NOT EXISTS llm_profiles (
     fallback_models TEXT NOT NULL DEFAULT '[]',
     free_only INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS store_templates (
+    id TEXT PRIMARY KEY,
+    group_name TEXT NOT NULL DEFAULT 'Свои',
+    label TEXT NOT NULL,
+    config_json TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 100
 );
 ";

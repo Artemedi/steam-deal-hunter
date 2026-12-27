@@ -9,7 +9,7 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.5.0-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.5.0" />
+    <img src="https://img.shields.io/badge/release-v0.5.4-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.5.4" />
   </a>
   <img src="https://img.shields.io/badge/single-.exe%20(6.8%20MB)-45b899?style=flat-square&labelColor=0c1117" alt="Single .exe" />
   <img src="https://img.shields.io/badge/Python-3.11%2B%20optional-dfa64b?style=flat-square&labelColor=0c1117" alt="Python optional" />
@@ -56,6 +56,7 @@
 - Отмечает дополнения отдельной меткой **DLC** и опускает их ниже базовой игры, чтобы дешёвое DLC не перебивало поиск.
 - Проверяет вишлист и библиотеку Steam пачкой, позволяет удалять лишние магазины (кроме `Steam Store`) и подключать свои.
 - Автоматически проверяет выход новых релизов на GitHub (при старте и раз в час) и подсвечивает индикатор рядом с версией в левой панели.
+- **Библиотека шаблонов площадок (`templates/store-templates.json`):** проверенные шаблоны магазинов (РФ/СНГ, Казахстан/UA, Global) можно импортировать, экспортировать, сохранять свои, удалять ненужные и обновлять одной кнопкой **«Обновить с GitHub»** прямо из окна добавления площадки — без пересборки приложения (если в `main` обновился только [templates/store-templates.json](templates/store-templates.json), достаточно нажать **«Обновить с GitHub»** или скачать файл из релиза/ветки `main` и нажать **«Импорт JSON»**).
 - **Браузерное расширение (Chromium + Firefox, Manifest V3):** показывает компактную карточку с лучшей ценой, региональными ценами Steam и кнопкой «+ Вишлист» прямо на странице игры в Steam (`store.steampowered.com/app/*`).
 
 <details>

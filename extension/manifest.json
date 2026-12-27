@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Steam Deal Hunter Companion",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "description": "Показывает лучшие цены ключей/гифтов и региональные цены Steam из локального Steam Deal Hunter прямо на странице игры.",
   "permissions": ["storage"],
   "host_permissions": [

@@ -223,6 +223,132 @@ pub(crate) async fn analyze_store(
     .into_response()
 }
 
+pub(crate) async fn list_store_templates(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({
+        "templates": st.service.db.list_store_templates(),
+        "github_url": crate::db::templates::GITHUB_STORE_TEMPLATES_URL,
+    }))
+}
+
+pub(crate) async fn save_store_template(
+    State(st): State<AppState>,
+    Json(tpl): Json<crate::db::templates::StoreTemplate>,
+) -> Response {
+    match st.service.db.upsert_store_template(&tpl) {
+        Ok(saved) => Json(json!({
+            "ok": true,
+            "template": saved,
+            "templates": st.service.db.list_store_templates(),
+        }))
+        .into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn delete_store_template(
+    State(st): State<AppState>,
+    Path(template_id): Path<String>,
+) -> Response {
+    match st.service.db.delete_store_template(&template_id) {
+        Ok(true) => Json(json!({
+            "ok": true,
+            "templates": st.service.db.list_store_templates(),
+        }))
+        .into_response(),
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "Шаблон не найден."),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn reset_store_templates(State(st): State<AppState>) -> Response {
+    match st.service.db.reset_default_store_templates() {
+        Ok(count) => Json(json!({
+            "ok": true,
+            "restored": count,
+            "templates": st.service.db.list_store_templates(),
+        }))
+        .into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+pub(crate) async fn export_store_templates(State(st): State<AppState>) -> Response {
+    let payload = st.service.db.export_store_templates();
+    let body = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/json; charset=utf-8",
+            ),
+            (
+                axum::http::header::CONTENT_DISPOSITION,
+                "attachment; filename=\"store-templates.json\"",
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+pub(crate) async fn import_store_templates(
+    State(st): State<AppState>,
+    Json(payload): Json<Value>,
+) -> Response {
+    match st.service.db.import_store_templates_value(&payload) {
+        Ok(imported) => Json(json!({
+            "ok": true,
+            "imported": imported,
+            "templates": st.service.db.list_store_templates(),
+        }))
+        .into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+pub(crate) async fn sync_store_templates_github(State(st): State<AppState>) -> Response {
+    let fetch = crate::security::safe_fetch_url(
+        crate::db::templates::GITHUB_STORE_TEMPLATES_URL,
+        &[("Accept", "application/json")],
+        std::time::Duration::from_secs(12),
+        512 * 1024,
+    )
+    .await;
+    let (code, _, _, body) = match fetch {
+        Ok(res) => res,
+        Err(e) => {
+            return err_resp(
+                StatusCode::BAD_GATEWAY,
+                format!("Не удалось загрузить шаблоны с GitHub: {e}"),
+            );
+        }
+    };
+    if code != 200 {
+        return err_resp(
+            StatusCode::BAD_GATEWAY,
+            format!("GitHub вернул HTTP {code} при загрузке шаблонов."),
+        );
+    }
+    let parsed: Value = match serde_json::from_str(&body) {
+        Ok(v) => v,
+        Err(e) => {
+            return err_resp(
+                StatusCode::BAD_GATEWAY,
+                format!("Некорректный JSON в шаблонах GitHub: {e}"),
+            );
+        }
+    };
+    match st.service.db.import_store_templates_value(&parsed) {
+        Ok(imported) => Json(json!({
+            "ok": true,
+            "imported": imported,
+            "templates": st.service.db.list_store_templates(),
+        }))
+        .into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 pub(crate) async fn run_search(
     State(st): State<AppState>,
     Json(req): Json<SearchRequest>,

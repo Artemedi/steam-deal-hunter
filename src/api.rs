@@ -17,8 +17,10 @@ use crate::api_ext::{
 };
 use crate::api_stores_wishlist::{
     add_wishlist, analyze_store, check_wishlist_batch, check_wishlist_item, clear_wishlist,
-    create_store, delete_store, delete_wishlist, get_history_detail, list_history, list_stores,
-    list_wishlist, restore_builtin_stores, run_search, test_store, update_store,
+    create_store, delete_store, delete_store_template, delete_wishlist, export_store_templates,
+    get_history_detail, import_store_templates, list_history, list_store_templates, list_stores,
+    list_wishlist, reset_store_templates, restore_builtin_stores, run_search, save_store_template,
+    sync_store_templates_github, test_store, update_store,
 };
 use crate::db::{url_origin, validate_llm_base_url, Database};
 use crate::fx::FxConverter;
@@ -29,8 +31,8 @@ use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
 use crate::updater::UpdateChecker;
 
-/// Application version matching Python `v0.5.3`.
-pub const APP_VERSION: &str = "0.5.3";
+/// Application version `v0.5.4`.
+pub const APP_VERSION: &str = "0.5.4";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -177,6 +179,21 @@ pub fn build_router_with_updater(
         .route(
             "/api/stores/:store_id",
             put(update_store).delete(delete_store),
+        )
+        .route(
+            "/api/store-templates",
+            get(list_store_templates).post(save_store_template),
+        )
+        .route("/api/store-templates/export", get(export_store_templates))
+        .route("/api/store-templates/import", post(import_store_templates))
+        .route("/api/store-templates/reset", post(reset_store_templates))
+        .route(
+            "/api/store-templates/sync-github",
+            post(sync_store_templates_github),
+        )
+        .route(
+            "/api/store-templates/:template_id",
+            delete(delete_store_template),
         )
         .route("/api/search", post(run_search))
         .route("/api/history", get(list_history))
