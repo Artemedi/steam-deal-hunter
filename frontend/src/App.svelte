@@ -1431,6 +1431,8 @@
               fxSource={searchResult?.fx_rates_source || fxSource}
               {activeAccount}
               {searchResult}
+              {loadingBoot}
+              onChangeDisplayCurrency={changeDisplayCurrency}
             />
           </div>
         </div>
@@ -1479,23 +1481,6 @@
   <!-- MAIN EDITORIAL STAGE -->
   <main class="editorial-stage">
     <div class="stage-inner flex flex-col gap-5">
-      <div class="flex flex-wrap items-center justify-end gap-2">
-        <label for="display-currency" class="text-xs" style="color: var(--muted)">Основная валюта:</label>
-        <select
-          id="display-currency"
-          class="ed-input !py-1.5 text-xs font-semibold !w-auto"
-          value={displayCurrency.code}
-          onchange={(event) => changeDisplayCurrency(event.currentTarget.value)}
-        >
-          {#each DISPLAY_CURRENCIES as code (code)}
-            <option value={code} disabled={!hasCurrencyRate(code)}>{code}</option>
-          {/each}
-        </select>
-        {#if !loadingBoot && !hasCurrencyRate(displayCurrency.code)}
-          <span class="text-xs" style="color: var(--amber)">Курс {displayCurrency.code} недоступен</span>
-        {/if}
-      </div>
-
       <!-- Bootstrap Error Retry Banner -->
       {#if !loadingBoot && bootError}
         <div class="ed-card p-3.5 flex flex-wrap items-center justify-between gap-3" style="border-color: var(--rose-bd); background: var(--rose-soft);" role="alert">

@@ -1,5 +1,11 @@
 <script>
-  import { fmtMoney, formatDisplayRate } from './money.svelte.js';
+  import {
+    DISPLAY_CURRENCIES,
+    displayCurrency,
+    fmtMoney,
+    formatDisplayRate,
+    hasCurrencyRate,
+  } from './money.svelte.js';
   import { CURR_SYM, REGION_TO_CURRENCY } from './api.js';
 
   let {
@@ -7,6 +13,8 @@
     fxSource = 'cbr',
     activeAccount = null,
     searchResult = null,
+    loadingBoot = false,
+    onChangeDisplayCurrency = () => {},
   } = $props();
 
   let selectedCode = $state('USD');
@@ -58,6 +66,9 @@
   });
 
   let activeRate = $derived(fxRates?.[selectedCode] || null);
+  let activeRateLabel = $derived(
+    activeRate ? formatDisplayRate(selectedCode, fxRates, false) : ''
+  );
   let convertedRub = $derived.by(() => {
     if (!activeRate) return null;
     const n = Number(String(calcAmount).replace(',', '.'));
@@ -66,9 +77,30 @@
   });
 </script>
 
-{#if currencyCodes.length > 0}
-  <div class="flex flex-col gap-1.5 pt-1.5" style="border-top: 1px solid var(--border)">
-    <div class="flex items-center justify-between gap-1">
+<div class="flex flex-col gap-1.5 pt-1.5" style="border-top: 1px solid var(--border)">
+  <div class="flex items-center justify-between gap-2">
+    <label for="display-currency" class="text-[11px]" style="color: var(--muted)">
+      Основная валюта:
+    </label>
+    <select
+      id="display-currency"
+      class="ed-input !py-0.5 !px-1.5 text-[11px] font-mono font-semibold !w-auto"
+      value={displayCurrency.code}
+      onchange={(event) => onChangeDisplayCurrency(event.currentTarget.value)}
+    >
+      {#each DISPLAY_CURRENCIES as code (code)}
+        <option value={code} disabled={!hasCurrencyRate(code)}>{code}</option>
+      {/each}
+    </select>
+  </div>
+  {#if !loadingBoot && !hasCurrencyRate(displayCurrency.code)}
+    <div class="text-[10.5px]" style="color: var(--amber)">
+      Курс {displayCurrency.code} недоступен
+    </div>
+  {/if}
+
+  {#if currencyCodes.length > 0}
+    <div class="flex items-center justify-between gap-1 pt-1" style="border-top: 1px solid var(--border)">
       <span class="text-[11px]" style="color: var(--muted)">
         Курс валют ({fxSource === 'cbr' ? 'ЦБ РФ' : 'резерв'}):
       </span>
@@ -98,9 +130,9 @@
     </div>
 
     <!-- Equivalent in the selected display currency -->
-    {#if activeRate}
+    {#if activeRateLabel}
       <div class="font-mono tabular text-[11.5px] font-semibold px-2 py-1 rounded" style="background: var(--surface-2); color: var(--fg)">
-        {formatDisplayRate(selectedCode, fxRates, false)}
+        {activeRateLabel}
       </div>
     {/if}
 
@@ -119,5 +151,5 @@
         </span>
       </div>
     {/if}
-  </div>
-{/if}
+  {/if}
+</div>
