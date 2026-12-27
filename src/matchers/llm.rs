@@ -2,6 +2,7 @@
 //! `<think>...</think>` stripping, and HTTP 400/429/503 retries.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,11 +37,11 @@ impl Default for OpenRouterClient {
 }
 
 impl OpenRouterClient {
-    /// Construct a new client with bounded semaphores (`1` local / `2` cloud).
+    /// Construct a new client with bounded semaphores (`1` local / `3` cloud).
     pub fn new(timeout_secs: f64) -> Self {
         Self {
             local_sem: Arc::new(Semaphore::new(1)),
-            cloud_sem: Arc::new(Semaphore::new(2)),
+            cloud_sem: Arc::new(Semaphore::new(3)),
             cache: Arc::new(Mutex::new(ModelsCache {
                 entries: HashMap::new(),
                 failed_at: HashMap::new(),
@@ -540,8 +541,76 @@ impl OpenRouterClient {
                 .await;
         }
         let overall_t0 = Instant::now();
+        let is_local = is_local_url(&norm_base);
         let mut merged_verdicts = HashMap::new();
         let mut merged_meta = LlmMeta::default();
+
+        if !is_local {
+            let abort_flag = Arc::new(AtomicBool::new(false));
+            let mut handles = Vec::new();
+            for chunk in offers.chunks(MAX_OFFERS_PER_CALL) {
+                let cli = self.clone();
+                let q = query.to_string();
+                let ch: Vec<Offer> = chunk.to_vec();
+                let ak = api_key.to_string();
+                let md = model.to_string();
+                let fbs: Vec<String> = fallback_models.to_vec();
+                let bu = base_url.to_string();
+                let sr = steam_reference.clone();
+                let af = Arc::clone(&abort_flag);
+                handles.push(tokio::spawn(async move {
+                    if af.load(Ordering::Relaxed) {
+                        return (HashMap::new(), LlmMeta::default());
+                    }
+                    let rem = total_budget - overall_t0.elapsed().as_secs_f64();
+                    if rem < 1.5 {
+                        return (
+                            HashMap::new(),
+                            LlmMeta {
+                                error: Some(format!("LLM budget ({total_budget:.0}s) exceeded")),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    let (cv, cm) = cli
+                        .evaluate_offers_single_call(
+                            &q,
+                            &ch,
+                            &ak,
+                            &md,
+                            &fbs,
+                            free_only,
+                            &bu,
+                            sr,
+                            Some(rem),
+                        )
+                        .await;
+                    if cv.is_empty() && cm.errors > 0 {
+                        af.store(true, Ordering::Relaxed);
+                    }
+                    (cv, cm)
+                }));
+            }
+            for h in handles {
+                if let Ok((cv, cm)) = h.await {
+                    merged_verdicts.extend(cv);
+                    merged_meta.calls += cm.calls;
+                    merged_meta.retries_429 += cm.retries_429;
+                    merged_meta.errors += cm.errors;
+                    for m in cm.models_used {
+                        if !merged_meta.models_used.contains(&m) {
+                            merged_meta.models_used.push(m);
+                        }
+                    }
+                    if cm.error.is_some() {
+                        merged_meta.error = cm.error;
+                    }
+                }
+            }
+            merged_meta.latency_ms = (overall_t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
+            return (merged_verdicts, merged_meta);
+        }
+
         for chunk in offers.chunks(MAX_OFFERS_PER_CALL) {
             let remaining = total_budget - overall_t0.elapsed().as_secs_f64();
             if remaining < 1.5 {
@@ -637,8 +706,110 @@ impl OpenRouterClient {
         }
 
         let norm_base = normalize_base_url(Some(base_url));
-        let total_budget = if is_local_url(&norm_base) { 60.0 } else { 35.0 };
+        let is_local = is_local_url(&norm_base);
+        let total_budget = if is_local { 60.0 } else { 35.0 };
         let overall_t0 = Instant::now();
+
+        if !is_local && batches.len() > 1 {
+            let abort_flag = Arc::new(AtomicBool::new(false));
+            let mut handles = Vec::with_capacity(batches.len());
+            for batch in batches {
+                let owned_batch: Vec<(usize, String, Vec<Offer>, Option<Value>)> = batch
+                    .into_iter()
+                    .map(|(gi, q, offs, sr)| (gi, q.to_string(), offs.to_vec(), sr.cloned()))
+                    .collect();
+                let cli = self.clone();
+                let ak = api_key.to_string();
+                let md = model.to_string();
+                let fbs: Vec<String> = fallback_models.to_vec();
+                let bu = base_url.to_string();
+                let af = Arc::clone(&abort_flag);
+                handles.push(tokio::spawn(async move {
+                    if af.load(Ordering::Relaxed) {
+                        return (
+                            HashMap::<(usize, String), OfferVerdict>::new(),
+                            LlmMeta::default(),
+                        );
+                    }
+                    let rem = total_budget - overall_t0.elapsed().as_secs_f64();
+                    if rem < 1.5 {
+                        return (
+                            HashMap::new(),
+                            LlmMeta {
+                                error: Some(format!(
+                                    "LLM batch budget ({total_budget:.0}s) exceeded"
+                                )),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    if owned_batch.len() == 1 {
+                        let (gi, ref q, ref offs, ref sr) = owned_batch[0];
+                        let (cv, cm) = cli
+                            .evaluate_offers_single_call(
+                                q,
+                                offs,
+                                &ak,
+                                &md,
+                                &fbs,
+                                free_only,
+                                &bu,
+                                sr.clone(),
+                                Some(rem),
+                            )
+                            .await;
+                        if cv.is_empty() && cm.errors > 0 {
+                            af.store(true, Ordering::Relaxed);
+                        }
+                        let mapped: HashMap<(usize, String), OfferVerdict> =
+                            cv.into_iter().map(|(oid, v)| ((gi, oid), v)).collect();
+                        (mapped, cm)
+                    } else {
+                        let borrowed: Vec<(usize, &str, &[Offer], Option<&Value>)> = owned_batch
+                            .iter()
+                            .map(|(gi, q, offs, sr)| {
+                                (*gi, q.as_str(), offs.as_slice(), sr.as_ref())
+                            })
+                            .collect();
+                        let (bm, meta) = cli
+                            .evaluate_multi_game_single_call(
+                                &borrowed,
+                                &ak,
+                                &md,
+                                &fbs,
+                                free_only,
+                                &bu,
+                                Some(rem),
+                            )
+                            .await;
+                        if bm.is_empty() && meta.errors > 0 {
+                            af.store(true, Ordering::Relaxed);
+                        }
+                        (bm, meta)
+                    }
+                }));
+            }
+            for h in handles {
+                if let Ok((bm, meta)) = h.await {
+                    for ((gi, oid), verdict) in bm {
+                        out[gi].insert(oid, verdict);
+                    }
+                    agg.calls += meta.calls;
+                    agg.retries_429 += meta.retries_429;
+                    agg.errors += meta.errors;
+                    for m in meta.models_used {
+                        if !agg.models_used.contains(&m) {
+                            agg.models_used.push(m);
+                        }
+                    }
+                    if meta.error.is_some() {
+                        agg.error = meta.error;
+                    }
+                }
+            }
+            agg.latency_ms = (overall_t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
+            return (out, agg);
+        }
 
         for batch in batches {
             let remaining = total_budget - overall_t0.elapsed().as_secs_f64();

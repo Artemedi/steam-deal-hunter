@@ -1039,20 +1039,34 @@ pub fn needs_llm_review(
         {
             return false;
         }
-        if let Some(rest) = det.reason.strip_prefix("low_similarity:") {
-            if rest.trim().parse::<f64>().is_ok_and(|s| s < 60.0) {
-                return false;
-            }
+        if det.reason.starts_with("low_similarity:") {
+            let q_has_cyr = query
+                .chars()
+                .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+            let t_has_cyr = offer
+                .title
+                .chars()
+                .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+            let q_has_lat = query.chars().any(|c| c.is_ascii_alphabetic());
+            let t_has_lat = offer.title.chars().any(|c| c.is_ascii_alphabetic());
+            let cross_script = (q_has_cyr && !t_has_cyr && t_has_lat)
+                || (q_has_lat && !q_has_cyr && t_has_cyr && !t_has_lat);
+            return cross_script;
         }
         return true;
     }
 
     // Green-zone accept requirements (all must hold to skip LLM):
-    // 1. Price sanity vs Steam baseline (not suspiciously cheap <= -65%)
-    let (Some(base), Some(p)) = (baseline_rub, offer.price_rub) else {
+    // 1. Price sanity vs Steam baseline (not suspiciously cheap <= -65%; when Steam baseline is
+    //    absent on unreleased games, still allow green-zone if price >= 150 RUB).
+    let Some(p) = offer.price_rub else {
         return true;
     };
-    if base < 200.0 || p < base * 0.35 {
+    if let Some(base) = baseline_rub {
+        if base < 200.0 || p < base * 0.35 {
+            return true;
+        }
+    } else if p < 150.0 {
         return true;
     }
     // 2. Strong title match
