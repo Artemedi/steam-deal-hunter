@@ -20,6 +20,7 @@ export const CURR_SYM = {
   USD: '$',
   EUR: '€',
   GBP: '£',
+  CHF: 'CHF',
   PLN: 'zł',
   ARS: 'ARS$',
   BRL: 'R$',

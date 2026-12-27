@@ -1,9 +1,8 @@
 <script>
+  import { displayCurrency, fmtMoney, fmtDelta, formatDisplayRate } from './money.svelte.js';
   import {
-    fmtRub,
     fmtNative,
     fmtRating,
-    formatFxUnitRate,
     safeExternalUrl,
     REGION_LABELS,
     DELIVERY_LABELS,
@@ -27,9 +26,9 @@
     const list = [];
     for (const sr of steamRegional || []) {
       const c = (sr.currency || '').toUpperCase();
-      if (sr.available && c && c !== 'RUB' && c !== 'RUR' && !seen.has(c)) {
+      if (sr.available && c && c !== displayCurrency.code && !seen.has(c)) {
         seen.add(c);
-        const label = formatFxUnitRate(c, fxRates, false, sr.native_price, sr.price_rub);
+        const label = formatDisplayRate(c, fxRates, false, sr.native_price, sr.price_rub);
         if (label) list.push({ code: c, label });
       }
     }
@@ -53,11 +52,8 @@
   );
 
   function formatDeltaPill(diffRub, diffPct) {
-    const dRub = Math.round(Number(diffRub));
     const dPct = Math.round(Number(diffPct));
-    if (dRub < 0) return `−${Math.abs(dRub).toLocaleString('ru-RU')} ₽ (${dPct}%)`;
-    if (dRub > 0) return `+${dRub.toLocaleString('ru-RU')} ₽ (+${dPct}%)`;
-    return '0 ₽ (0%)';
+    return `${fmtDelta(diffRub)} (${dPct > 0 ? '+' : ''}${dPct}%)`;
   }
 
   function deltaBadgeStyle(diffRub) {
@@ -102,7 +98,7 @@
     if (mode === 'account' && steamHistoricalLow && steamHistoricalLow.price_rub != null) {
       const lowP = Number(steamHistoricalLow.price_rub);
       const isTie = baselinePriceRub !== null && Math.abs(lowP - baselinePriceRub) <= 2.0;
-      const hDiff = baselinePriceRub !== null ? Math.round(lowP - baselinePriceRub) : null;
+      const hDiff = baselinePriceRub !== null ? (lowP - baselinePriceRub) : null;
       const hPct =
         baselinePriceRub !== null && baselinePriceRub > 0
           ? Math.round(((lowP - baselinePriceRub) / baselinePriceRub) * 100)
@@ -176,7 +172,7 @@
             {#if sr.available && sr.price_rub !== null && sr.price_rub !== undefined}
               <div class="flex flex-col gap-1">
                 <div class="text-xl font-extrabold font-mono tabular" style={sr.region === accountRegion ? 'color: var(--accent-text)' : ''}>
-                  {fmtRub(sr.price_rub)}
+                  {fmtMoney(sr.price_rub)}
                 </div>
                 <div class="text-xs font-mono tabular flex flex-wrap items-center gap-2" style="color: var(--fg)">
                   <span>{fmtNative(sr.native_price, sr.currency)}</span>
@@ -186,12 +182,12 @@
                     </span>
                   {/if}
                 </div>
-                {#if sr.currency && sr.currency !== 'RUB' && sr.currency !== 'RUR'}
+                {#if sr.currency && sr.currency !== displayCurrency.code}
                   <div
                     class="text-[11px] font-mono tabular px-2 py-1 rounded mt-0.5"
                     style="background: var(--surface-3); color: var(--muted)"
                   >
-                    {formatFxUnitRate(sr.currency, fxRates, false, sr.native_price, sr.price_rub)}
+                    {formatDisplayRate(sr.currency, fxRates, false, sr.native_price, sr.price_rub)}
                   </div>
                 {/if}
               </div>
@@ -302,9 +298,9 @@
 
               <td class="py-2.5 px-2.5 align-middle text-right font-mono tabular whitespace-nowrap">
                 <div class="text-sm font-bold" style="color: var(--fg)">
-                  {fmtRub(entry.low.price_rub)}
+                  {fmtMoney(entry.low.price_rub)}
                 </div>
-                {#if entry.low.native_currency && entry.low.native_currency !== 'RUB' && entry.low.native_price != null}
+                {#if entry.low.native_currency && entry.low.native_currency !== displayCurrency.code && entry.low.native_price != null}
                   <div class="text-[10.5px]" style="color: var(--muted)">
                     {fmtNative(entry.low.native_price, entry.low.native_currency)}
                   </div>
@@ -318,7 +314,7 @@
                       class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
                       style="background: var(--surface-3); color: var(--muted); border: 1px solid var(--border);"
                     >
-                      0 ₽ (совпадает)
+                      {fmtMoney(0)} (совпадает)
                     </span>
                   {:else}
                     <span
@@ -410,16 +406,16 @@
               <!-- 3. CENTER AXIS: Price -->
               <td class="py-2.5 px-2.5 align-middle text-right font-mono tabular whitespace-nowrap">
                 <div class="text-sm font-extrabold" style={priceColorStyle(entry.row)}>
-                  {fmtRub(entry.row.offer.price_rub)}
+                  {fmtMoney(entry.row.offer.price_rub)}
                 </div>
-                {#if entry.row.offer.native_currency && entry.row.offer.native_currency !== 'RUB'}
+                {#if entry.row.offer.native_currency && entry.row.offer.native_currency !== displayCurrency.code}
                   <div class="text-[10.5px]" style="color: var(--muted)">
                     {fmtNative(entry.row.offer.native_price, entry.row.offer.native_currency)}
                   </div>
                 {/if}
               </td>
 
-              <!-- 4. CENTER AXIS: vs Steam (both ₽ and %) / База Steam -->
+              <!-- 4. CENTER AXIS: vs Steam (display currency and %) / База Steam -->
               {#if mode !== 'rejected' && mode !== 'dlc'}
                 <td class="py-2.5 px-2.5 align-middle font-mono tabular whitespace-nowrap">
                   {#if entry.isSteamRow}

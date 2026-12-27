@@ -1,5 +1,6 @@
 <script>
-  import { api, fmtRub, fmtNative } from './api.js';
+  import { displayCurrency, fmtMoney } from './money.svelte.js';
+  import { api, fmtNative } from './api.js';
 
   let {
     open = false,
@@ -402,7 +403,7 @@
                     <div class="flex items-center justify-between gap-2 px-2 py-1 rounded" style="background: var(--surface-2)">
                       <span class="truncate">{ao.title}</span>
                       <span class="font-mono tabular font-semibold shrink-0" style="color: var(--ok)">
-                        {fmtRub(ao.price_rub)}
+                        {fmtMoney(ao.price_rub)}
                       </span>
                     </div>
                   {/each}
@@ -549,8 +550,8 @@
                   <div class="flex items-center justify-between gap-2 px-2 py-1 rounded" style="background: var(--surface)">
                     <span class="truncate">{so.title}</span>
                     <span class="font-mono tabular font-semibold shrink-0" style="color: var(--ok)">
-                      {fmtRub(so.price_rub)}
-                      {#if so.native_currency && so.native_currency !== 'RUB'}
+                      {fmtMoney(so.price_rub)}
+                      {#if so.native_currency && so.native_currency !== displayCurrency.code}
                         ({fmtNative(so.native_price, so.native_currency)})
                       {/if}
                     </span>
