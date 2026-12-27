@@ -67,22 +67,11 @@
     }
   });
 
-  function applyPreset(preset) {
-    if (preset === 'auto_html') {
-      form = {
-        ...form,
-        kind: 'custom_html',
-        name: form.name || 'Свой магазин (Авто HTML)',
-        url_template: form.url_template || 'https://example.com/search?q={query}',
-        card_selector: '',
-        title_selector: '',
-        price_selector: '',
-        link_selector: '',
-        desc_selector: '',
-      };
-    } else if (preset === 'steampay') {
-      form = {
-        ...form,
+  const VERIFIED_STORE_PRESETS = [
+    {
+      id: 'steampay',
+      label: 'Steampay',
+      config: {
         kind: 'custom_html',
         name: 'Steampay',
         url_template: 'https://steampay.com/search?q={query}',
@@ -92,18 +81,107 @@
         price_selector: '.catalog-item__price',
         link_selector: '',
         desc_selector: '.catalog-item__info',
+      },
+    },
+    {
+      id: 'gabestore',
+      label: 'GabeStore',
+      config: {
+        kind: 'custom_html',
+        name: 'GabeStore',
+        url_template: 'https://gabestore.ru/catalog?ProductFilter%5Bsearch%5D={query}',
+        default_currency: 'RUB',
+        card_selector: 'div.shop-item',
+        title_selector: 'a.shop-item__name',
+        price_selector: '.shop-item__price-current',
+        link_selector: 'a.shop-item__name',
+        desc_selector: '',
+      },
+    },
+    {
+      id: 'zaka_zaka',
+      label: 'Zaka-Zaka',
+      config: {
+        kind: 'custom_html',
+        name: 'Zaka-Zaka',
+        url_template: 'https://zaka-zaka.com/search/ask/{query}',
+        default_currency: 'RUB',
+        card_selector: 'a.game-block',
+        title_selector: '.tile__title',
+        price_selector: '.tile__price-now',
+        link_selector: '',
+        desc_selector: '.tile__meta',
+      },
+    },
+    {
+      id: 'playo',
+      label: 'Playo',
+      config: {
+        kind: 'custom_html',
+        name: 'Playo',
+        url_template: 'https://playo.ru/search/{query}/',
+        default_currency: 'RUB',
+        card_selector: 'a.link_preview',
+        title_selector: '.inf',
+        price_selector: '.price',
+        link_selector: '',
+        desc_selector: '',
+      },
+    },
+    {
+      id: 'steam_account',
+      label: 'Steam-Account',
+      config: {
+        kind: 'custom_html',
+        name: 'Steam-Account',
+        url_template: 'https://steam-account.ru/search?q={query}',
+        default_currency: 'RUB',
+        card_selector: '.game-item',
+        title_selector: '.game-name',
+        price_selector: '.price-span',
+        link_selector: 'a',
+        desc_selector: '.key-type',
+      },
+    },
+    {
+      id: 'keysforgamers',
+      label: 'Keysforgamers',
+      config: {
+        kind: 'custom_html',
+        name: 'Keysforgamers',
+        url_template: 'https://keysforgamers.com/ru/buy-game-keys/steam-games?name={query}',
+        default_currency: 'RUB',
+        card_selector: 'div.catalog-card__item',
+        title_selector: 'a.catalog-card__item-title',
+        price_selector: 'div.catalog-card__price',
+        link_selector: 'a.catalog-card__img-link',
+        desc_selector: 'div.catalog-card__platform-container',
+      },
+    },
+  ];
+
+  function applyPreset(preset) {
+    const verified = VERIFIED_STORE_PRESETS.find((p) => p.id === preset);
+    if (verified) {
+      form = {
+        ...form,
+        items_path: '',
+        title_field: '',
+        price_field: '',
+        url_field: '',
+        desc_field: '',
+        ...verified.config,
       };
-    } else if (preset === 'steambuy') {
+    } else if (preset === 'auto_html') {
       form = {
         ...form,
         kind: 'custom_html',
-        name: 'Steambuy',
-        url_template: 'https://steambuy.com/catalog/?q={query}',
-        default_currency: 'RUB',
-        card_selector: '.product-item',
-        title_selector: '.product-item__title',
-        price_selector: '.product-item__cost',
-        link_selector: 'a',
+        name: form.name || 'Свой магазин (Авто HTML)',
+        url_template: form.url_template || 'https://example.com/search?q={query}',
+        card_selector: '',
+        title_selector: '',
+        price_selector: '',
+        link_selector: '',
         desc_selector: '',
       };
     } else if (preset === 'json_api') {
@@ -420,16 +498,16 @@
           {/if}
         </div>
 
-        <div class="flex flex-wrap items-center gap-2 p-2.5 rounded-lg" style="background: var(--surface-2)">
-          <span class="text-xs font-semibold mr-1" style="color: var(--muted)">Готовые шаблоны:</span>
+        <div class="flex flex-wrap items-center gap-1.5 p-2.5 rounded-lg" style="background: var(--surface-2)">
+          <span class="text-xs font-semibold mr-1" style="color: var(--muted)">Проверенные шаблоны:</span>
+          {#each VERIFIED_STORE_PRESETS as preset (preset.id)}
+            <button type="button" class="ed-btn !py-1 !px-2.5 text-xs" onclick={() => applyPreset(preset.id)}>
+              {preset.label}
+            </button>
+          {/each}
+          <span class="text-xs mx-0.5" style="color: var(--muted)">|</span>
           <button type="button" class="ed-btn !py-1 !px-2.5 text-xs" onclick={() => applyPreset('auto_html')}>
             Авто HTML
-          </button>
-          <button type="button" class="ed-btn !py-1 !px-2.5 text-xs" onclick={() => applyPreset('steampay')}>
-            Steampay CSS
-          </button>
-          <button type="button" class="ed-btn !py-1 !px-2.5 text-xs" onclick={() => applyPreset('steambuy')}>
-            Steambuy
           </button>
           <button type="button" class="ed-btn !py-1 !px-2.5 text-xs" onclick={() => applyPreset('json_api')}>
             JSON API
