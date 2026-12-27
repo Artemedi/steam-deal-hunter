@@ -200,6 +200,12 @@ pub async fn read_store_page(
     }
 
     let mut notes = Vec::new();
+    if !url_template.is_empty() && !url_template.contains("{query}") {
+        notes.push(
+            "В URL не найден параметр поиска ({query}) — при поиске будет открываться одна и та же страница. Укажите URL страницы поиска или подставьте {query} вручную."
+                .into(),
+        );
+    }
     let fetch_res = safe_fetch_url(
         &fetch_url,
         &[("Accept", "text/html,application/json;q=0.9,*/*;q=0.8")],
@@ -255,6 +261,7 @@ pub async fn read_store_page(
             || stripped.starts_with('[')
         {
             if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                notes.push("Обнаружен JSON-ответ напрямую.".into());
                 return PageReadResult {
                     ok: true,
                     layer_used: "direct_httpx".into(),
@@ -266,13 +273,15 @@ pub async fn read_store_page(
                     distilled: Some(distill_json_for_llm(&v, &final_url)),
                     antibot_marker: None,
                     error: None,
-                    notes: vec!["Обнаружен JSON-ответ напрямую.".into()],
+                    notes,
                     latency_ms: (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0,
                 };
             }
         }
         let d = distill_html_for_llm(&body, &final_url);
-        if !d.is_empty_spa_shell {
+        let needs_js = d.is_empty_spa_shell || d.candidate_groups.is_empty();
+        if !needs_js {
+            notes.push("Страница успешно прочитана прямым HTTP-запросом.".into());
             return PageReadResult {
                 ok: true,
                 layer_used: "direct_httpx".into(),
@@ -284,15 +293,29 @@ pub async fn read_store_page(
                 distilled: Some(d),
                 antibot_marker: None,
                 error: None,
-                notes: vec!["Страница успешно прочитана прямым HTTP-запросом.".into()],
+                notes,
                 latency_ms: (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0,
             };
         }
-        notes.push("Прямой HTML содержит пустую оболочку SPA (клиентский JS-рендер).".into());
+        if d.is_empty_spa_shell {
+            notes.push(
+                "Прямой HTML содержит пустую оболочку SPA или скелетоны загрузки (клиентский JS-рендер)."
+                    .into(),
+            );
+        } else {
+            notes.push(
+                "В исходном HTML не найдены карточки товаров с ценами (возможно, каталог подгружается через JS/AJAX). Попробуйте Reader-прослойку, URL JSON API из Network (DevTools) или ручную вставку HTML/JSON."
+                    .into(),
+            );
+        }
         distilled_opt = Some(d);
     }
 
-    if use_reader_fallback && distilled_opt.as_ref().is_some_and(|d| d.is_empty_spa_shell) {
+    if use_reader_fallback
+        && distilled_opt
+            .as_ref()
+            .is_some_and(|d| d.is_empty_spa_shell || d.candidate_groups.is_empty())
+    {
         let reader_url = format!("https://r.jina.ai/{fetch_url}");
         if let Ok((rc, _, _, rb)) = safe_fetch_url(
             &reader_url,

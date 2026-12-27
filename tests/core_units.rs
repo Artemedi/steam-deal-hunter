@@ -878,3 +878,33 @@ fn test_swiss_storefront_country_and_currency() {
         Some(&offer)
     ));
 }
+
+#[test]
+fn test_distill_prefix_currency_skeleton_and_main_excerpt() {
+    let usd_html = r#"<html><head><title>KeyShop</title><meta name="description" content="head-only-marker"></head>
+        <body><main>
+            <div class="game-card"><a href="/g/1"><h3 class="title">Terraria</h3><span class="price">$4.99</span></a></div>
+            <div class="game-card"><a href="/g/2"><h3 class="title">Hades</h3><span class="price">$9.99</span></a></div>
+        </main></body></html>"#;
+    let d_usd = distill_html_for_llm(usd_html, "https://keyshop.example/search?q=Terraria");
+    assert!(
+        !d_usd.candidate_groups.is_empty(),
+        "prefix currency ($4.99) must be detected"
+    );
+    assert_eq!(d_usd.detected_currency, "USD");
+    assert!(!d_usd.is_empty_spa_shell);
+    assert!(d_usd.dom_excerpt.contains("game-card"));
+    assert!(!d_usd.dom_excerpt.contains("head-only-marker"));
+
+    let skeleton_html = format!(
+        r#"<html><head><title>SkeletonShop</title></head><body><nav>{}</nav><main><div class="catalog-content"><div class="description-price placeholder medium"></div></div></main></body></html>"#,
+        "Menu link ".repeat(80)
+    );
+    let d_skel = distill_html_for_llm(&skeleton_html, "https://skeleton.example/games");
+    assert!(d_skel.candidate_groups.is_empty());
+    assert!(
+        d_skel.is_empty_spa_shell,
+        "large SSR page with price skeleton placeholders must be flagged for JS rendering"
+    );
+    assert!(d_skel.dom_excerpt.contains("description-price placeholder"));
+}

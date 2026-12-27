@@ -13,9 +13,25 @@ use crate::collectors::base::parse_price_and_currency;
 fn price_hint_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|rur|rub|₸|kzt|₴|uah|₺|try|\$|usd|€|eur)")
-            .unwrap()
+        Regex::new(
+            r"(?i)(?:\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|rur|rub|₸|kzt|₴|uah|₺|try|\$|usd|€|eur|£|gbp|zł|pln|chf)|(?:₽|₸|₴|₺|\$|€|£|\b(?:usd|eur|rub|rur|kzt|uah|try|gbp|pln|chf))\s*\d[\d\s.,]{0,12})",
+        )
+        .unwrap()
     })
+}
+
+fn strip_noise_tags(snippet: &str, max_chars: usize) -> String {
+    static NOISE_RE: OnceLock<Regex> = OnceLock::new();
+    static WS_RE: OnceLock<Regex> = OnceLock::new();
+    let no_noise = NOISE_RE
+        .get_or_init(|| {
+            Regex::new(r"(?is)<(?:script|style|svg|noscript)\b[^>]*>.*?</(?:script|style|svg|noscript)>|<!--.*?-->").unwrap()
+        })
+        .replace_all(snippet, " ");
+    let compact = WS_RE
+        .get_or_init(|| Regex::new(r"\s{2,}").unwrap())
+        .replace_all(&no_noise, " ");
+    compact.trim().chars().take(max_chars).collect()
 }
 
 fn css_token(el: ElementRef<'_>) -> String {
@@ -392,11 +408,31 @@ pub fn distill_html_for_llm(html: &str, base_url: &str) -> DistilledPage {
         })
         .unwrap_or(0);
     static SPA_RE: OnceLock<Regex> = OnceLock::new();
+    static SKELETON_RE: OnceLock<Regex> = OnceLock::new();
     let is_spa = top.is_empty()
-        && body_text_len < 420
-        && SPA_RE
-            .get_or_init(|| Regex::new(r#"(?i)id=["'](?:app|root|__next|__nuxt)["']"#).unwrap())
-            .is_match(html);
+        && ((body_text_len < 420
+            && SPA_RE
+                .get_or_init(|| Regex::new(r#"(?i)id=["'](?:app|root|__next|__nuxt)["']"#).unwrap())
+                .is_match(html))
+            || SKELETON_RE
+                .get_or_init(|| {
+                    Regex::new(
+                        r#"(?i)class=["'][^"']*(?:price[^"']*(?:placeholder|skeleton)|(?:placeholder|skeleton)[^"']*price|product-skeleton|card-skeleton)[^"']*["']"#,
+                    )
+                    .unwrap()
+                })
+                .is_match(html));
+
+    let main_sel = Selector::parse(
+        "main, [role='main'], #content, .content, .catalog, .catalog-content, .search-results, body",
+    )
+    .unwrap();
+    let dom_excerpt = doc
+        .select(&main_sel)
+        .next()
+        .map(|el| strip_noise_tags(&el.html(), 2400))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| strip_noise_tags(html, 2400));
 
     DistilledPage {
         detected_kind: "custom_html".into(),
@@ -404,7 +440,7 @@ pub fn distill_html_for_llm(html: &str, base_url: &str) -> DistilledPage {
         detected_currency: detected_curr,
         candidate_groups: top,
         json_sample: None,
-        dom_excerpt: html.chars().take(1800).collect(),
+        dom_excerpt,
         heuristic_config: heur,
         is_empty_spa_shell: is_spa,
     }

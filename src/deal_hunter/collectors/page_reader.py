@@ -19,7 +19,10 @@ from deal_hunter.models import SUPPORTED_CURRENCIES
 MAX_FETCH_BYTES = 2_500_000
 MAX_REDIRECTS = 5
 
-PRICE_HINT_RE = re.compile(r"\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|rur|rub|₸|kzt|₴|uah|₺|try|\$|usd|€|eur|£|gbp|zł|pln|chf)", re.I)
+PRICE_HINT_RE = re.compile(
+    r"(?:\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|rur|rub|₸|kzt|₴|uah|₺|try|\$|usd|€|eur|£|gbp|zł|pln|chf)|(?:₽|₸|₴|₺|\$|€|£|\b(?:usd|eur|rub|rur|kzt|uah|try|gbp|pln|chf))\s*\d[\d\s.,]{0,12})",
+    re.I,
+)
 NOISE_TAGS = ("script", "style", "svg", "noscript", "iframe", "canvas", "template")
 SEARCH_PARAM_KEYS = ("q", "query", "search", "term", "name", "s", "keyword", "keywords", "productname")
 
@@ -484,8 +487,18 @@ def distill_html_for_llm(html: str, base_url: str) -> DistilledPage:
     main_area = work.select_one("main, [role='main'], #content, .content, .catalog, .search-results") or work.body or work
     dom_excerpt = _clean_snippet_html(main_area, max_len=2400) if isinstance(main_area, Tag) else ""
 
-    is_empty_spa = (len(top_groups) == 0) and (len(body_text) < 420) and bool(
-        re.search(r'id=["\'](?:app|root|__next|__nuxt)["\']', html or "", re.I)
+    is_empty_spa = (len(top_groups) == 0) and (
+        (
+            len(body_text) < 420
+            and bool(re.search(r'id=["\'](?:app|root|__next|__nuxt)["\']', html or "", re.I))
+        )
+        or bool(
+            re.search(
+                r'class=["\'][^"\']*(?:price[^"\']*(?:placeholder|skeleton)|(?:placeholder|skeleton)[^"\']*price|product-skeleton|card-skeleton)[^"\']*["\']',
+                html or "",
+                re.I,
+            )
+        )
     )
 
     return DistilledPage(
@@ -644,7 +657,12 @@ async def read_store_page(
                 pass
 
         distilled = await asyncio.to_thread(distill_html_for_llm, body, final_url)
-        if not distilled.is_empty_spa_shell:
+        if url_template and "{query}" not in url_template:
+            notes.append(
+                "В URL не найден параметр поиска ({query}) — при поиске будет открываться одна и та же страница. Укажите URL страницы поиска или подставьте {query} вручную."
+            )
+        needs_js = distilled.is_empty_spa_shell or not distilled.candidate_groups
+        if not needs_js:
             return PageReadResult(
                 ok=True,
                 layer_used="direct_httpx",
@@ -658,11 +676,16 @@ async def read_store_page(
                 latency_ms=round((time.perf_counter() - started) * 1000, 1),
                 notes=notes or ["Страница успешно прочитана прямым HTTP-запросом."],
             )
-        notes.append("Прямой HTML содержит пустую оболочку SPA (клиентский JS-рендер).")
+        if distilled.is_empty_spa_shell:
+            notes.append("Прямой HTML содержит пустую оболочку SPA или скелетоны загрузки (клиентский JS-рендер).")
+        else:
+            notes.append(
+                "В исходном HTML не найдены карточки товаров с ценами (возможно, каталог подгружается через JS/AJAX). Попробуйте Reader-прослойку, URL JSON API из Network (DevTools) или ручную вставку HTML/JSON."
+            )
 
-    # Layer 2: Explicit opt-in Reader Proxy fallback ONLY when direct HTTP 200 returned an empty SPA shell
+    # Layer 2: Explicit opt-in Reader Proxy fallback when direct HTTP 200 returned an empty SPA/skeleton or no cards
     # (Never forward URLs that failed DNS/TLS, preventing accidental disclosure of private/internal URLs)
-    if use_reader_fallback and direct_err is None and (distilled and distilled.is_empty_spa_shell):
+    if use_reader_fallback and direct_err is None and distilled and (distilled.is_empty_spa_shell or not distilled.candidate_groups):
         reader_url = f"https://r.jina.ai/{fetch_url}"
         try:
             r_status, _, r_ctype, r_body = await safe_fetch_url(
