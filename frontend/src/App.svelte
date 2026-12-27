@@ -39,7 +39,8 @@
   let toastTimer = null;
 
   // Bootstrap Data
-  let appVersion = $state('0.3.6');
+  let appVersion = $state('0.4.2');
+  let updateStatus = $state(null);
   let settings = $state({
     has_api_key: false,
     api_key_masked: '',
@@ -163,6 +164,9 @@
     BUILTIN_STORE_IDS.filter((id) => !stores.some((s) => s.id === id)).length
   );
   let activePalette = $derived(customPalettes[theme] || DEFAULT_PALETTES[theme]);
+  let updateReleaseUrl = $derived(
+    updateStatus?.update_available ? safeExternalUrl(updateStatus.release_url) : null
+  );
   let effectiveSearchFx = $derived(
     searchResult?.fx_rates && Object.keys(searchResult.fx_rates).length
       ? searchResult.fx_rates
@@ -368,11 +372,21 @@
     setSteamKey = '';
   }
 
+  async function refreshUpdateStatus() {
+    try {
+      const data = await api('/api/update-status');
+      if (data && typeof data === 'object') updateStatus = data;
+    } catch {
+      // Silent: never bother the user if update status check fails
+    }
+  }
+
   async function loadBootstrap() {
     loadingBoot = true;
     try {
       const data = await api('/api/bootstrap');
       if (data.version) appVersion = data.version;
+      if (data.update_status) updateStatus = data.update_status;
       settings = data.settings;
       accounts = data.accounts || [];
       stores = data.stores || [];
@@ -396,6 +410,9 @@
 
   onMount(() => {
     loadBootstrap();
+    // Backend checks GitHub on startup; re-read local cached status once after 4s and hourly thereafter.
+    const initialUpdateTimer = setTimeout(refreshUpdateStatus, 4000);
+    const hourlyUpdateTimer = setInterval(refreshUpdateStatus, 60 * 60 * 1000);
 
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -420,7 +437,11 @@
     };
 
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      clearTimeout(initialUpdateTimer);
+      clearInterval(hourlyUpdateTimer);
+    };
   });
 
   // ---------- Search Actions ----------
@@ -1203,27 +1224,51 @@
     <div class="flex flex-col gap-4">
       <!-- Brand Header -->
       <div
-        class="flex items-center justify-between gap-3 pb-3.5"
+        class="flex items-center justify-between gap-3 pb-3.5 relative"
         style="border-bottom: 1px solid var(--border)"
       >
-        <button
-          type="button"
-          class="flex items-center gap-2.5 text-left cursor-pointer"
-          onclick={() => navigateTo('search')}
-        >
-          <div
-            class="w-9 h-9 rounded-lg flex items-center justify-center font-mono font-extrabold text-xs shrink-0"
+        <div class="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            class="w-9 h-9 rounded-lg flex items-center justify-center font-mono font-extrabold text-xs shrink-0 cursor-pointer"
             style="background: linear-gradient(145deg, var(--accent), var(--accent-hover)); color: var(--accent-ink)"
+            onclick={() => navigateTo('search')}
+            aria-label="Перейти к поиску цен"
           >
             SDH
-          </div>
-          <div>
-            <div class="text-sm font-bold tracking-tight leading-tight">Steam Deal Hunter</div>
-            <div class="font-mono text-[10px] tracking-wider mt-0.5" style="color: var(--muted)">
-              PRICE TERMINAL // v{appVersion}
+          </button>
+          <div class="min-w-0">
+            <button
+              type="button"
+              class="block text-sm font-bold tracking-tight leading-tight text-left cursor-pointer"
+              onclick={() => navigateTo('search')}
+            >
+              Steam Deal Hunter
+            </button>
+            <div class="flex items-center gap-1.5 font-mono tabular text-[10px] tracking-wider mt-0.5" style="color: var(--muted)">
+              <span>PRICE TERMINAL // v{appVersion}</span>
+              {#if updateReleaseUrl}
+                <a
+                  href={updateReleaseUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="update-dot-link"
+                  aria-label={`Вышла новая сборка${updateStatus?.latest_version ? ` v${updateStatus.latest_version}` : ''}. Открыть релиз на GitHub`}
+                >
+                  <span class="update-dot" aria-hidden="true"></span>
+                  <span class="update-tooltip" role="tooltip">
+                    <span class="update-tooltip-title">
+                      Вышла новая сборка{updateStatus?.latest_version ? ` v${updateStatus.latest_version}` : ''}
+                    </span>
+                    <span class="update-tooltip-sub">Открыть релиз на GitHub ↗</span>
+                  </span>
+                </a>
+              {:else}
+                <span class="update-dot-idle" title="Установлена актуальная сборка" aria-hidden="true"></span>
+              {/if}
             </div>
           </div>
-        </button>
+        </div>
 
         <button
           type="button"

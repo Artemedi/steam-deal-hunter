@@ -4,13 +4,14 @@
 
 use std::time::Duration;
 
-use steam_deal_hunter::api::{allowed_hosts_for_bind, build_router};
+use steam_deal_hunter::api::{allowed_hosts_for_bind, build_router_with_updater, APP_VERSION};
 use steam_deal_hunter::cli::{
     bind_listener_with_fallback, parse_args, resolve_default_db_path, run_bench_kernel,
     run_parity_json, run_self_test,
 };
 use steam_deal_hunter::db::Database;
 use steam_deal_hunter::logging::{log_msg, setup_logging, LogLevel};
+use steam_deal_hunter::updater::UpdateChecker;
 
 fn open_browser_async(url: String) {
     std::thread::spawn(move || {
@@ -77,7 +78,9 @@ async fn main() {
         }
     };
 
-    let app = build_router(db, allowed_hosts_for_bind(&args.host));
+    let updater = UpdateChecker::new(APP_VERSION);
+    updater.spawn_background_loop();
+    let app = build_router_with_updater(db, allowed_hosts_for_bind(&args.host), updater);
     let (listener, bound_port, used_fallback) =
         match bind_listener_with_fallback(&args.host, args.port, args.port_explicit).await {
             Ok(bound) => bound,

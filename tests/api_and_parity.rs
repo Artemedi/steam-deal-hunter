@@ -534,3 +534,24 @@ async fn test_store_delete_and_restore_builtins() {
     let plati_after = stores_after.iter().find(|s| s["id"] == "plati").unwrap();
     assert_eq!(plati_after["enabled"], false);
 }
+
+#[tokio::test]
+async fn test_update_status_endpoint_and_bootstrap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(tmp.path().join("update_status.db")).unwrap();
+    let app = build_router(db, ["127.0.0.1".into()]);
+    let hdrs = [("host", "127.0.0.1:8765"), ("x-sdh-client", "1")];
+
+    let (st, upd) = send(&app, Method::GET, "/api/update-status", &hdrs, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(upd["current_version"], steam_deal_hunter::api::APP_VERSION);
+    assert_eq!(upd["update_available"], false);
+
+    let (st_boot, boot) = send(&app, Method::GET, "/api/bootstrap", &hdrs, None).await;
+    assert_eq!(st_boot, StatusCode::OK);
+    assert_eq!(
+        boot["update_status"]["current_version"],
+        steam_deal_hunter::api::APP_VERSION
+    );
+    assert_eq!(boot["update_status"]["update_available"], false);
+}

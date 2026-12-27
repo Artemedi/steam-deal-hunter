@@ -23,6 +23,7 @@ use crate::models::{AppSettingsUpdate, LlmProfileCreate, SteamAccount};
 use crate::security::{localhost_security_guard, SecurityConfig};
 use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
+use crate::updater::UpdateChecker;
 
 /// Application version matching Python `v0.4.2`.
 pub const APP_VERSION: &str = "0.4.2";
@@ -30,6 +31,7 @@ pub const APP_VERSION: &str = "0.4.2";
 #[derive(Clone)]
 pub struct AppState {
     pub service: DealHunterService,
+    pub updater: UpdateChecker,
 }
 
 pub(crate) fn err_resp(status: StatusCode, detail: impl Into<String>) -> Response {
@@ -108,15 +110,26 @@ pub fn slugify_store_id(raw: &str) -> String {
 
 /// Build the full Axum router with security middleware and embedded Svelte 5 static assets.
 pub fn build_router(db: Database, allowed_hosts: impl IntoIterator<Item = String>) -> Router {
+    build_router_with_updater(db, allowed_hosts, UpdateChecker::new(APP_VERSION))
+}
+
+/// Build the full Axum router using a caller-managed [`UpdateChecker`].
+pub fn build_router_with_updater(
+    db: Database,
+    allowed_hosts: impl IntoIterator<Item = String>,
+    updater: UpdateChecker,
+) -> Router {
     let sec_cfg = SecurityConfig::new(allowed_hosts);
     let state = AppState {
         service: DealHunterService::new(db, OpenRouterClient::default(), FxConverter::new()),
+        updater,
     };
 
     Router::new()
         .route("/", get(serve_index))
         .route("/static/*path", get(serve_asset))
         .route("/api/bootstrap", get(bootstrap))
+        .route("/api/update-status", get(get_update_status))
         .route("/api/settings", get(get_settings).put(update_settings))
         .route("/api/settings/export", get(export_settings))
         .route("/api/settings/import", post(import_settings))
@@ -172,9 +185,11 @@ pub fn build_router(db: Database, allowed_hosts: impl IntoIterator<Item = String
 
 async fn bootstrap(State(st): State<AppState>) -> Json<Value> {
     let (rates, fx_source) = st.service.fx.get_rates().await;
+    let update_status = st.updater.status().await;
     let db = &st.service.db;
     Json(json!({
         "version": APP_VERSION,
+        "update_status": update_status,
         "settings": db.get_public_settings(),
         "accounts": db.list_accounts(),
         "stores": db.list_stores(),
@@ -184,6 +199,10 @@ async fn bootstrap(State(st): State<AppState>) -> Json<Value> {
         "fx_rates": rates,
         "fx_source": fx_source,
     }))
+}
+
+async fn get_update_status(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.updater.status().await))
 }
 
 async fn get_settings(State(st): State<AppState>) -> Json<Value> {
