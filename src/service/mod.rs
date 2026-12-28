@@ -60,6 +60,51 @@ struct PreparedSearch {
     steam_unavailable_for_account: bool,
     steam_app_id: Option<i64>,
     steam_ref: Option<Value>,
+    english_title: Option<String>,
+}
+
+async fn fetch_steam_english_title(app_id: i64) -> Option<String> {
+    static CACHE: OnceLock<std::sync::Mutex<HashMap<i64, Option<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(cached) = guard.get(&app_id) {
+            return cached.clone();
+        }
+    }
+    let url = format!(
+        "https://store.steampowered.com/api/appdetails?appids={app_id}&l=english&filters=basic"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .user_agent(crate::security::DEFAULT_USER_AGENT)
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = resp.json::<Value>().await.ok()?;
+    let key = app_id.to_string();
+    let name = body
+        .get(&key)
+        .and_then(|v| {
+            if v.get("success").and_then(Value::as_bool) == Some(true) {
+                v.get("data")
+                    .and_then(|d| d.get("name"))
+                    .and_then(Value::as_str)
+            } else {
+                None
+            }
+        })
+        .map(|s| canonicalize_search_query(s.trim()))
+        .filter(|s| !s.is_empty());
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 2000 {
+            guard.clear();
+        }
+        guard.insert(app_id, name.clone());
+    }
+    name
 }
 
 /// Main application service owning database, LLM client, FX converter, and Steam history cache.
@@ -476,19 +521,41 @@ impl DealHunterService {
                     .iter()
                     .find_map(|o| o.raw_meta.get("steam_app_id").and_then(Value::as_i64))
             });
+        let q_has_cyr = query
+            .chars()
+            .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+        let english_title = match (q_has_cyr, steam_app_id) {
+            (true, Some(aid)) => fetch_steam_english_title(aid).await.filter(|en| {
+                !en.eq_ignore_ascii_case(&query)
+                    && en.chars().any(|c| c.is_ascii_alphabetic())
+            }),
+            _ => None,
+        };
         let ref_row = acc_steam_row.or_else(|| available_steam.first().copied());
         let baseline_rub = ref_row.and_then(|r| r.price_rub).filter(|&p| p > 0.0);
         let steam_ref = match ref_row {
-            Some(r) => Some(json!({
-                "title": r.title,
-                "app_id": r.app_id,
-                "region": r.region,
-                "price_rub": r.price_rub,
-                "target_type": if is_dlc_query { "dlc_or_expansion" } else { "base_game" },
-            })),
-            None if is_dlc_query => Some(json!({
-                "target_type": "dlc_or_expansion",
-            })),
+            Some(r) => {
+                let mut obj = json!({
+                    "title": r.title,
+                    "app_id": r.app_id,
+                    "region": r.region,
+                    "price_rub": r.price_rub,
+                    "target_type": if is_dlc_query { "dlc_or_expansion" } else { "base_game" },
+                });
+                if let Some(ref en) = english_title {
+                    obj["english_title"] = Value::String(en.clone());
+                }
+                Some(obj)
+            }
+            None if is_dlc_query || english_title.is_some() => {
+                let mut obj = json!({
+                    "target_type": if is_dlc_query { "dlc_or_expansion" } else { "base_game" },
+                });
+                if let Some(ref en) = english_title {
+                    obj["english_title"] = Value::String(en.clone());
+                }
+                Some(obj)
+            }
             None => None,
         };
 
@@ -505,14 +572,27 @@ impl DealHunterService {
         let mut verdict_map: HashMap<String, OfferVerdict> = HashMap::new();
         let mut prefiltered_count = 0usize;
         let mut llm_candidates = Vec::new();
+        let match_query_for = |title: &str| -> &str {
+            if let Some(ref en) = english_title {
+                let t_cyr = title
+                    .chars()
+                    .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+                let t_lat = title.chars().any(|c| c.is_ascii_alphabetic());
+                if t_lat && !t_cyr {
+                    return en.as_str();
+                }
+            }
+            query.as_str()
+        };
         if matches!(effective_matcher.as_str(), "hybrid_all" | "openrouter_full") {
             for o in &dedup_offers {
-                if let Some(pre) = hard_prefilter_offer(&query, o) {
+                let mq = match_query_for(&o.title);
+                if let Some(pre) = hard_prefilter_offer(mq, o) {
                     prefiltered_count += 1;
                     verdict_map.insert(o.offer_id.clone(), pre);
                 } else if effective_matcher == "hybrid_all" {
-                    let det = evaluate_offer_deterministic(&query, o, Some(is_dlc_query));
-                    if needs_llm_review(&query, o, &det, baseline_rub) {
+                    let det = evaluate_offer_deterministic(mq, o, Some(is_dlc_query));
+                    if needs_llm_review(mq, o, &det, baseline_rub) {
                         llm_candidates.push(o.clone());
                     } else {
                         prefiltered_count += 1;
@@ -524,9 +604,10 @@ impl DealHunterService {
             }
         } else {
             for o in &dedup_offers {
+                let mq = match_query_for(&o.title);
                 verdict_map.insert(
                     o.offer_id.clone(),
-                    evaluate_offer_deterministic(&query, o, Some(is_dlc_query)),
+                    evaluate_offer_deterministic(mq, o, Some(is_dlc_query)),
                 );
             }
         }
@@ -555,6 +636,7 @@ impl DealHunterService {
             steam_unavailable_for_account,
             steam_app_id,
             steam_ref,
+            english_title,
         }
     }
 
@@ -590,6 +672,7 @@ impl DealHunterService {
             llm_candidates,
             steam_unavailable_for_account,
             steam_app_id,
+            english_title,
             ..
         } = prep;
         let available_steam: Vec<&SteamRegionalPrice> = steam_regional
@@ -647,6 +730,30 @@ impl DealHunterService {
                                 region_tag: "OTHER".into(),
                                 filter_stage: "prefilter".into(),
                                 reason: "guard:cyrillic_query_on_latin_only_store".into(),
+                                matched_accounts: Vec::new(),
+                            };
+                        } else if vc.is_valid_steam_game
+                            && english_title.as_deref().is_some_and(|en| {
+                                let t_cyr = o
+                                    .title
+                                    .chars()
+                                    .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+                                let t_lat = o.title.chars().any(|c| c.is_ascii_alphabetic());
+                                t_lat
+                                    && !t_cyr
+                                    && !evaluate_offer_deterministic(en, o, Some(is_dlc_query))
+                                        .is_valid_steam_game
+                            })
+                        {
+                            vc = OfferVerdict {
+                                offer_id: o.offer_id.clone(),
+                                is_valid_steam_game: false,
+                                is_compatible_with_account: false,
+                                edition_tier: "other".into(),
+                                delivery_type: "other".into(),
+                                region_tag: "OTHER".into(),
+                                filter_stage: "prefilter".into(),
+                                reason: "guard:mismatch_english_steam_title".into(),
                                 matched_accounts: Vec::new(),
                             };
                         } else if vc.is_valid_steam_game

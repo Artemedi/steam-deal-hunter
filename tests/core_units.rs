@@ -1212,4 +1212,20 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     let dim_det = evaluate_offer_deterministic("Димрейт", &dimraeth, Some(false));
     assert!(!dim_det.is_valid_steam_game);
     assert!(needs_llm_review("Димрейт", &dimraeth, &dim_det, Some(739.0)));
+
+    // 13. Official English Steam title matching catches cross-script lookalikes & allows umlaut folding
+    let choc = mk(
+        "zaka_zaka",
+        "Chocolate Factory Simulator",
+        "Steam Windows",
+        "https://zaka-zaka.com/game/chocolate-factory-simulator",
+    );
+    assert!(!evaluate_offer_deterministic("Kaizen: A Factory Story", &choc, Some(false)).is_valid_steam_game);
+    let gow_r = mk(
+        "igrovoy_rt",
+        "God of War Ragnarok",
+        "Steam Key",
+        "https://igrovoy.rt.ru/catalog/games/103552/card-god-of-war-ragnarok-steam",
+    );
+    assert!(evaluate_offer_deterministic("God of War Ragnarök", &gow_r, Some(false)).is_valid_steam_game);
 }
