@@ -1258,6 +1258,36 @@ pub fn evaluate_offer_deterministic(
     }
 }
 
+/// Detect 1-word pure-Cyrillic queries matched against multi-word subtitled Latin titles
+/// (e.g. `"Заря"` vs `"Zarya-1: Mystery on the Moon"`), while keeping simple translations
+/// (`"Димрейт"` vs `"Dimraeth"`, `"Былина"` vs `"Bylina"`, `"Ведьмак"` vs `"The Witcher"`).
+pub fn is_cross_script_1word_subtitle_mismatch(query: &str, title: &str) -> bool {
+    let qc = core_title(query);
+    if qc.split_whitespace().count() != 1 || qc.chars().any(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let q_has_cyr = query
+        .chars()
+        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    let q_has_lat = query.chars().any(|c| c.is_ascii_alphabetic());
+    let t_has_cyr = title
+        .chars()
+        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+    let t_has_lat = title.chars().any(|c| c.is_ascii_alphabetic());
+    if !(q_has_cyr && !q_has_lat && t_has_lat && !t_has_cyr) {
+        return false;
+    }
+    let tc = core_title(title);
+    let sig: Vec<&str> = tc
+        .split_whitespace()
+        .filter(|w| !PREFIX_MARKETING_LATIN.contains(w) && !TAIL_ALLOWLIST.contains(w))
+        .collect();
+    let has_num = tc
+        .split_whitespace()
+        .any(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()));
+    sig.len() >= 4 || (has_num && sig.len() >= 3)
+}
+
 /// Return `true` when an offer is ambiguous ("gray zone") and should be reviewed by the LLM
 /// in `hybrid_all` mode. High-confidence rejects and clean "green-zone" accepts skip the LLM.
 pub fn needs_llm_review(
@@ -1294,6 +1324,9 @@ pub fn needs_llm_review(
             let cross_script = (q_has_cyr && !t_has_cyr && t_has_lat)
                 || (q_has_lat && !q_has_cyr && t_has_cyr && !t_has_lat);
             if q_has_cyr && !q_has_lat && offer.source == "gamesplanet_eu" {
+                return false;
+            }
+            if cross_script && is_cross_script_1word_subtitle_mismatch(query, &offer.title) {
                 return false;
             }
             return cross_script;

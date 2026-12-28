@@ -721,7 +721,7 @@ impl OpenRouterClient {
 
         let norm_base = normalize_base_url(Some(base_url));
         let is_local = is_local_url(&norm_base);
-        let total_budget = if is_local { 60.0 } else { 35.0 };
+        let total_budget = if is_local { 60.0 } else { 45.0 };
         let overall_t0 = Instant::now();
 
         if !is_local && batches.len() > 1 {
@@ -1382,7 +1382,7 @@ impl OpenRouterClient {
                             let mut guard = self.cache.lock().await;
                             guard.model_cooldowns.insert(
                                 (norm_base.clone(), mid.clone()),
-                                Instant::now() + Duration::from_secs(20),
+                                Instant::now() + Duration::from_secs(60),
                             );
                         }
                         meta.errors += 1;

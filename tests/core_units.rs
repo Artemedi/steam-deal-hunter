@@ -1191,4 +1191,25 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     );
     let tr49_det = evaluate_offer_deterministic("TR-49", &tr49, Some(false));
     assert!(tr49_det.is_valid_steam_game);
+
+    // 12. 1-word Cyrillic -> multi-word subtitled Latin rejected; simple translations still go to LLM
+    let zarya = mk(
+        "igrovoy_rt",
+        "Zarya-1: Mystery on the Moon",
+        "Steam Key",
+        "https://igrovoy.rt.ru/catalog/games/111061/card-zarya-1-mystery-on-the-moon-steam",
+    );
+    let zarya_det = evaluate_offer_deterministic("Заря", &zarya, Some(false));
+    assert!(!zarya_det.is_valid_steam_game);
+    assert!(!needs_llm_review("Заря", &zarya, &zarya_det, None));
+
+    let dimraeth = mk(
+        "iwillplay",
+        "Dimraeth",
+        "Steam Key",
+        "https://iwillplay.ru/game/dimraeth",
+    );
+    let dim_det = evaluate_offer_deterministic("Димрейт", &dimraeth, Some(false));
+    assert!(!dim_det.is_valid_steam_game);
+    assert!(needs_llm_review("Димрейт", &dimraeth, &dim_det, Some(739.0)));
 }

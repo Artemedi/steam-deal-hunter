@@ -25,10 +25,10 @@ use crate::matchers::normalize::canonicalize_search_query;
 use crate::matchers::rules::{
     account_body_re, account_region_to_cc, bonus_footer_re, dlc_only_re,
     evaluate_offer_deterministic, expand_custom_regions, expanded_edition_re,
-    find_matching_accounts, hard_prefilter_offer, is_offer_compatible_with_account,
-    is_unrequested_dlc_pack_or_subtitle, needs_llm_review, non_full_game_title_re,
-    non_steam_body_line_re, other_locked_region_re, query_targets_dlc, steam_positive_re,
-    strict_non_game_addon_re,
+    find_matching_accounts, hard_prefilter_offer, is_cross_script_1word_subtitle_mismatch,
+    is_offer_compatible_with_account, is_unrequested_dlc_pack_or_subtitle, needs_llm_review,
+    non_full_game_title_re, non_steam_body_line_re, other_locked_region_re, query_targets_dlc,
+    steam_positive_re, strict_non_game_addon_re,
 };
 use crate::models::{
     round1, EvaluatedOffer, Offer, OfferVerdict, SearchRequest, SearchResponse, SteamAccount,
@@ -647,6 +647,20 @@ impl DealHunterService {
                                 region_tag: "OTHER".into(),
                                 filter_stage: "prefilter".into(),
                                 reason: "guard:cyrillic_query_on_latin_only_store".into(),
+                                matched_accounts: Vec::new(),
+                            };
+                        } else if vc.is_valid_steam_game
+                            && is_cross_script_1word_subtitle_mismatch(&query, &o.title)
+                        {
+                            vc = OfferVerdict {
+                                offer_id: o.offer_id.clone(),
+                                is_valid_steam_game: false,
+                                is_compatible_with_account: false,
+                                edition_tier: "other".into(),
+                                delivery_type: "other".into(),
+                                region_tag: "OTHER".into(),
+                                filter_stage: "prefilter".into(),
+                                reason: "guard:cross_script_unrequested_subtitle".into(),
                                 matched_accounts: Vec::new(),
                             };
                         } else if vc.is_valid_steam_game
