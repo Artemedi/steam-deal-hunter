@@ -867,6 +867,7 @@ impl DealHunterService {
         let mut other_region_offers = Vec::new();
         let mut rejected_offers = Vec::new();
 
+        let q_core_exact = crate::matchers::normalize::core_title(&query);
         for o in dedup_offers.into_iter().chain(steam_official_offers) {
             let mut v = verdict_map.remove(&o.offer_id).unwrap_or(OfferVerdict {
                 offer_id: o.offer_id.clone(),
@@ -888,11 +889,27 @@ impl DealHunterService {
                 v.region_tag = if acc_cc == "RU" { "CIS_NO_RU" } else { "OTHER" }.into();
                 v.reason = "aggregator_unconfirmed_region".into();
             }
-            v.matched_accounts = find_matching_accounts(&accounts, &v, is_dlc_query, Some(&o));
-            let compat =
-                is_offer_compatible_with_account(&active_account, &v, is_dlc_query, Some(&o));
+            // When Steam storesearch labels a DLC as "app" (e.g. "Subverse - Celestina Unbound")
+            // and the LLM classifies an exact-title match without extra DLC marker words as "dlc",
+            // allow it as a valid target match.
+            let exact_dlc_match = !is_dlc_query
+                && o.source != "steam_official"
+                && v.is_valid_steam_game
+                && v.edition_tier == "dlc"
+                && !q_core_exact.is_empty()
+                && crate::matchers::normalize::core_title(&o.title) == q_core_exact
+                && !dlc_only_re().is_match(&o.title);
+            let effective_allow_dlc = is_dlc_query || exact_dlc_match;
+            v.matched_accounts =
+                find_matching_accounts(&accounts, &v, effective_allow_dlc, Some(&o));
+            let compat = is_offer_compatible_with_account(
+                &active_account,
+                &v,
+                effective_allow_dlc,
+                Some(&o),
+            );
             v.is_compatible_with_account = compat;
-            let tier_ok = if is_dlc_query {
+            let tier_ok = if effective_allow_dlc {
                 matches!(v.edition_tier.as_str(), "standard" | "expanded" | "dlc")
             } else {
                 matches!(v.edition_tier.as_str(), "standard" | "expanded")

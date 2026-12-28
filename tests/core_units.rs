@@ -1181,4 +1181,14 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     let gp_det = evaluate_offer_deterministic("Ведьмак 4", &gp_offer, Some(false));
     assert!(!gp_det.is_valid_steam_game);
     assert!(!needs_llm_review("Ведьмак 4", &gp_offer, &gp_det, None));
+
+    // 11. Russian storefront delivery/instant noise words stripped so valid offers keep high match
+    let tr49 = mk(
+        "plati",
+        "TR-49 Steam | GLOBAL | Моментальная выдача | Бонус за отзыв",
+        "Steam Key GLOBAL",
+        "https://plati.market/itm/111",
+    );
+    let tr49_det = evaluate_offer_deterministic("TR-49", &tr49, Some(false));
+    assert!(tr49_det.is_valid_steam_game);
 }

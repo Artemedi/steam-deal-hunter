@@ -43,7 +43,7 @@ fn strip_noise_re() -> &'static Regex {
             r"росси\p{L}*|рф|ру|снг|ru|cis|global|ww|row|казахстан\p{L}*|kz|",
             r"украин\p{L}*|ua|турци\p{L}*|tr|аргентин\p{L}*|ar|сша|us|usa|европ\p{L}*|eu|",
             r"только|only|для|for|кроме|без|excl(?:uding)?|активаци\p{L}*|регион\p{L}*|лицензи\p{L}*|",
-            r"region\s*free|автодоставка|авто|auto|autodelivery|мгновенно|моментально|быстро|",
+            r"region\s*free|автодоставка|авто|auto|autodelivery|мгновенн\p{L}*|моментальн\p{L}*|выдач\p{L}*|доставк\p{L}*|получ\p{L}*|бонус\s+за\s+отзыв\p{L}*|за\s+отзыв\p{L}*|отзыв\p{L}*|быстр\p{L}*|",
             r"бонус|bonus|экшен\p{L}*|приключени\p{L}*|стратеги\p{L}*|ролев\p{L}*|хоррор\p{L}*|шутер\p{L}*|",
             r"выбор\s+издания|выбор|select\s+edition|edition|издание|deluxe|ultimate|gold|royal|",
             r"complete|goty|game\s+of\s+the\s+year|definitive|super\s+citizen|standard|стандартное|",

@@ -24,10 +24,22 @@ fn digiseller_enrich_sem() -> &'static Semaphore {
     SEM.get_or_init(|| Semaphore::new(8))
 }
 
+fn decode_basic_entities(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    s.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+}
+
 fn pick_localized(val: Option<&Value>, preferred: &str) -> String {
     let Some(v) = val else { return String::new() };
     if let Some(s) = v.as_str() {
-        return s.trim().to_string();
+        return decode_basic_entities(s.trim());
     }
     if let Some(arr) = v.as_array() {
         for loc in [preferred, "en-US"] {
@@ -43,7 +55,7 @@ fn pick_localized(val: Option<&Value>, preferred: &str) -> String {
                         .unwrap_or("")
                         .trim();
                     if !txt.is_empty() {
-                        return txt.to_string();
+                        return decode_basic_entities(txt);
                     }
                 }
             }
@@ -55,7 +67,7 @@ fn pick_localized(val: Option<&Value>, preferred: &str) -> String {
                 .unwrap_or("")
                 .trim();
             if !txt.is_empty() {
-                return txt.to_string();
+                return decode_basic_entities(txt);
             }
         }
     }
