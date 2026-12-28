@@ -79,8 +79,10 @@ pub(crate) fn compute_steam_baseline(
                 Some(pct),
                 if diff > 1.0 {
                     "cheaper_on_stores"
-                } else {
+                } else if diff < -1.0 {
                     "cheaper_in_steam"
+                } else {
+                    "same_as_steam"
                 },
             )
         }

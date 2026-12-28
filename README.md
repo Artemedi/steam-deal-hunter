@@ -9,7 +9,7 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.5.4-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.5.4" />
+    <img src="https://img.shields.io/badge/release-v0.5.5-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.5.5" />
   </a>
   <img src="https://img.shields.io/badge/single-.exe%20(6.8%20MB)-45b899?style=flat-square&labelColor=0c1117" alt="Single .exe" />
   <img src="https://img.shields.io/badge/Python-3.11%2B%20optional-dfa64b?style=flat-square&labelColor=0c1117" alt="Python optional" />

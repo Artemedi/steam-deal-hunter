@@ -284,9 +284,7 @@ pub fn parse_custom_html(
             .as_ref()
             .and_then(|ls| node.select(ls).find(|el| valid_href(*el).is_some()))
             .or_else(|| title_el.filter(|el| valid_href(*el).is_some()))
-            .or_else(|| {
-                (node.value().name() == "a" && valid_href(node).is_some()).then_some(node)
-            })
+            .or_else(|| (node.value().name() == "a" && valid_href(node).is_some()).then_some(node))
             .or_else(|| node.select(fallback_a).find(|el| valid_href(*el).is_some()));
         let Some(href) = link.and_then(valid_href) else {
             continue;

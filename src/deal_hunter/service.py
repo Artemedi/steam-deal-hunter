@@ -656,7 +656,11 @@ class DealHunterService:
                 diff = st_p - float(best_third_party.offer.price_rub)
                 s_rub = round(diff, 1)
                 s_pct = round((diff / st_p) * 100.0, 1) if st_p > 0 else 0.0
-                verdict_str = "cheaper_on_stores" if diff > 1 else "cheaper_in_steam"
+                verdict_str = (
+                    "cheaper_on_stores"
+                    if diff > 1
+                    else ("cheaper_in_steam" if diff < -1 else "same_as_steam")
+                )
             elif acc_steam_row and acc_steam_row.price_rub is not None:
                 verdict_str = "no_store_offers"
             else:

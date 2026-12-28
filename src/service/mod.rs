@@ -551,11 +551,7 @@ impl DealHunterService {
             dedup_offers.iter().any(|o| is_pure_cyrillic(&o.title)),
         ) {
             (true, Some(aid), true) => match fetch_steam_localized_title(aid, "russian").await {
-                Some(ru)
-                    if ru
-                        .chars()
-                        .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) =>
-                {
+                Some(ru) if ru.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)) => {
                     (Some(ru), false)
                 }
                 Some(_) => (None, true),
@@ -958,13 +954,12 @@ impl DealHunterService {
                             }
                         }
                         if vc.is_valid_steam_game && vc.delivery_type == "other" {
-                            vc.delivery_type = if gift_norm_re
-                                .is_match(&format!("{} {}", o.title, clean_desc))
-                            {
-                                "gift".into()
-                            } else {
-                                "key".into()
-                            };
+                            vc.delivery_type =
+                                if gift_norm_re.is_match(&format!("{} {}", o.title, clean_desc)) {
+                                    "gift".into()
+                                } else {
+                                    "key".into()
+                                };
                         }
                         if vc.is_valid_steam_game
                             && vc.edition_tier == "expanded"

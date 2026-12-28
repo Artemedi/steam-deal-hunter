@@ -317,9 +317,25 @@
       headline.appendChild(
         el('span', { class: 'price' }, shared.formatRub(best.price_rub))
       );
-      const savPct = state.summary.steam_baseline?.savings_vs_steam_pct;
-      if (typeof savPct === 'number' && savPct > 0) {
-        headline.appendChild(el('span', { class: 'savings' }, `−${Math.round(savPct)}% к Steam`));
+      const bestSavRub =
+        typeof best.vs_steam_rub === 'number'
+          ? -best.vs_steam_rub
+          : best.source !== 'steam_official'
+            ? state.summary.steam_baseline?.savings_vs_steam_rub
+            : 0;
+      const bestSavPct =
+        typeof best.vs_steam_pct === 'number'
+          ? -best.vs_steam_pct
+          : best.source !== 'steam_official'
+            ? state.summary.steam_baseline?.savings_vs_steam_pct
+            : 0;
+      if (
+        typeof bestSavRub === 'number' &&
+        bestSavRub > 1 &&
+        typeof bestSavPct === 'number' &&
+        bestSavPct > 0
+      ) {
+        headline.appendChild(el('span', { class: 'savings' }, `−${Math.round(bestSavPct)}% к Steam`));
       }
       const deliv = shared.DELIVERY_LABELS[best.delivery_type] || best.delivery_type;
       const reg = shared.REGION_LABELS[best.region_tag] || best.region_tag;

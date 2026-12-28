@@ -203,12 +203,55 @@
     }
   }
 
-  let heroSavings = $derived.by(() => {
+  let heroBest = $derived.by(() => {
+    const bs = searchResult?.best_standard;
+    const price = bs?.offer?.price_rub;
+    if (!bs || price == null) return null;
+    const isSteamOfficial = bs.offer?.source === 'steam_official';
     const sb = searchResult?.steam_baseline;
-    if (!sb || sb.savings_vs_steam_rub == null || sb.savings_vs_steam_pct == null) return null;
+    const accPrice =
+      sb?.account_region_price?.available && sb?.account_region_price?.price_rub != null
+        ? Number(sb.account_region_price.price_rub)
+        : null;
+    const regPrice = sb?.regular_price_rub != null ? Number(sb.regular_price_rub) : null;
+    if (isSteamOfficial) {
+      return {
+        tone: 'steam',
+        topLabel: 'Офиц. Steam',
+        vsRegularPct: null,
+      };
+    }
+    if (accPrice == null || accPrice <= 0) {
+      return {
+        tone: 'neutral',
+        topLabel: '',
+        vsRegularPct: null,
+      };
+    }
+    const diffVsSteam = price - accPrice;
+    const pctVsSteam = Math.round((diffVsSteam / accPrice) * 100);
+    if (diffVsSteam < -1) {
+      const vsReg =
+        regPrice && regPrice > accPrice + 1
+          ? Math.round((1 - price / regPrice) * 1000) / 10
+          : null;
+      return {
+        tone: 'cheaper',
+        topLabel: `${fmtDelta(diffVsSteam)} (${pctVsSteam}% к Steam)`,
+        vsRegularPct: vsReg && vsReg > 0 ? vsReg : null,
+      };
+    }
+    if (diffVsSteam > 1) {
+      return {
+        tone: 'pricier',
+        topLabel: `${fmtDelta(diffVsSteam)} (+${Math.abs(pctVsSteam)}% к Steam)`,
+        vsRegularPct: null,
+      };
+    }
     return {
-      sRub: sb.savings_vs_steam_rub,
-      sPct: Math.round(sb.savings_vs_steam_pct),
+      tone: 'same',
+      topLabel: '= цене Steam',
+      vsRegularPct: null,
     };
   });
 
@@ -1734,19 +1777,33 @@
                 <span class="text-[10.5px] font-mono uppercase font-bold" style="color: var(--accent-text)">
                   ЛУЧШАЯ ЦЕНА ({searchResult.account?.region})
                 </span>
-                {#if heroSavings && heroSavings.sRub > 1}
+                {#if heroBest?.tone === 'cheaper'}
                   <span
                     class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
                     style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
                   >
-                    {fmtDelta(-heroSavings.sRub)} (−{heroSavings.sPct}% к Steam)
+                    {heroBest.topLabel}
                   </span>
-                {:else if heroSavings && heroSavings.sRub < -1}
+                {:else if heroBest?.tone === 'pricier'}
                   <span
                     class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
                     style="background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);"
                   >
-                    {fmtDelta(-heroSavings.sRub)} (+{Math.abs(heroSavings.sPct)}% к Steam)
+                    {heroBest.topLabel}
+                  </span>
+                {:else if heroBest?.tone === 'same'}
+                  <span
+                    class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
+                    style="background: var(--surface-3); color: var(--muted); border: 1px solid var(--border);"
+                  >
+                    = цене Steam
+                  </span>
+                {:else if heroBest?.tone === 'steam'}
+                  <span
+                    class="text-[10.5px] font-mono font-bold px-2 py-0.5 rounded-full"
+                    style="background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent-bd);"
+                  >
+                    Офиц. Steam
                   </span>
                 {/if}
               </div>
@@ -1756,21 +1813,23 @@
                   <div class="flex flex-wrap items-baseline gap-2">
                     <div
                       class="text-2xl font-extrabold font-mono tabular"
-                      style={searchResult.steam_baseline?.verdict === 'cheaper_on_stores'
+                      style={heroBest?.tone === 'cheaper'
                         ? 'color: var(--ok)'
-                        : searchResult.steam_baseline?.verdict === 'cheaper_in_steam'
+                        : heroBest?.tone === 'pricier'
                           ? 'color: var(--rose)'
-                          : ''}
+                          : heroBest?.tone === 'steam'
+                            ? 'color: var(--accent-text)'
+                            : ''}
                     >
                       {fmtMoney(searchResult.best_standard.offer.price_rub)}
                     </div>
-                    {#if searchResult.steam_baseline?.best_discount_vs_steam_regular_pct && searchResult.steam_baseline.best_discount_vs_steam_regular_pct > 0}
+                    {#if heroBest?.vsRegularPct}
                       <span
                         class="text-xs font-mono font-bold px-2 py-0.5 rounded-full"
                         style="background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);"
                         title="Общая скидка относительно полной цены Steam без акции"
                       >
-                        −{searchResult.steam_baseline.best_discount_vs_steam_regular_pct.toLocaleString('ru-RU', { maximumFractionDigits: 1 })}%
+                        −{heroBest.vsRegularPct.toLocaleString('ru-RU', { maximumFractionDigits: 1 })}% к полной
                       </span>
                     {/if}
                   </div>

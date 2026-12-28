@@ -1026,28 +1026,32 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     assert!(!v_bw.is_valid_steam_game);
     assert_eq!(v_bw.reason, "prefilter:different_game_title");
 
-    assert!(evaluate_offer_deterministic(
-        "Returnal",
-        &mk(
-            "plati",
-            "Returnal Deluxe Edition Steam Gift RU",
-            "Steam",
-            "https://plati.market/itm/1"
-        ),
-        Some(false),
-    )
-    .is_valid_steam_game);
-    assert!(evaluate_offer_deterministic(
-        "EXODUS",
-        &mk(
-            "plati",
-            "EXODUS Select Edition UA KZ SNG TR AR Steam Auto",
-            "Steam",
-            "https://plati.market/itm/2"
-        ),
-        Some(false),
-    )
-    .is_valid_steam_game);
+    assert!(
+        evaluate_offer_deterministic(
+            "Returnal",
+            &mk(
+                "plati",
+                "Returnal Deluxe Edition Steam Gift RU",
+                "Steam",
+                "https://plati.market/itm/1"
+            ),
+            Some(false),
+        )
+        .is_valid_steam_game
+    );
+    assert!(
+        evaluate_offer_deterministic(
+            "EXODUS",
+            &mk(
+                "plati",
+                "EXODUS Select Edition UA KZ SNG TR AR Steam Auto",
+                "Steam",
+                "https://plati.market/itm/2"
+            ),
+            Some(false),
+        )
+        .is_valid_steam_game
+    );
 
     // 5. Unrequested subtitles (enhanced query & 1-word explicit separator)
     let v_cd = evaluate_offer_deterministic(
@@ -1132,9 +1136,19 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     assert!(!en_det.is_valid_steam_game);
     assert!(needs_llm_review(ru_q, &en_offer, &en_det, Some(329.0)));
 
-    let unenriched_plati = mk("plati", "Witchfire Steam Gift RU", "", "https://plati.market/itm/9");
+    let unenriched_plati = mk(
+        "plati",
+        "Witchfire Steam Gift RU",
+        "",
+        "https://plati.market/itm/9",
+    );
     let up_det = evaluate_offer_deterministic("Witchfire", &unenriched_plati, Some(false));
-    assert!(needs_llm_review("Witchfire", &unenriched_plati, &up_det, Some(1189.0)));
+    assert!(needs_llm_review(
+        "Witchfire",
+        &unenriched_plati,
+        &up_det,
+        Some(1189.0)
+    ));
 
     // 9. parse_custom_html falls back when link_selector misses and skips cards with empty href
     let html = r#"
@@ -1212,7 +1226,12 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     );
     let dim_det = evaluate_offer_deterministic("Димрейт", &dimraeth, Some(false));
     assert!(!dim_det.is_valid_steam_game);
-    assert!(needs_llm_review("Димрейт", &dimraeth, &dim_det, Some(739.0)));
+    assert!(needs_llm_review(
+        "Димрейт",
+        &dimraeth,
+        &dim_det,
+        Some(739.0)
+    ));
 
     // 13. Official English Steam title matching catches cross-script lookalikes & allows umlaut folding
     let choc = mk(
@@ -1221,14 +1240,20 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         "Steam Windows",
         "https://zaka-zaka.com/game/chocolate-factory-simulator",
     );
-    assert!(!evaluate_offer_deterministic("Kaizen: A Factory Story", &choc, Some(false)).is_valid_steam_game);
+    assert!(
+        !evaluate_offer_deterministic("Kaizen: A Factory Story", &choc, Some(false))
+            .is_valid_steam_game
+    );
     let gow_r = mk(
         "igrovoy_rt",
         "God of War Ragnarok",
         "Steam Key",
         "https://igrovoy.rt.ru/catalog/games/103552/card-god-of-war-ragnarok-steam",
     );
-    assert!(evaluate_offer_deterministic("God of War Ragnarök", &gow_r, Some(false)).is_valid_steam_game);
+    assert!(
+        evaluate_offer_deterministic("God of War Ragnarök", &gow_r, Some(false))
+            .is_valid_steam_game
+    );
 
     // 14. igrovoy.rt.ru Next.js RSC payload extraction (launcher vs Steam vs CIS_NO_RU)
     let rsc_inner = r#"1:{"catalog":{"products":[{"mcardId":100586,"markers":{"is_launcher":true},"system_activations":[],"regions":[]},{"mcardId":100720,"markers":{"is_launcher":false},"system_activations":[{"name":"Steam"}],"regions":[{"name":"Россия","ref_id":"ru"},{"name":"СНГ","ref_id":"sng"}]},{"mcardId":104085,"markers":{"is_launcher":false},"system_activations":[{"name":"Steam"}],"regions":[{"name":"Азербайджан","ref_id":"az"},{"name":"Казахстан","ref_id":"kz"},{"name":"Украина","ref_id":"ua"}]},{"mcardId":110861,"markers":{"is_launcher":false},"system_activations":[{"name":"Steam"}],"regions":[{"name":"СНГ","ref_id":"sng"}]}]}}"#;
@@ -1248,7 +1273,12 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     let likho_det = evaluate_offer_deterministic("As One We Survive", &likho_offer, Some(false));
     assert!(!likho_det.is_valid_steam_game);
     assert!(likho_det.reason.starts_with("wrong_platform:"));
-    assert!(!needs_llm_review("As One We Survive", &likho_offer, &likho_det, None));
+    assert!(!needs_llm_review(
+        "As One We Survive",
+        &likho_offer,
+        &likho_det,
+        None
+    ));
 
     let struny_offer = mk(
         "igrovoy_rt",
@@ -1256,11 +1286,19 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         "Ростелеком Игры. Платформа (по карточке): Лаунчер Ростелеком.",
         "https://igrovoy.rt.ru/catalog/games/100766/stringsoffatemagicdream",
     );
-    let struny_det =
-        evaluate_offer_deterministic("Струны судьбы XI: Волшебный сон", &struny_offer, Some(false));
+    let struny_det = evaluate_offer_deterministic(
+        "Струны судьбы XI: Волшебный сон",
+        &struny_offer,
+        Some(false),
+    );
     assert!(!struny_det.is_valid_steam_game);
     assert!(struny_det.reason.starts_with("wrong_platform:"));
-    assert!(!needs_llm_review("Струны судьбы XI: Волшебный сон", &struny_offer, &struny_det, None));
+    assert!(!needs_llm_review(
+        "Струны судьбы XI: Волшебный сон",
+        &struny_offer,
+        &struny_det,
+        None
+    ));
 
     let (p_ash, r_ash) = parsed_rsc.get("100720").unwrap();
     assert_eq!(p_ash.as_deref(), Some("Steam"));
@@ -1314,8 +1352,18 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         currency: "KZT".into(),
         ..acc_ru.clone()
     };
-    assert!(!is_offer_compatible_with_account(&acc_ru, &ctrl_det, false, Some(&ctrl_offer)));
-    assert!(is_offer_compatible_with_account(&acc_kz, &ctrl_det, false, Some(&ctrl_offer)));
+    assert!(!is_offer_compatible_with_account(
+        &acc_ru,
+        &ctrl_det,
+        false,
+        Some(&ctrl_offer)
+    ));
+    assert!(is_offer_compatible_with_account(
+        &acc_kz,
+        &ctrl_det,
+        false,
+        Some(&ctrl_offer)
+    ));
 
     let (_, r_exp) = parsed_rsc.get("110861").unwrap();
     assert_eq!(
@@ -1323,8 +1371,9 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         Some("Регион активации: СНГ кроме РФ (без РФ).")
     );
 
-    assert!(non_steam_body_line_re()
-        .is_match("Ростелеком Игры. Платформа (по карточке): Xbox Live."));
+    assert!(
+        non_steam_body_line_re().is_match("Ростелеком Игры. Платформа (по карточке): Xbox Live.")
+    );
     assert!(non_steam_body_line_re()
         .is_match("Ростелеком Игры. Платформа (по карточке): Лаунчер Ростелеком."));
 

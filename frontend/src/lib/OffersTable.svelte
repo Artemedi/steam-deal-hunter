@@ -52,12 +52,17 @@
   );
 
   function formatDeltaPill(diffRub, diffPct) {
+    if (Math.abs(Number(diffRub)) <= 1) return '= цене Steam';
     const dPct = Math.round(Number(diffPct));
     return `${fmtDelta(diffRub)} (${dPct > 0 ? '+' : ''}${dPct}%)`;
   }
 
   function deltaBadgeStyle(diffRub) {
-    return Number(diffRub) <= 0
+    const d = Number(diffRub);
+    if (Math.abs(d) <= 1) {
+      return 'background: var(--surface-3); color: var(--muted); border: 1px solid var(--border);';
+    }
+    return d < -1
       ? 'background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok-bd);'
       : 'background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-bd);';
   }

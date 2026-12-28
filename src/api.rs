@@ -31,8 +31,8 @@ use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
 use crate::updater::UpdateChecker;
 
-/// Application version `v0.5.4`.
-pub const APP_VERSION: &str = "0.5.4";
+/// Application version `v0.5.5`.
+pub const APP_VERSION: &str = "0.5.5";
 
 #[derive(Clone)]
 pub struct AppState {

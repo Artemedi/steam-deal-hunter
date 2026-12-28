@@ -589,7 +589,8 @@ pub async fn collect_plati_for_region(
                             return (off_clone, true);
                         }
                         Ok(resp)
-                            if (resp.status().as_u16() == 429 || resp.status().is_server_error())
+                            if (resp.status().as_u16() == 429
+                                || resp.status().is_server_error())
                                 && attempt == 0 =>
                         {
                             tokio::time::sleep(Duration::from_millis(350)).await;

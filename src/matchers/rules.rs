@@ -598,9 +598,7 @@ pub fn has_title_mismatch(query: &str, title: &str) -> Option<&'static str> {
     if q_tokens.iter().any(|t| is_ascii_alpha(t)) {
         if let Some(first_idx) = t_tokens.iter().position(|&t| t == q_tokens[0]) {
             let has_prefix = t_tokens[..first_idx].iter().any(|&tok| {
-                tok.len() >= 3
-                    && is_ascii_alpha(tok)
-                    && !PREFIX_MARKETING_LATIN.contains(&tok)
+                tok.len() >= 3 && is_ascii_alpha(tok) && !PREFIX_MARKETING_LATIN.contains(&tok)
             });
             if has_prefix {
                 return Some("prefilter:different_game_title");
@@ -979,15 +977,14 @@ pub fn is_unrequested_dlc_pack_or_subtitle(query: &str, title: &str) -> Option<&
             // "Heroes of Science and Fiction - Beastmasters").
             let has_explicit_sep_after_query = {
                 static SEP_RE: OnceLock<Regex> = OnceLock::new();
-                let sep_re = SEP_RE.get_or_init(|| {
-                    Regex::new(r"(?::|\s+[-–—]\s+)").unwrap()
-                });
+                let sep_re = SEP_RE.get_or_init(|| Regex::new(r"(?::|\s+[-–—]\s+)").unwrap());
                 let tl = title.to_lowercase();
                 if let Some(last_q) = q_toks.last() {
                     if let Some(idx) = tl.find(last_q.as_str()) {
                         let after = &tl[idx + last_q.len()..];
-                        let after_trimmed = after
-                            .trim_start_matches(|c: char| !c.is_alphanumeric() && c != ':' && c != '-' && c != '–' && c != '—');
+                        let after_trimmed = after.trim_start_matches(|c: char| {
+                            !c.is_alphanumeric() && c != ':' && c != '-' && c != '–' && c != '—'
+                        });
                         let after_prefix: String = after.chars().take(5).collect();
                         after_trimmed.starts_with(':')
                             || after_trimmed.starts_with('-')

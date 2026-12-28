@@ -80,8 +80,9 @@ pub fn parse_igrovoy_rt_rsc_products(
     ];
 
     let mut out = HashMap::new();
-    let re = NEXT_F_RE
-        .get_or_init(|| Regex::new(r#"self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)"#).unwrap());
+    let re = NEXT_F_RE.get_or_init(|| {
+        Regex::new(r#"self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)"#).unwrap()
+    });
     let mut rsc = String::new();
     for cap in re.captures_iter(body) {
         if let Ok(decoded) = serde_json::from_str::<String>(&cap[1]) {
@@ -150,58 +151,57 @@ pub fn parse_igrovoy_rt_rsc_products(
                 None
             };
 
-            let region_sentence =
-                p.get("regions")
-                    .and_then(Value::as_array)
-                    .filter(|r| !r.is_empty())
-                    .map(|regs| {
-                        let mut has_ru = false;
-                        let mut has_ww = false;
-                        let mut has_cis = false;
-                        for r in regs {
-                            let name = r
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim()
-                                .to_lowercase();
-                            let ref_id = r
-                                .get("ref_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .trim()
-                                .to_lowercase();
-                            if name == "россия" || ref_id == "ru" {
-                                has_ru = true;
-                            }
-                            if name == "весь мир" || ref_id == "ww" {
-                                has_ww = true;
-                            }
-                            if CIS_NAMES.contains(&name.as_str())
-                                || CIS_REFS.contains(&ref_id.as_str())
-                            {
-                                has_cis = true;
-                            }
+            let region_sentence = p
+                .get("regions")
+                .and_then(Value::as_array)
+                .filter(|r| !r.is_empty())
+                .map(|regs| {
+                    let mut has_ru = false;
+                    let mut has_ww = false;
+                    let mut has_cis = false;
+                    for r in regs {
+                        let name = r
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_lowercase();
+                        let ref_id = r
+                            .get("ref_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_lowercase();
+                        if name == "россия" || ref_id == "ru" {
+                            has_ru = true;
                         }
-                        match (has_ww, has_ru, has_cis) {
-                            (true, true, _) => {
-                                "Регион активации: Весь мир (Global, Россия).".to_string()
-                            }
-                            (true, false, _) => {
-                                "Регион активации: Global кроме РФ (без РФ).".to_string()
-                            }
-                            (false, true, true) => {
-                                "Регион активации: Россия и СНГ (RU+CIS).".to_string()
-                            }
-                            (false, true, false) => {
-                                "Регион активации: только для России (RU ONLY).".to_string()
-                            }
-                            (false, false, true) => {
-                                "Регион активации: СНГ кроме РФ (без РФ).".to_string()
-                            }
-                            (false, false, false) => "Регион активации: ONLY EUROPA.".to_string(),
+                        if name == "весь мир" || ref_id == "ww" {
+                            has_ww = true;
                         }
-                    });
+                        if CIS_NAMES.contains(&name.as_str()) || CIS_REFS.contains(&ref_id.as_str())
+                        {
+                            has_cis = true;
+                        }
+                    }
+                    match (has_ww, has_ru, has_cis) {
+                        (true, true, _) => {
+                            "Регион активации: Весь мир (Global, Россия).".to_string()
+                        }
+                        (true, false, _) => {
+                            "Регион активации: Global кроме РФ (без РФ).".to_string()
+                        }
+                        (false, true, true) => {
+                            "Регион активации: Россия и СНГ (RU+CIS).".to_string()
+                        }
+                        (false, true, false) => {
+                            "Регион активации: только для России (RU ONLY).".to_string()
+                        }
+                        (false, false, true) => {
+                            "Регион активации: СНГ кроме РФ (без РФ).".to_string()
+                        }
+                        (false, false, false) => "Регион активации: ONLY EUROPA.".to_string(),
+                    }
+                });
 
             out.insert(id, (platform_override, region_sentence));
         }
@@ -357,10 +357,7 @@ pub async fn collect_igrovoy_rt(query: &str, store: &StoreConfig) -> (Vec<Offer>
                     .unwrap_or("x")
                     .to_string()
             });
-        let (rsc_plat, rsc_reg) = rsc_meta
-            .get(&item_id)
-            .cloned()
-            .unwrap_or((None, None));
+        let (rsc_plat, rsc_reg) = rsc_meta.get(&item_id).cloned().unwrap_or((None, None));
         let effective_plat = rsc_plat.or_else(|| plat_hint.map(str::to_string));
         let mut raw_meta = HashMap::new();
         raw_meta.insert("href".into(), Value::String(href.to_string()));
