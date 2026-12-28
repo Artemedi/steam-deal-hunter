@@ -595,16 +595,35 @@ pub fn has_title_mismatch(query: &str, title: &str) -> Option<&'static str> {
         }
     }
 
-    if q_tokens.len() <= 2 {
+    if q_tokens.iter().any(|t| is_ascii_alpha(t)) {
         if let Some(first_idx) = t_tokens.iter().position(|&t| t == q_tokens[0]) {
             let has_prefix = t_tokens[..first_idx].iter().any(|&tok| {
                 tok.len() >= 3
-                    && tok.is_ascii()
-                    && tok.bytes().all(|b| b.is_ascii_alphabetic())
+                    && is_ascii_alpha(tok)
                     && !PREFIX_MARKETING_LATIN.contains(&tok)
             });
             if has_prefix {
                 return Some("prefilter:different_game_title");
+            }
+            if q_tokens.len() >= 2 {
+                if let Some(&last_q) = q_tokens.last() {
+                    if let Some(rel_last) =
+                        t_tokens[first_idx + 1..].iter().position(|&t| t == last_q)
+                    {
+                        let last_idx = first_idx + 1 + rel_last;
+                        let has_interleaved =
+                            t_tokens[first_idx + 1..last_idx].iter().any(|&tok| {
+                                tok.len() >= 3
+                                    && is_ascii_alpha(tok)
+                                    && tok != "and"
+                                    && !q_tokens.contains(&tok)
+                                    && !PREFIX_MARKETING_LATIN.contains(&tok)
+                            });
+                        if has_interleaved {
+                            return Some("prefilter:different_game_title");
+                        }
+                    }
+                }
             }
             if q_tokens.len() == 1 {
                 let qt = q_tokens[0];
@@ -613,8 +632,7 @@ pub fn has_title_mismatch(query: &str, title: &str) -> Option<&'static str> {
                     .filter(|&&tok| {
                         tok != qt
                             && tok.len() >= 3
-                            && tok.is_ascii()
-                            && tok.bytes().all(|b| b.is_ascii_alphabetic())
+                            && is_ascii_alpha(tok)
                             && !PREFIX_MARKETING_LATIN.contains(&tok)
                     })
                     .count();

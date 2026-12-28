@@ -1256,10 +1256,7 @@ impl OpenRouterClient {
         let t0 = Instant::now();
         let is_local = is_local_url(&norm_base);
         let default_deadline = if is_local { 60.0 } else { 32.0 };
-        let deadline_s = budget_secs
-            .map(|b| b.min(default_deadline))
-            .unwrap_or(default_deadline)
-            .max(1.0);
+        let deadline_s = budget_secs.unwrap_or(default_deadline).max(1.0);
         let attempt_timeout = if is_local {
             self.timeout_secs.min(45.0)
         } else {

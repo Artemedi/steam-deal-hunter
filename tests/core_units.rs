@@ -1327,4 +1327,58 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         .is_match("Ростелеком Игры. Платформа (по карточке): Xbox Live."));
     assert!(non_steam_body_line_re()
         .is_match("Ростелеком Игры. Платформа (по карточке): Лаунчер Ростелеком."));
+
+    // 15. Multi-word prefix and interleaved-word title wrappers (Stone of Adventure / This Bed We Made)
+    let sacred = mk(
+        "plati",
+        "The Sacred Stone A Story Adventure STEAM KEY GLOBAL +🎁",
+        "Steam Key GLOBAL",
+        "https://plati.market/itm/1",
+    );
+    assert_eq!(
+        hard_prefilter_offer("Stone of Adventure", &sacred)
+            .unwrap()
+            .reason,
+        "prefilter:different_game_title"
+    );
+    let interleaved = mk(
+        "plati",
+        "Stone A Story Adventure Steam Key GLOBAL",
+        "Steam Key GLOBAL",
+        "https://plati.market/itm/2",
+    );
+    assert_eq!(
+        hard_prefilter_offer("Stone of Adventure", &interleaved)
+            .unwrap()
+            .reason,
+        "prefilter:different_game_title"
+    );
+    let spinoff = mk(
+        "plati",
+        "Lost & Found: A This Bed We Made Story✅STEAM GIFT AUTO✅RU+МИР",
+        "Steam Gift",
+        "https://plati.market/itm/3",
+    );
+    assert_eq!(
+        hard_prefilter_offer("This Bed We Made", &spinoff)
+            .unwrap()
+            .reason,
+        "prefilter:different_game_title"
+    );
+    let fear = mk(
+        "plati",
+        "Ru+СНГ \"Fear and Hunger - Full Version\" Steam Gift",
+        "Steam Gift RU",
+        "https://plati.market/itm/4",
+    );
+    assert!(evaluate_offer_deterministic("Fear & Hunger", &fear, Some(false)).is_valid_steam_game);
+    let se2 = mk(
+        "iwillplay",
+        "Space Engineers 2 Pioneer Edition",
+        "Steam Key RU",
+        "https://iwillplay.ru/game/space-engineers-2",
+    );
+    assert!(
+        evaluate_offer_deterministic("Space Engineers 2", &se2, Some(false)).is_valid_steam_game
+    );
 }
