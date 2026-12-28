@@ -1170,4 +1170,15 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
     );
     assert_eq!(parsed.len(), 1);
     assert_eq!(parsed[0].url, "https://shop.example/game/ok-1");
+
+    // 10. Cyrillic query on Latin-only store (gamesplanet_eu) skips LLM review
+    let gp_offer = mk(
+        "gamesplanet_eu",
+        "Europa Universalis IV",
+        "Steam Key EU",
+        "https://de.gamesplanet.com/game/europa-universalis-iv-steam-key--1357-1",
+    );
+    let gp_det = evaluate_offer_deterministic("Ведьмак 4", &gp_offer, Some(false));
+    assert!(!gp_det.is_valid_steam_game);
+    assert!(!needs_llm_review("Ведьмак 4", &gp_offer, &gp_det, None));
 }

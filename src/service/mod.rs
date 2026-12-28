@@ -478,14 +478,19 @@ impl DealHunterService {
             });
         let ref_row = acc_steam_row.or_else(|| available_steam.first().copied());
         let baseline_rub = ref_row.and_then(|r| r.price_rub).filter(|&p| p > 0.0);
-        let steam_ref = ref_row.map(|r| {
-            json!({
+        let steam_ref = match ref_row {
+            Some(r) => Some(json!({
                 "title": r.title,
                 "app_id": r.app_id,
                 "region": r.region,
                 "price_rub": r.price_rub,
-            })
-        });
+                "target_type": if is_dlc_query { "dlc_or_expansion" } else { "base_game" },
+            })),
+            None if is_dlc_query => Some(json!({
+                "target_type": "dlc_or_expansion",
+            })),
+            None => None,
+        };
 
         let has_llm = !raw_settings.api_key.is_empty() || is_local_url(&raw_settings.api_base_url);
         let mut effective_matcher = req.matcher_mode.clone();
@@ -614,6 +619,13 @@ impl DealHunterService {
                 let ru_mention_re = RU_MENTION_RE.get_or_init(|| {
                     Regex::new(r"(?i)\b(?:рф|росси[яию]|ru\s*only|только\s*рф)\b").unwrap()
                 });
+                static GIFT_NORM_RE: OnceLock<Regex> = OnceLock::new();
+                let gift_norm_re = GIFT_NORM_RE
+                    .get_or_init(|| Regex::new(r"(?i)\b(?:gift|гифт|подарок|подарком)\b").unwrap());
+                let q_has_cyr = query
+                    .chars()
+                    .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+                let q_has_lat = query.chars().any(|c| c.is_ascii_alphabetic());
                 let mut partial_fallback_count = 0usize;
                 for o in &llm_candidates {
                     let v = if let Some(mut vc) = llm_verdicts.get(&o.offer_id).cloned() {
@@ -622,6 +634,22 @@ impl DealHunterService {
                             .trim()
                             .to_string();
                         if vc.is_valid_steam_game
+                            && o.source == "gamesplanet_eu"
+                            && q_has_cyr
+                            && !q_has_lat
+                        {
+                            vc = OfferVerdict {
+                                offer_id: o.offer_id.clone(),
+                                is_valid_steam_game: false,
+                                is_compatible_with_account: false,
+                                edition_tier: "other".into(),
+                                delivery_type: "other".into(),
+                                region_tag: "OTHER".into(),
+                                filter_stage: "prefilter".into(),
+                                reason: "guard:cyrillic_query_on_latin_only_store".into(),
+                                matched_accounts: Vec::new(),
+                            };
+                        } else if vc.is_valid_steam_game
                             && !non_full_game_title_re().is_match(&query)
                             && non_full_game_title_re().is_match(&o.title)
                         {
@@ -735,6 +763,15 @@ impl DealHunterService {
                                 vc.region_tag = "OTHER".into();
                             }
                         }
+                        if vc.is_valid_steam_game && vc.delivery_type == "other" {
+                            vc.delivery_type = if gift_norm_re
+                                .is_match(&format!("{} {}", o.title, clean_desc))
+                            {
+                                "gift".into()
+                            } else {
+                                "key".into()
+                            };
+                        }
                         if vc.is_valid_steam_game
                             && vc.edition_tier == "expanded"
                             && !expanded_edition_re().is_match(&o.title)
@@ -764,9 +801,21 @@ impl DealHunterService {
                     effective_matcher = format!("{effective_matcher}+partial_fallback");
                 }
             } else {
-                let err_txt = sanitize_log(llm_meta.error.as_deref().unwrap_or("ошибка"), 240);
+                let provider_label =
+                    if crate::matchers::llm::is_openrouter_url(&raw_settings.api_base_url) {
+                        "OpenRouter"
+                    } else {
+                        "LLM-провайдер"
+                    };
+                let err_txt = sanitize_log(
+                    llm_meta
+                        .error
+                        .as_deref()
+                        .unwrap_or("модель пропустила offer_id в батче"),
+                    240,
+                );
                 notice = Some(format!(
-                    "OpenRouter не вернул ответ ({err_txt}). Выполнен автоматический fallback на локальный детерминированный фильтр."
+                    "{provider_label} не вернул ответ ({err_txt}). Выполнен автоматический fallback на локальный детерминированный фильтр."
                 ));
                 log_msg(
                     LogLevel::Warning,

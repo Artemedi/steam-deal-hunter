@@ -785,7 +785,7 @@ impl OpenRouterClient {
                                 (*gi, q.as_str(), offs.as_slice(), sr.as_ref())
                             })
                             .collect();
-                        let (bm, meta) = cli
+                        let (mut bm, mut meta) = cli
                             .evaluate_multi_game_single_call(
                                 &borrowed,
                                 &ak,
@@ -798,6 +798,44 @@ impl OpenRouterClient {
                             .await;
                         if bm.is_empty() && meta.errors > 0 {
                             af.store(true, Ordering::Relaxed);
+                        } else if meta.errors == 0 {
+                            for (gi, q, offs, sr) in &owned_batch {
+                                let has_any = bm.keys().any(|(kgi, _)| kgi == gi);
+                                if has_any || offs.is_empty() {
+                                    continue;
+                                }
+                                let rem2 = total_budget - overall_t0.elapsed().as_secs_f64();
+                                if rem2 <= 3.5 {
+                                    break;
+                                }
+                                let (cv, cm) = cli
+                                    .evaluate_offers_single_call(
+                                        q,
+                                        offs,
+                                        &ak,
+                                        &md,
+                                        &fbs,
+                                        free_only,
+                                        &bu,
+                                        sr.clone(),
+                                        Some(rem2),
+                                    )
+                                    .await;
+                                for (oid, v) in cv {
+                                    bm.insert((*gi, oid), v);
+                                }
+                                meta.calls += cm.calls;
+                                meta.retries_429 += cm.retries_429;
+                                meta.errors += cm.errors;
+                                for m in cm.models_used {
+                                    if !meta.models_used.contains(&m) {
+                                        meta.models_used.push(m);
+                                    }
+                                }
+                                if cm.error.is_some() {
+                                    meta.error = cm.error;
+                                }
+                            }
                         }
                         (bm, meta)
                     }
@@ -896,6 +934,43 @@ impl OpenRouterClient {
             if failed {
                 break;
             }
+            if meta.errors == 0 {
+                for &(gi, q, offs, sr) in &batch {
+                    if !out[gi].is_empty() || offs.is_empty() {
+                        continue;
+                    }
+                    let rem2 = total_budget - overall_t0.elapsed().as_secs_f64();
+                    if rem2 <= 3.5 {
+                        break;
+                    }
+                    let (cv, cm) = self
+                        .evaluate_offers_single_call(
+                            q,
+                            offs,
+                            api_key,
+                            model,
+                            fallback_models,
+                            free_only,
+                            base_url,
+                            sr.cloned(),
+                            Some(rem2),
+                        )
+                        .await;
+                    out[gi].extend(cv);
+                    agg.calls += cm.calls;
+                    agg.retries_429 += cm.retries_429;
+                    agg.errors += cm.errors;
+                    agg.latency_ms = ((agg.latency_ms + cm.latency_ms) * 10.0).round() / 10.0;
+                    for m in cm.models_used {
+                        if !agg.models_used.contains(&m) {
+                            agg.models_used.push(m);
+                        }
+                    }
+                    if cm.error.is_some() {
+                        agg.error = cm.error;
+                    }
+                }
+            }
         }
         (out, agg)
     }
@@ -967,7 +1042,8 @@ impl OpenRouterClient {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            let Some((gi, real_oid)) = tok_map.get(raw_oid).cloned() else {
+            let norm_oid = raw_oid.to_ascii_lowercase().replace(['-', ':', ' '], "_");
+            let Some((gi, real_oid)) = tok_map.get(&norm_oid).cloned() else {
                 continue;
             };
             if out.contains_key(&(gi, real_oid.clone())) {
@@ -1085,8 +1161,13 @@ impl OpenRouterClient {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
+            let norm_oid = if !raw_oid.is_empty() && raw_oid.chars().all(|c| c.is_ascii_digit()) {
+                format!("o{raw_oid}")
+            } else {
+                raw_oid.to_ascii_lowercase()
+            };
             let real_oid = idx_to_real
-                .get(raw_oid)
+                .get(&norm_oid)
                 .cloned()
                 .or_else(|| allowed_ids.contains(raw_oid).then(|| raw_oid.to_string()));
             let Some(oid) = real_oid else { continue };
@@ -1174,7 +1255,7 @@ impl OpenRouterClient {
 
         let t0 = Instant::now();
         let is_local = is_local_url(&norm_base);
-        let default_deadline = if is_local { 60.0 } else { 28.0 };
+        let default_deadline = if is_local { 60.0 } else { 32.0 };
         let deadline_s = budget_secs
             .map(|b| b.min(default_deadline))
             .unwrap_or(default_deadline)
@@ -1271,7 +1352,12 @@ impl OpenRouterClient {
                     meta.error = Some(format!("Chain deadline ({deadline_s:.0}s) exceeded"));
                     break 'chain;
                 }
-                let req_timeout = Duration::from_secs_f64(attempt_timeout.min(remaining));
+                let req_timeout_cap = if !is_local && has_healthy_remaining {
+                    attempt_timeout.min(12.0)
+                } else {
+                    attempt_timeout
+                };
+                let req_timeout = Duration::from_secs_f64(req_timeout_cap.min(remaining));
                 meta.calls += 1;
                 let mut body = self
                     .build_chat_body(
@@ -1292,6 +1378,13 @@ impl OpenRouterClient {
                 let mut resp = match resp_res {
                     Ok(r) => r,
                     Err(e) => {
+                        if e.is_timeout() && has_healthy_remaining {
+                            let mut guard = self.cache.lock().await;
+                            guard.model_cooldowns.insert(
+                                (norm_base.clone(), mid.clone()),
+                                Instant::now() + Duration::from_secs(20),
+                            );
+                        }
                         meta.errors += 1;
                         meta.models_used.push(mid.clone());
                         meta.error = Some(format!(

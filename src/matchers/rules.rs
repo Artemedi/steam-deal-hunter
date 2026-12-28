@@ -1293,6 +1293,9 @@ pub fn needs_llm_review(
             let t_has_lat = offer.title.chars().any(|c| c.is_ascii_alphabetic());
             let cross_script = (q_has_cyr && !t_has_cyr && t_has_lat)
                 || (q_has_lat && !q_has_cyr && t_has_cyr && !t_has_lat);
+            if q_has_cyr && !q_has_lat && offer.source == "gamesplanet_eu" {
+                return false;
+            }
             return cross_script;
         }
         return true;
