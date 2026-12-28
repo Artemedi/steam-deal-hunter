@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import shared from '../shared.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -55,4 +56,49 @@ test('Chromium and Firefox MV3 manifests have minimal least-privilege permission
       `${file} must scope content script strictly to Steam app pages`
     );
   }
+});
+
+test('content.js parses cleanly and boots idempotently in Steam Client isolated world mode', () => {
+  const sharedSrc = fs.readFileSync(path.join(extDir, 'shared.js'), 'utf8');
+  const contentSrc = fs.readFileSync(path.join(extDir, 'content.js'), 'utf8');
+
+  const sentMessages = [];
+  const sandbox = {
+    __SDH_IS_STEAM_CLIENT__: true,
+    browser: {
+      runtime: {
+        sendMessage: async (msg) => {
+          sentMessages.push(msg);
+          return { ok: true, cached: false, in_wishlist: false, summary: null };
+        },
+      },
+    },
+    window: {
+      location: {
+        hostname: 'store.steampowered.com',
+        href: 'https://store.steampowered.com/app/1091500/Cyberpunk_2077/',
+      },
+      addEventListener: () => {},
+    },
+    document: {
+      readyState: 'complete',
+      title: 'Save 50% on Cyberpunk 2077 on Steam',
+      getElementById: () => null,
+      querySelector: () => null,
+      documentElement: {},
+      addEventListener: () => {},
+    },
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.globalThis = sandbox;
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(sharedSrc, ctx);
+  vm.runInContext(contentSrc, ctx);
+
+  assert.equal(typeof sandbox.SDHShared?.parseSteamAppId, 'function');
+  assert.equal(typeof sandbox.__sdh_on_navigate, 'function');
+  assert.equal(sandbox.__SDH_CONTENT_BOOTED__, true);
+  assert.equal(sentMessages.length, 0, 'Should not send lookup until purchase anchor exists');
 });

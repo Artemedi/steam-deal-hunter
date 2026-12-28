@@ -9,7 +9,7 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.5.5-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.5.5" />
+    <img src="https://img.shields.io/badge/release-v0.6.0-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.6.0" />
   </a>
   <img src="https://img.shields.io/badge/single-.exe%20(6.8%20MB)-45b899?style=flat-square&labelColor=0c1117" alt="Single .exe" />
   <img src="https://img.shields.io/badge/Python-3.11%2B%20optional-dfa64b?style=flat-square&labelColor=0c1117" alt="Python optional" />
@@ -58,6 +58,19 @@
 - Автоматически проверяет выход новых релизов на GitHub (при старте и раз в час) и подсвечивает индикатор рядом с версией в левой панели.
 - **Библиотека шаблонов площадок (`templates/store-templates.json`):** проверенные шаблоны магазинов (РФ/СНГ, Казахстан/UA, Global) можно импортировать, экспортировать, сохранять свои, удалять ненужные и обновлять одной кнопкой **«Обновить с GitHub»** прямо из окна добавления площадки — без пересборки приложения (если в `main` обновился только [templates/store-templates.json](templates/store-templates.json), достаточно нажать **«Обновить с GitHub»** или скачать файл из релиза/ветки `main` и нажать **«Импорт JSON»**).
 - **Браузерное расширение (Chromium + Firefox, Manifest V3):** показывает компактную карточку с лучшей ценой, региональными ценами Steam и кнопкой «+ Вишлист» прямо на странице игры в Steam (`store.steampowered.com/app/*`).
+
+- **Интеграция прямо в клиент Steam (без плагин-лоадеров):** та же карточка цен появляется на страницах игр во вкладке «Магазин» десктопного клиента Steam. SDH сам подбирает **свободный локальный порт** (по умолчанию `28765`, а не занятый `8080`), включает отладку CEF, настраивает ярлык `steam.desktop` и перезапускает Steam одной кнопкой. Токены в страницу магазина не передаются.
+
+<details>
+<summary><strong>Интеграция с клиентом Steam (CEF / CDP)</strong></summary>
+
+1. Откройте **«5. ИИ и Steam API» → «Клиент Steam»** и включите тумблер — SDH создаст флаг `.cef-enable-remote-debugging` в папке Steam и выберет свободный порт.
+2. Нажмите **«⚡ Перезапустить Steam на порту N»** (или вручную: `Steam → Выход` и запуск заново).
+3. Статус сменится на `● Steam CEF подключён`, а на страницах игр в магазине внутри клиента появится карточка `SDH · STEAM`.
+
+Для Linux (в т.ч. Bazzite/Flatpak) SDH прописывает `-cef-enable-debugging -devtools-port <порт>` в пользовательский `~/.local/share/applications/steam.desktop`; кнопка **«Удалить из Steam»** убирает и флаг, и переопределение. Если порт занят другой программой, SDH увидит `bind() failed` в логах Steam и подберёт другой. Подробности и модель безопасности — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+</details>
 
 <details>
 <summary><strong>Установка браузерного расширения (Steam Store Companion)</strong></summary>

@@ -15,6 +15,7 @@ use crate::models::{
     clean_external_url, EvaluatedOffer, SearchRequest, SearchResponse, WishlistItem,
 };
 use crate::security::constant_time_eq;
+use crate::service::DealHunterService;
 
 const CACHE_FRESH_HOURS: i64 = 12;
 
@@ -219,31 +220,28 @@ pub(crate) async fn ext_ping(State(st): State<AppState>, headers: HeaderMap) -> 
     .into_response()
 }
 
-/// `GET /api/ext/lookup` — cache-only lookup (wishlist + recent search_history within 12h).
+/// Shared cache-only lookup logic used by `/api/ext/lookup` and the Steam Client CDP bridge.
 /// Performs ZERO external network or LLM calls.
-pub(crate) async fn ext_lookup(
-    State(st): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<ExtLookupQuery>,
-) -> Response {
-    if let Err(resp) = verify_ext_auth(&st, &headers) {
-        return resp;
-    }
-    let query_str = q.query.as_deref().unwrap_or("").trim();
+pub(crate) async fn core_ext_lookup(
+    service: &DealHunterService,
+    app_id: Option<i64>,
+    query: Option<&str>,
+) -> Value {
+    let query_str = query.unwrap_or("").trim();
     let q_norm = normalize_game_title(query_str);
-    let acc = st.service.db.get_account(None);
-    let (rates, _) = st.service.fx.get_rates().await;
+    let acc = service.db.get_account(None);
+    let (rates, _) = service.fx.get_rates().await;
 
     // 1. Check wishlist match by steam_app_id or normalized title
-    let wishlist_match = st.service.db.list_wishlist().into_iter().find(|w| {
-        (q.app_id.is_some() && w.steam_app_id == q.app_id)
+    let wishlist_match = service.db.list_wishlist().into_iter().find(|w| {
+        (app_id.is_some() && w.steam_app_id == app_id)
             || (!q_norm.is_empty() && normalize_game_title(&w.query) == q_norm)
     });
 
     // 2. Check recent search_history (<= 12h old) for cached full summary
     let cutoff = Utc::now() - ChronoDuration::hours(CACHE_FRESH_HOURS);
     let mut cached_summary: Option<Value> = None;
-    for h in st.service.db.list_history(Some(40)) {
+    for h in service.db.list_history(Some(40)) {
         let title_match = !q_norm.is_empty() && normalize_game_title(&h.query) == q_norm;
         if !title_match {
             continue;
@@ -254,11 +252,8 @@ pub(crate) async fn ext_lookup(
         if !fresh {
             continue;
         }
-        if let Some(detail) = st.service.db.get_history_detail(h.id) {
-            if q.app_id.is_none()
-                || detail.steam_app_id.is_none()
-                || detail.steam_app_id == q.app_id
-            {
+        if let Some(detail) = service.db.get_history_detail(h.id) {
+            if app_id.is_none() || detail.steam_app_id.is_none() || detail.steam_app_id == app_id {
                 cached_summary = Some(compact_search_summary(&detail));
                 break;
             }
@@ -279,7 +274,7 @@ pub(crate) async fn ext_lookup(
         })
     });
 
-    Json(json!({
+    json!({
         "ok": true,
         "cached": cached_summary.is_some(),
         "in_wishlist": wishlist_match.is_some(),
@@ -292,8 +287,84 @@ pub(crate) async fn ext_lookup(
             "currency": acc.currency,
         },
         "fx_rates": rates,
+    })
+}
+
+/// Shared on-demand search logic used by `/api/ext/search` and the Steam Client CDP bridge.
+pub(crate) async fn core_ext_search(
+    service: &DealHunterService,
+    raw_query: &str,
+    matcher_mode_override: Option<&str>,
+) -> Result<Value, String> {
+    let query = raw_query.trim();
+    if query.is_empty() || query.chars().count() > 140 {
+        return Err("Укажите корректное название игры.".to_string());
+    }
+    let raw = service.db.get_raw_settings();
+    let matcher_mode = match matcher_mode_override {
+        Some("deterministic") => "deterministic".to_string(),
+        Some("hybrid_all") => "hybrid_all".to_string(),
+        _ => raw.default_matcher_mode,
+    };
+    let acc = service.db.get_account(None);
+    let req = SearchRequest {
+        query: query.to_string(),
+        account_id: acc.id,
+        search_mode: "compare_all".into(),
+        custom_regions: Vec::new(),
+        matcher_mode,
+        store_ids: None,
+        save_history: true,
+    };
+    let resp = service.search_with_llm_budget(&req, Some(18.0)).await;
+    let summary = compact_search_summary(&resp);
+    Ok(json!({
+        "ok": true,
+        "summary": summary,
+        "active_account": {
+            "id": acc.id,
+            "name": acc.name,
+            "region": acc.region,
+            "currency": acc.currency,
+        },
     }))
-    .into_response()
+}
+
+/// Shared 1-click wishlist addition used by `/api/ext/wishlist` and the Steam Client CDP bridge.
+pub(crate) fn core_ext_add_wishlist(
+    service: &DealHunterService,
+    raw_query: &str,
+    app_id: Option<i64>,
+    target_price_rub: Option<f64>,
+) -> Result<Value, String> {
+    let query = raw_query.trim();
+    if query.is_empty() || query.chars().count() > 140 {
+        return Err("Укажите название игры.".to_string());
+    }
+    let acc = service.db.get_account(None);
+    let item = WishlistItem {
+        query: query.to_string(),
+        account_id: acc.id,
+        steam_app_id: app_id,
+        source: "manual".into(),
+        target_price_rub: target_price_rub.filter(|&p| p > 0.0),
+        ..Default::default()
+    };
+    let saved = service.db.add_wishlist(&item)?;
+    Ok(json!({ "ok": true, "item": saved }))
+}
+
+/// `GET /api/ext/lookup` — cache-only lookup (wishlist + recent search_history within 12h).
+/// Performs ZERO external network or LLM calls.
+pub(crate) async fn ext_lookup(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ExtLookupQuery>,
+) -> Response {
+    if let Err(resp) = verify_ext_auth(&st, &headers) {
+        return resp;
+    }
+    Json(core_ext_lookup(&st.service, q.app_id, q.query.as_deref()).await).into_response()
 }
 
 /// `POST /api/ext/search` — on-demand search triggered by user click in the extension.
@@ -305,39 +376,10 @@ pub(crate) async fn ext_search(
     if let Err(resp) = verify_ext_auth(&st, &headers) {
         return resp;
     }
-    let query = body.query.trim();
-    if query.is_empty() || query.chars().count() > 140 {
-        return err_resp(StatusCode::BAD_REQUEST, "Укажите корректное название игры.");
+    match core_ext_search(&st.service, &body.query, body.matcher_mode.as_deref()).await {
+        Ok(val) => Json(val).into_response(),
+        Err(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
     }
-    let raw = st.service.db.get_raw_settings();
-    let matcher_mode = match body.matcher_mode.as_deref() {
-        Some("deterministic") => "deterministic".to_string(),
-        Some("hybrid_all") => "hybrid_all".to_string(),
-        _ => raw.default_matcher_mode,
-    };
-    let acc = st.service.db.get_account(None);
-    let req = SearchRequest {
-        query: query.to_string(),
-        account_id: acc.id,
-        search_mode: "compare_all".into(),
-        custom_regions: Vec::new(),
-        matcher_mode,
-        store_ids: None,
-        save_history: true,
-    };
-    let resp = st.service.search_with_llm_budget(&req, Some(18.0)).await;
-    let summary = compact_search_summary(&resp);
-    Json(json!({
-        "ok": true,
-        "summary": summary,
-        "active_account": {
-            "id": acc.id,
-            "name": acc.name,
-            "region": acc.region,
-            "currency": acc.currency,
-        },
-    }))
-    .into_response()
 }
 
 /// `POST /api/ext/wishlist` — add current Steam game to SDH wishlist in 1 click.
@@ -349,21 +391,8 @@ pub(crate) async fn ext_add_wishlist(
     if let Err(resp) = verify_ext_auth(&st, &headers) {
         return resp;
     }
-    let query = body.query.trim();
-    if query.is_empty() || query.chars().count() > 140 {
-        return err_resp(StatusCode::BAD_REQUEST, "Укажите название игры.");
-    }
-    let acc = st.service.db.get_account(None);
-    let item = WishlistItem {
-        query: query.to_string(),
-        account_id: acc.id,
-        steam_app_id: body.app_id,
-        source: "manual".into(),
-        target_price_rub: body.target_price_rub.filter(|&p| p > 0.0),
-        ..Default::default()
-    };
-    match st.service.db.add_wishlist(&item) {
-        Ok(saved) => Json(json!({ "ok": true, "item": saved })).into_response(),
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    match core_ext_add_wishlist(&st.service, &body.query, body.app_id, body.target_price_rub) {
+        Ok(val) => Json(val).into_response(),
+        Err(msg) => err_resp(StatusCode::BAD_REQUEST, msg),
     }
 }

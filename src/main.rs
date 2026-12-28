@@ -4,13 +4,14 @@
 
 use std::time::Duration;
 
-use steam_deal_hunter::api::{allowed_hosts_for_bind, build_router_with_updater, APP_VERSION};
+use steam_deal_hunter::api::{allowed_hosts_for_bind, build_router_with_bridge, APP_VERSION};
 use steam_deal_hunter::cli::{
     bind_listener_with_fallback, parse_args, resolve_default_db_path, run_bench_kernel,
     run_parity_json, run_self_test,
 };
 use steam_deal_hunter::db::Database;
 use steam_deal_hunter::logging::{log_msg, setup_logging, LogLevel};
+use steam_deal_hunter::steam_client::SteamClientBridge;
 use steam_deal_hunter::updater::UpdateChecker;
 
 fn open_browser_async(url: String) {
@@ -80,7 +81,14 @@ async fn main() {
 
     let updater = UpdateChecker::new(APP_VERSION);
     updater.spawn_background_loop();
-    let app = build_router_with_updater(db, allowed_hosts_for_bind(&args.host), updater);
+    let steam_bridge = SteamClientBridge::new(db.clone());
+    let app = build_router_with_bridge(
+        db,
+        allowed_hosts_for_bind(&args.host),
+        updater,
+        steam_bridge.clone(),
+        true,
+    );
     let (listener, bound_port, used_fallback) =
         match bind_listener_with_fallback(&args.host, args.port, args.port_explicit).await {
             Ok(bound) => bound,
@@ -90,6 +98,7 @@ async fn main() {
                 std::process::exit(1);
             }
         };
+    steam_bridge.set_app_port(bound_port);
 
     if used_fallback {
         let warn = format!(

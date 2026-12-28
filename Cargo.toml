@@ -1,6 +1,6 @@
 [package]
 name = "steam-deal-hunter"
-version = "0.5.5"
+version = "0.6.0"
 edition = "2021"
 description = "Steam Deal Hunter — 100% Safe Rust single-binary web service with embedded Svelte 5 UI"
 
@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { version = "0.7", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
 tower = { version = "0.5", features = ["util"] }
 http = "1"
 http-body-util = "0.1"

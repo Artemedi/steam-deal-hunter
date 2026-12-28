@@ -236,6 +236,12 @@ jobs:
       GH_REPO: ${{ github.repository }}
 
     steps:
+      - name: Checkout (release notes)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          sparse-checkout: docs/releases
+
       - name: Download all available release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -252,8 +258,14 @@ jobs:
         shell: bash
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
+          NOTES="docs/releases/${TAG}.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
+            if [ -f "$NOTES" ]; then
+              gh release edit "$TAG" --notes-file "$NOTES"
+            fi
+          elif [ -f "$NOTES" ]; then
+            gh release create "$TAG" release-assets/* --title "Steam Deal Hunter $TAG" --notes-file "$NOTES"
           else
             gh release create "$TAG" release-assets/* --title "$TAG" --generate-notes
           fi

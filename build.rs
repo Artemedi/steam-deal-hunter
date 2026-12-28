@@ -51,11 +51,21 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let ui_dir = manifest_dir.join("ui_dist");
+    let ui_dir = env::var("SDH_UI_DIST_DIR")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| manifest_dir.join("ui_dist"));
     println!("cargo:rerun-if-changed=ui_dist");
+    println!("cargo:rerun-if-env-changed=SDH_UI_DIST_DIR");
 
     let mut files = Vec::new();
     collect_files(&ui_dir, &ui_dir, &mut files);
+
+    let index_html = fs::read_to_string(ui_dir.join("index.html")).unwrap_or_default();
+    if !index_html.is_empty() {
+        files.retain(|(rel, _)| !rel.starts_with("assets/") || index_html.contains(rel.as_str()));
+    }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let dest = out_dir.join("embedded_ui.rs");

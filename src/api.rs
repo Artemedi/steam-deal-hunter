@@ -29,15 +29,20 @@ use crate::models::{AppSettingsUpdate, LlmProfileCreate, SteamAccount};
 use crate::security::{localhost_security_guard, SecurityConfig};
 use crate::service::DealHunterService;
 use crate::static_assets::{serve_asset, serve_index};
+use crate::steam_client::{
+    get_steam_client_settings, restart_steam_client_api, update_steam_client_settings_api,
+    SteamClientBridge,
+};
 use crate::updater::UpdateChecker;
 
-/// Application version `v0.5.5`.
-pub const APP_VERSION: &str = "0.5.5";
+/// Application version `v0.6.0`.
+pub const APP_VERSION: &str = "0.6.0";
 
 #[derive(Clone)]
 pub struct AppState {
     pub service: DealHunterService,
     pub updater: UpdateChecker,
+    pub steam_bridge: SteamClientBridge,
 }
 
 pub(crate) fn err_resp(status: StatusCode, detail: impl Into<String>) -> Response {
@@ -125,10 +130,27 @@ pub fn build_router_with_updater(
     allowed_hosts: impl IntoIterator<Item = String>,
     updater: UpdateChecker,
 ) -> Router {
+    let bridge = SteamClientBridge::new(db.clone());
+    build_router_with_bridge(db, allowed_hosts, updater, bridge, false)
+}
+
+/// Build the full Axum router with both [`UpdateChecker`] and [`SteamClientBridge`].
+pub fn build_router_with_bridge(
+    db: Database,
+    allowed_hosts: impl IntoIterator<Item = String>,
+    updater: UpdateChecker,
+    steam_bridge: SteamClientBridge,
+    spawn_steam_loop: bool,
+) -> Router {
     let sec_cfg = SecurityConfig::new(allowed_hosts);
+    let service = DealHunterService::new(db, OpenRouterClient::default(), FxConverter::new());
+    if spawn_steam_loop {
+        steam_bridge.spawn_background_loop(service.clone());
+    }
     let state = AppState {
-        service: DealHunterService::new(db, OpenRouterClient::default(), FxConverter::new()),
+        service,
         updater,
+        steam_bridge,
     };
 
     Router::new()
@@ -140,6 +162,14 @@ pub fn build_router_with_updater(
         .route(
             "/api/settings/extension",
             get(get_extension_settings).post(update_extension_settings),
+        )
+        .route(
+            "/api/settings/steam-client",
+            get(get_steam_client_settings).post(update_steam_client_settings_api),
+        )
+        .route(
+            "/api/settings/steam-client/restart-steam",
+            post(restart_steam_client_api),
         )
         .route("/api/ext/ping", get(ext_ping))
         .route("/api/ext/lookup", get(ext_lookup))

@@ -18,4 +18,5 @@ pub mod models;
 pub mod security;
 pub mod service;
 pub mod static_assets;
+pub mod steam_client;
 pub mod updater;

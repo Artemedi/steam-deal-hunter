@@ -1,4 +1,4 @@
-/* Steam Store content script for Steam Deal Hunter Companion.
+/* Steam Store content script for Steam Deal Hunter Companion (Browser MV3 + Steam Desktop Client CEF).
  * Renders an isolated Shadow DOM card above the purchase area with zero innerHTML on external data.
  */
 (function () {
@@ -8,28 +8,17 @@
   const shared = globalThis.SDHShared;
   if (!ext?.runtime?.sendMessage || !shared) return;
 
-  const appId = shared.parseSteamAppId(window.location.href);
-  if (!appId) return;
+  if (globalThis.__SDH_CONTENT_BOOTED__) {
+    if (typeof globalThis.__sdh_on_navigate === 'function') {
+      globalThis.__sdh_on_navigate();
+    }
+    return;
+  }
+  globalThis.__SDH_CONTENT_BOOTED__ = true;
 
-  const titleEl = document.querySelector('#appHubAppName');
-  const gameTitle = shared.cleanSteamTitle(titleEl ? titleEl.textContent : document.title);
-  if (!gameTitle) return;
+  const isSteamClient = Boolean(globalThis.__SDH_IS_STEAM_CLIENT__);
 
-  const anchor =
-    document.querySelector('#game_area_purchase .game_area_purchase_game_wrapper') ||
-    document.querySelector('#game_area_purchase .game_area_purchase_game') ||
-    document.querySelector('#game_area_purchase');
-  if (!anchor || document.getElementById('sdh-steam-root')) return;
-
-  const host = document.createElement('div');
-  host.id = 'sdh-steam-root';
-  host.style.marginBottom = '12px';
-  anchor.parentNode.insertBefore(host, anchor);
-
-  const shadow = host.attachShadow({ mode: 'open' });
-
-  const style = document.createElement('style');
-  style.textContent = `
+  const CARD_CSS = `
     :host {
       display: block;
       font-family: "Segoe UI Variable", "Segoe UI", Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -239,25 +228,6 @@
       text-decoration: underline;
     }
   `;
-  shadow.appendChild(style);
-
-  const container = document.createElement('div');
-  shadow.appendChild(container);
-
-  const state = {
-    loading: true,
-    searching: false,
-    addingWl: false,
-    expanded: false,
-    errorCode: null,
-    errorMsg: '',
-    hideWhenOffline: false,
-    inWishlist: false,
-    activeAccount: null,
-    summary: null,
-    wishlistItem: null,
-    appUrl: `http://127.0.0.1:8765/?q=${encodeURIComponent(gameTitle)}`,
-  };
 
   function el(tag, attrs = {}, text = '') {
     const node = document.createElement(tag);
@@ -271,317 +241,434 @@
     return node;
   }
 
-  function render() {
-    container.textContent = '';
-
-    if ((state.errorCode === 'OFFLINE' || state.errorCode === 'NO_TOKEN') && state.hideWhenOffline) {
-      host.style.display = 'none';
-      return;
-    }
-    host.style.display = 'block';
-
-    const card = el('div', { class: 'card' });
-    const bar = el('div', { class: 'bar' });
-    const left = el('div', { class: 'left' });
-    left.appendChild(el('span', { class: 'badge' }, 'SDH'));
-
-    const headline = el('div', { class: 'headline' });
-    const actions = el('div', { class: 'actions' });
-
-    const accLabel = state.activeAccount
-      ? `${state.activeAccount.name} (${state.activeAccount.region})`
-      : '';
-
-    if (state.loading) {
-      headline.appendChild(el('span', { class: 'meta' }, 'Проверяем кэш Steam Deal Hunter…'));
-    } else if (state.errorCode) {
-      const msg =
-        state.errorCode === 'NO_TOKEN'
-          ? 'Укажите токен сопряжения в настройках расширения SDH'
-          : state.errorCode === 'DISABLED'
-            ? 'Интеграция с расширением выключена в настройках SDH'
-            : state.errorCode === 'BAD_TOKEN'
-              ? 'Неверный токен SDH — обновите его в настройках расширения'
-              : state.errorMsg || 'Локальный SDH не запущен';
-      headline.appendChild(el('span', { class: 'meta' }, msg));
-      const retryBtn = el('button', { type: 'button', class: 'btn' }, '↻');
-      retryBtn.title = 'Повторить подключение';
-      retryBtn.addEventListener('click', () => runLookup());
-      actions.appendChild(retryBtn);
-    } else if (state.searching) {
-      headline.appendChild(
-        el('span', { class: 'meta' }, `Ищем лучшие цены для «${gameTitle}»…`)
-      );
-    } else if (state.summary && state.summary.best_offer) {
-      const best = state.summary.best_offer;
-      headline.appendChild(
-        el('span', { class: 'price' }, shared.formatRub(best.price_rub))
-      );
-      const bestSavRub =
-        typeof best.vs_steam_rub === 'number'
-          ? -best.vs_steam_rub
-          : best.source !== 'steam_official'
-            ? state.summary.steam_baseline?.savings_vs_steam_rub
-            : 0;
-      const bestSavPct =
-        typeof best.vs_steam_pct === 'number'
-          ? -best.vs_steam_pct
-          : best.source !== 'steam_official'
-            ? state.summary.steam_baseline?.savings_vs_steam_pct
-            : 0;
-      if (
-        typeof bestSavRub === 'number' &&
-        bestSavRub > 1 &&
-        typeof bestSavPct === 'number' &&
-        bestSavPct > 0
-      ) {
-        headline.appendChild(el('span', { class: 'savings' }, `−${Math.round(bestSavPct)}% к Steam`));
-      }
-      const deliv = shared.DELIVERY_LABELS[best.delivery_type] || best.delivery_type;
-      const reg = shared.REGION_LABELS[best.region_tag] || best.region_tag;
-      headline.appendChild(
-        el('span', { class: 'meta' }, `${best.source_name} · ${deliv} · ${reg}`)
-      );
-
-      if (best.url) {
-        actions.appendChild(
-          el(
-            'a',
-            {
-              href: best.url,
-              target: '_blank',
-              rel: 'noopener noreferrer',
-              class: 'btn btn-primary',
-            },
-            'Открыть ↗'
-          )
-        );
-      }
-      const toggleBtn = el(
-        'button',
-        { type: 'button', class: 'btn' },
-        state.expanded ? 'Скрыть ▴' : 'Подробнее ▾'
-      );
-      toggleBtn.addEventListener('click', () => {
-        state.expanded = !state.expanded;
-        render();
+  function makeExternalLink(rawHref, className, label) {
+    const safeHref = shared.safeHttpUrl(rawHref);
+    if (!safeHref) return null;
+    const link = el(
+      'a',
+      {
+        href: safeHref,
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        class: className,
+      },
+      label
+    );
+    if (isSteamClient) {
+      link.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        ext.runtime.sendMessage({ type: 'SDH_OPEN_EXTERNAL', url: safeHref });
       });
-      actions.appendChild(toggleBtn);
+    }
+    return link;
+  }
 
-      const refreshBtn = el('button', { type: 'button', class: 'btn', disabled: state.searching }, '↻');
-      refreshBtn.title = 'Обновить поиск цен';
-      refreshBtn.addEventListener('click', () => runSearch(false));
-      actions.appendChild(refreshBtn);
+  function mountCardInstance(host, anchor, appId, gameTitle) {
+    host.id = 'sdh-steam-root';
+    host.setAttribute('data-sdh-appid', String(appId));
+    host.style.marginBottom = '12px';
+    anchor.parentNode.insertBefore(host, anchor);
 
-      appendWishlistButton(actions);
-    } else {
-      const promptText = state.summary
-        ? `Совместимых предложений дешевле не найдено (${accLabel || 'аккаунт'})`
-        : `Проверить цены${accLabel ? ` под «${accLabel}»` : ''}`;
-      headline.appendChild(el('span', { class: 'meta' }, promptText));
+    const shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = CARD_CSS;
+    shadow.appendChild(style);
 
-      const searchBtn = el(
-        'button',
-        { type: 'button', class: 'btn btn-primary', disabled: state.searching },
-        'Найти цены'
-      );
-      searchBtn.addEventListener('click', () => runSearch(false));
-      actions.appendChild(searchBtn);
+    const container = document.createElement('div');
+    shadow.appendChild(container);
 
-      if (state.summary && state.summary.steam_regional?.length) {
-        const regBtn = el(
+    const state = {
+      loading: true,
+      searching: false,
+      addingWl: false,
+      expanded: false,
+      errorCode: null,
+      errorMsg: '',
+      hideWhenOffline: false,
+      inWishlist: false,
+      activeAccount: null,
+      summary: null,
+      wishlistItem: null,
+      appUrl: `http://127.0.0.1:8765/?q=${encodeURIComponent(gameTitle)}`,
+    };
+
+    function isDetached() {
+      return !host.isConnected;
+    }
+
+    function render() {
+      if (isDetached()) return;
+      container.textContent = '';
+
+      if ((state.errorCode === 'OFFLINE' || state.errorCode === 'NO_TOKEN') && state.hideWhenOffline) {
+        host.style.display = 'none';
+        return;
+      }
+      host.style.display = 'block';
+
+      const card = el('div', { class: 'card' });
+      const bar = el('div', { class: 'bar' });
+      const left = el('div', { class: 'left' });
+      left.appendChild(el('span', { class: 'badge' }, isSteamClient ? 'SDH · STEAM' : 'SDH'));
+
+      const headline = el('div', { class: 'headline' });
+      const actions = el('div', { class: 'actions' });
+
+      const accLabel = state.activeAccount
+        ? `${state.activeAccount.name} (${state.activeAccount.region})`
+        : '';
+
+      if (state.loading) {
+        headline.appendChild(el('span', { class: 'meta' }, 'Проверяем кэш Steam Deal Hunter…'));
+      } else if (state.errorCode) {
+        const msg =
+          state.errorCode === 'NO_TOKEN'
+            ? 'Укажите токен сопряжения в настройках расширения SDH'
+            : state.errorCode === 'DISABLED'
+              ? 'Интеграция с расширением выключена в настройках SDH'
+              : state.errorCode === 'BAD_TOKEN'
+                ? 'Неверный токен SDH — обновите его в настройках расширения'
+                : state.errorMsg || 'Локальный SDH не запущен';
+        headline.appendChild(el('span', { class: 'meta' }, msg));
+        const retryBtn = el('button', { type: 'button', class: 'btn' }, '↻');
+        retryBtn.title = 'Повторить подключение';
+        retryBtn.addEventListener('click', () => runLookup());
+        actions.appendChild(retryBtn);
+      } else if (state.searching) {
+        headline.appendChild(
+          el('span', { class: 'meta' }, `Ищем лучшие цены для «${gameTitle}»…`)
+        );
+      } else if (state.summary && state.summary.best_offer) {
+        const best = state.summary.best_offer;
+        headline.appendChild(
+          el('span', { class: 'price' }, shared.formatRub(best.price_rub))
+        );
+        const bestSavRub =
+          typeof best.vs_steam_rub === 'number'
+            ? -best.vs_steam_rub
+            : best.source !== 'steam_official'
+              ? state.summary.steam_baseline?.savings_vs_steam_rub
+              : 0;
+        const bestSavPct =
+          typeof best.vs_steam_pct === 'number'
+            ? -best.vs_steam_pct
+            : best.source !== 'steam_official'
+              ? state.summary.steam_baseline?.savings_vs_steam_pct
+              : 0;
+        if (
+          typeof bestSavRub === 'number' &&
+          bestSavRub > 1 &&
+          typeof bestSavPct === 'number' &&
+          bestSavPct > 0
+        ) {
+          headline.appendChild(el('span', { class: 'savings' }, `−${Math.round(bestSavPct)}% к Steam`));
+        }
+        const deliv = shared.DELIVERY_LABELS[best.delivery_type] || best.delivery_type;
+        const reg = shared.REGION_LABELS[best.region_tag] || best.region_tag;
+        headline.appendChild(
+          el('span', { class: 'meta' }, `${best.source_name} · ${deliv} · ${reg}`)
+        );
+
+        const openBestLink = makeExternalLink(best.url, 'btn btn-primary', 'Открыть ↗');
+        if (openBestLink) {
+          actions.appendChild(openBestLink);
+        }
+        const toggleBtn = el(
           'button',
           { type: 'button', class: 'btn' },
-          state.expanded ? 'Скрыть ▴' : 'Регионы ▾'
+          state.expanded ? 'Скрыть ▴' : 'Подробнее ▾'
         );
-        regBtn.addEventListener('click', () => {
+        toggleBtn.addEventListener('click', () => {
           state.expanded = !state.expanded;
           render();
         });
-        actions.appendChild(regBtn);
+        actions.appendChild(toggleBtn);
+
+        const refreshBtn = el('button', { type: 'button', class: 'btn', disabled: state.searching }, '↻');
+        refreshBtn.title = 'Обновить поиск цен';
+        refreshBtn.addEventListener('click', () => runSearch(false));
+        actions.appendChild(refreshBtn);
+
+        appendWishlistButton(actions);
+      } else {
+        const promptText = state.summary
+          ? `Совместимых предложений дешевле не найдено (${accLabel || 'аккаунт'})`
+          : `Проверить цены${accLabel ? ` под «${accLabel}»` : ''}`;
+        headline.appendChild(el('span', { class: 'meta' }, promptText));
+
+        const searchBtn = el(
+          'button',
+          { type: 'button', class: 'btn btn-primary', disabled: state.searching },
+          'Найти цены'
+        );
+        searchBtn.addEventListener('click', () => runSearch(false));
+        actions.appendChild(searchBtn);
+
+        if (state.summary && state.summary.steam_regional?.length) {
+          const regBtn = el(
+            'button',
+            { type: 'button', class: 'btn' },
+            state.expanded ? 'Скрыть ▴' : 'Регионы ▾'
+          );
+          regBtn.addEventListener('click', () => {
+            state.expanded = !state.expanded;
+            render();
+          });
+          actions.appendChild(regBtn);
+        }
+
+        appendWishlistButton(actions);
       }
 
-      appendWishlistButton(actions);
-    }
+      left.appendChild(headline);
+      bar.appendChild(left);
+      bar.appendChild(actions);
+      card.appendChild(bar);
 
-    left.appendChild(headline);
-    bar.appendChild(left);
-    bar.appendChild(actions);
-    card.appendChild(bar);
+      if (state.expanded && state.summary) {
+        const details = el('div', { class: 'details' });
 
-    if (state.expanded && state.summary) {
-      const details = el('div', { class: 'details' });
+        if (state.summary.top_offers?.length) {
+          const list = el('div', { class: 'offer-list' });
+          for (const off of state.summary.top_offers) {
+            const row = el('div', { class: 'offer-row' });
+            const info = el('div', { class: 'offer-info' });
+            info.appendChild(el('strong', {}, off.source_name || off.source));
+            info.appendChild(
+              el('span', { class: 'chip' }, shared.DELIVERY_LABELS[off.delivery_type] || off.delivery_type)
+            );
+            info.appendChild(
+              el('span', { class: 'chip' }, shared.REGION_LABELS[off.region_tag] || off.region_tag)
+            );
+            row.appendChild(info);
 
-      if (state.summary.top_offers?.length) {
-        const list = el('div', { class: 'offer-list' });
-        for (const off of state.summary.top_offers) {
-          const row = el('div', { class: 'offer-row' });
-          const info = el('div', { class: 'offer-info' });
-          info.appendChild(el('strong', {}, off.source_name || off.source));
-          info.appendChild(
-            el('span', { class: 'chip' }, shared.DELIVERY_LABELS[off.delivery_type] || off.delivery_type)
-          );
-          info.appendChild(
-            el('span', { class: 'chip' }, shared.REGION_LABELS[off.region_tag] || off.region_tag)
-          );
-          row.appendChild(info);
+            const right = el('div', { class: 'actions' });
+            right.appendChild(el('span', { class: 'price' }, shared.formatRub(off.price_rub)));
+            const offLink = makeExternalLink(off.url, 'btn', '↗');
+            if (offLink) {
+              right.appendChild(offLink);
+            }
+            row.appendChild(right);
+            list.appendChild(row);
+          }
+          details.appendChild(list);
+        }
 
-          const right = el('div', { class: 'actions' });
-          right.appendChild(el('span', { class: 'price' }, shared.formatRub(off.price_rub)));
-          if (off.url) {
-            right.appendChild(
+        if (state.summary.steam_regional?.length) {
+          const regRow = el('div', { class: 'regions' });
+          const accBase = state.summary.steam_baseline?.price_rub;
+          for (const r of state.summary.steam_regional) {
+            const cheaper = typeof accBase === 'number' && typeof r.price_rub === 'number' && r.price_rub < accBase - 1;
+            regRow.appendChild(
               el(
-                'a',
-                {
-                  href: off.url,
-                  target: '_blank',
-                  rel: 'noopener noreferrer',
-                  class: 'btn',
-                },
-                '↗'
+                'span',
+                { class: cheaper ? 'reg-chip cheaper' : 'reg-chip' },
+                `${r.region}: ${shared.formatRub(r.price_rub)}`
               )
             );
           }
-          row.appendChild(right);
-          list.appendChild(row);
+          details.appendChild(regRow);
         }
-        details.appendChild(list);
-      }
 
-      if (state.summary.steam_regional?.length) {
-        const regRow = el('div', { class: 'regions' });
-        const accBase = state.summary.steam_baseline?.price_rub;
-        for (const r of state.summary.steam_regional) {
-          const cheaper = typeof accBase === 'number' && typeof r.price_rub === 'number' && r.price_rub < accBase - 1;
-          regRow.appendChild(
-            el(
-              'span',
-              { class: cheaper ? 'reg-chip cheaper' : 'reg-chip' },
-              `${r.region}: ${shared.formatRub(r.price_rub)}`
-            )
-          );
-        }
-        details.appendChild(regRow);
-      }
-
-      const footer = el('div', { class: 'footer' });
-      footer.appendChild(
-        el(
-          'span',
-          {},
-          accLabel ? `Аккаунт: ${accLabel}` : 'Локальный Steam Deal Hunter'
-        )
-      );
-      footer.appendChild(
-        el(
-          'a',
-          {
-            href: state.appUrl,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            class: 'link',
-          },
+        const footer = el('div', { class: 'footer' });
+        footer.appendChild(
+          el(
+            'span',
+            {},
+            accLabel ? `Аккаунт: ${accLabel}` : 'Локальный Steam Deal Hunter'
+          )
+        );
+        const fullAppLink = makeExternalLink(
+          state.appUrl,
+          'link',
           'Открыть полный разбор в SDH ↗'
-        )
+        );
+        if (fullAppLink) {
+          footer.appendChild(fullAppLink);
+        }
+        details.appendChild(footer);
+        card.appendChild(details);
+      }
+
+      container.appendChild(card);
+    }
+
+    function appendWishlistButton(actions) {
+      const wlBtn = el(
+        'button',
+        {
+          type: 'button',
+          class: state.inWishlist ? 'btn btn-ok' : 'btn',
+          disabled: state.addingWl || state.inWishlist,
+        },
+        state.inWishlist ? '★ В вишлисте' : state.addingWl ? '…' : '+ Вишлист'
       );
-      details.appendChild(footer);
-      card.appendChild(details);
+      if (!state.inWishlist) {
+        wlBtn.addEventListener('click', () => addWishlist());
+      }
+      actions.appendChild(wlBtn);
     }
 
-    container.appendChild(card);
-  }
-
-  function appendWishlistButton(actions) {
-    const wlBtn = el(
-      'button',
-      {
-        type: 'button',
-        class: state.inWishlist ? 'btn btn-ok' : 'btn',
-        disabled: state.addingWl || state.inWishlist,
-      },
-      state.inWishlist ? '★ В вишлисте' : state.addingWl ? '…' : '+ Вишлист'
-    );
-    if (!state.inWishlist) {
-      wlBtn.addEventListener('click', () => addWishlist());
-    }
-    actions.appendChild(wlBtn);
-  }
-
-  async function runLookup() {
-    state.loading = true;
-    state.errorCode = null;
-    state.errorMsg = '';
-    render();
-
-    const res = await ext.runtime.sendMessage({
-      type: 'SDH_LOOKUP',
-      appId,
-      query: gameTitle,
-    });
-    state.loading = false;
-    if (!res || !res.ok) {
-      state.errorCode = res?.code || 'OFFLINE';
-      state.errorMsg = res?.error || 'Локальный SDH не запущен.';
-      state.hideWhenOffline = Boolean(res?.hideWhenOffline);
-      if (res?.appUrl) state.appUrl = res.appUrl;
+    async function runLookup() {
+      state.loading = true;
+      state.errorCode = null;
+      state.errorMsg = '';
       render();
-      return;
-    }
 
-    state.hideWhenOffline = Boolean(res.hideWhenOffline);
-    state.inWishlist = Boolean(res.in_wishlist);
-    state.wishlistItem = res.wishlist_item || null;
-    state.activeAccount = res.active_account || null;
-    state.summary = res.summary || null;
-    if (res.appUrl) state.appUrl = res.appUrl;
-    render();
+      const res = await ext.runtime.sendMessage({
+        type: 'SDH_LOOKUP',
+        appId,
+        query: gameTitle,
+      });
+      if (isDetached()) return;
+      state.loading = false;
+      if (!res || !res.ok) {
+        state.errorCode = res?.code || 'OFFLINE';
+        state.errorMsg = res?.error || 'Локальный SDH не запущен.';
+        state.hideWhenOffline = Boolean(res?.hideWhenOffline);
+        if (res?.appUrl) state.appUrl = res.appUrl;
+        render();
+        return;
+      }
 
-    if (!state.summary && res.autoSearchFast) {
-      runSearch(true);
-    }
-  }
-
-  async function runSearch(fastDeterministic) {
-    state.searching = true;
-    state.errorCode = null;
-    render();
-
-    const res = await ext.runtime.sendMessage({
-      type: 'SDH_SEARCH',
-      query: gameTitle,
-      fastDeterministic: Boolean(fastDeterministic),
-    });
-    state.searching = false;
-    if (!res || !res.ok) {
-      state.errorCode = res?.code || 'ERROR';
-      state.errorMsg = res?.error || 'Ошибка поиска цен.';
+      state.hideWhenOffline = Boolean(res.hideWhenOffline);
+      state.inWishlist = Boolean(res.in_wishlist);
+      state.wishlistItem = res.wishlist_item || null;
+      state.activeAccount = res.active_account || null;
+      state.summary = res.summary || null;
+      if (res.appUrl) state.appUrl = res.appUrl;
       render();
-      return;
+
+      if (!state.summary && res.autoSearchFast) {
+        runSearch(true);
+      }
     }
-    state.summary = res.summary || null;
-    state.activeAccount = res.active_account || state.activeAccount;
-    if (res.appUrl) state.appUrl = res.appUrl;
-    state.expanded = Boolean(state.summary?.top_offers?.length || state.summary?.steam_regional?.length);
-    render();
+
+    async function runSearch(fastDeterministic) {
+      state.searching = true;
+      state.errorCode = null;
+      render();
+
+      const res = await ext.runtime.sendMessage({
+        type: 'SDH_SEARCH',
+        query: gameTitle,
+        fastDeterministic: Boolean(fastDeterministic),
+      });
+      if (isDetached()) return;
+      state.searching = false;
+      if (!res || !res.ok) {
+        state.errorCode = res?.code || 'ERROR';
+        state.errorMsg = res?.error || 'Ошибка поиска цен.';
+        render();
+        return;
+      }
+      state.summary = res.summary || null;
+      state.activeAccount = res.active_account || state.activeAccount;
+      if (res.appUrl) state.appUrl = res.appUrl;
+      state.expanded = Boolean(state.summary?.top_offers?.length || state.summary?.steam_regional?.length);
+      render();
+    }
+
+    async function addWishlist() {
+      state.addingWl = true;
+      render();
+      const res = await ext.runtime.sendMessage({
+        type: 'SDH_ADD_WISHLIST',
+        query: gameTitle,
+        appId,
+      });
+      if (isDetached()) return;
+      state.addingWl = false;
+      if (res && res.ok) {
+        state.inWishlist = true;
+      } else {
+        state.errorCode = res?.code || 'ERROR';
+        state.errorMsg = res?.error || 'Не удалось добавить в вишлист.';
+      }
+      render();
+    }
+
+    runLookup();
   }
 
-  async function addWishlist() {
-    state.addingWl = true;
-    render();
-    const res = await ext.runtime.sendMessage({
-      type: 'SDH_ADD_WISHLIST',
-      query: gameTitle,
-      appId,
+  function tryMountForCurrentPage() {
+    const hostName = String(window.location.hostname || '');
+    if (hostName && !/^(?:store\.steampowered\.com|localhost|127\.0\.0\.1)$/i.test(hostName)) {
+      return true;
+    }
+
+    const appId = shared.parseSteamAppId(window.location.href);
+    const existing = document.getElementById('sdh-steam-root');
+    if (!appId) {
+      if (existing) existing.remove();
+      return true;
+    }
+
+    if (existing) {
+      if (existing.getAttribute('data-sdh-appid') === String(appId)) {
+        return true;
+      }
+      existing.remove();
+    }
+
+    const anchor =
+      document.querySelector('#game_area_purchase .game_area_purchase_game_wrapper') ||
+      document.querySelector('#game_area_purchase .game_area_purchase_game') ||
+      document.querySelector('#game_area_purchase');
+    if (!anchor || !anchor.parentNode) return false;
+
+    const titleEl = document.querySelector('#appHubAppName');
+    const gameTitle = shared.cleanSteamTitle(titleEl ? titleEl.textContent : document.title);
+    if (!gameTitle) return false;
+
+    const host = document.createElement('div');
+    mountCardInstance(host, anchor, appId, gameTitle);
+    return true;
+  }
+
+  let activeObserver = null;
+  let activeObserverTimer = null;
+
+  function stopObserver() {
+    if (activeObserver) {
+      activeObserver.disconnect();
+      activeObserver = null;
+    }
+    if (activeObserverTimer) {
+      clearTimeout(activeObserverTimer);
+      activeObserverTimer = null;
+    }
+  }
+
+  function scheduleMount() {
+    stopObserver();
+    if (tryMountForCurrentPage()) return;
+
+    const rootTarget = document.documentElement || document.body;
+    if (!rootTarget || typeof MutationObserver === 'undefined') return;
+
+    let rafPending = false;
+    activeObserver = new MutationObserver(() => {
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        if (tryMountForCurrentPage()) {
+          stopObserver();
+        }
+      });
     });
-    state.addingWl = false;
-    if (res && res.ok) {
-      state.inWishlist = true;
-    } else {
-      state.errorCode = res?.code || 'ERROR';
-      state.errorMsg = res?.error || 'Не удалось добавить в вишлист.';
-    }
-    render();
+    activeObserver.observe(rootTarget, { childList: true, subtree: true });
+    activeObserverTimer = setTimeout(stopObserver, 15000);
   }
 
-  runLookup();
+  globalThis.__sdh_on_navigate = scheduleMount;
+  window.addEventListener('popstate', scheduleMount);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', scheduleMount, { once: true });
+  } else {
+    scheduleMount();
+  }
 })();

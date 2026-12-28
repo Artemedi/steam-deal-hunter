@@ -52,6 +52,32 @@
   let extSettings = $state({ enabled: false, token: '', has_token: false });
   let extBusy = $state(false);
   let extShowToken = $state(false);
+  let steamClient = $state({
+    enabled: false,
+    cdp_port: 28765,
+    auto_search_fast: false,
+    cef_flag: {
+      steam_detected: false,
+      cef_flag_present: false,
+      steam_dirs: [],
+      flag_paths: [],
+      launcher_configured: false,
+      launcher_port: null,
+      launcher_path: null,
+    },
+    runtime: {
+      cdp_reachable: false,
+      port_conflict: false,
+      steam_launched_port: null,
+      browser_version: null,
+      attached_tabs: 0,
+      last_injected_app: null,
+      last_error: null,
+    },
+  });
+  let steamPortDraft = $state(28765);
+  let steamBusy = $state(false);
+  let steamRestartBusy = $state(false);
   let settings = $state({
     has_api_key: false,
     api_key_masked: '',
@@ -406,6 +432,14 @@
     applyPaletteToDocument(customPalettes[theme] || DEFAULT_PALETTES[theme], theme);
   });
 
+  $effect(() => {
+    if (activeView !== 'settings' || !steamClient.enabled) return;
+    const timer = setInterval(() => {
+      if (!steamBusy) loadSteamClientSettings();
+    }, 4000);
+    return () => clearInterval(timer);
+  });
+
   function navigateTo(view) {
     if (document.startViewTransition && activeView !== view) {
       document.startViewTransition(() => {
@@ -488,6 +522,7 @@
       matcherMode = settings.default_matcher_mode || 'hybrid_all';
       syncSettingsForm(settings);
       loadExtensionSettings();
+      loadSteamClientSettings();
     } catch (err) {
       bootError = err.message || 'Не удалось связаться с локальным сервером.';
       showToast(`Ошибка загрузки: ${err.message}`, 'err');
@@ -528,6 +563,78 @@
     } catch {
       extShowToken = true;
       showToast('Не удалось скопировать — выделите токен вручную', 'err');
+    }
+  }
+
+  async function loadSteamClientSettings() {
+    try {
+      const res = await api('/api/settings/steam-client');
+      if (res && typeof res === 'object') {
+        steamClient = res;
+        steamPortDraft = res.cdp_port || 28765;
+      }
+    } catch {
+      // Ignore if running on older backend
+    }
+  }
+
+  async function updateSteamClientIntegration(payload, okMsg) {
+    steamBusy = true;
+    try {
+      const res = await api('/api/settings/steam-client', {
+        method: 'POST',
+        body: payload,
+      });
+      if (res && typeof res === 'object') {
+        steamClient = res;
+        steamPortDraft = res.cdp_port || 28765;
+      }
+      if (okMsg) showToast(okMsg);
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      steamBusy = false;
+    }
+  }
+
+  async function toggleSteamClientMaster(nextEnabled) {
+    const needSetup =
+      nextEnabled &&
+      steamClient.cef_flag?.steam_detected &&
+      (!steamClient.cef_flag?.cef_flag_present ||
+        steamClient.cef_flag?.launcher_port !== steamClient.cdp_port);
+    const payload = needSetup
+      ? { enabled: true, configure_cef_flag: true }
+      : { enabled: nextEnabled };
+    await updateSteamClientIntegration(payload, null);
+    if (!nextEnabled) {
+      showToast('Интеграция с клиентом Steam выключена');
+    } else if (steamClient.runtime?.cdp_reachable) {
+      showToast(`Интеграция с клиентом Steam подключена (порт ${steamClient.cdp_port})`);
+    } else if (needSetup) {
+      showToast(`Выбран свободный порт ${steamClient.cdp_port} — нажмите «Перезапустить Steam»`);
+    } else {
+      showToast('Интеграция включена — ожидание клиента Steam');
+    }
+  }
+
+  async function restartSteamWithBridge() {
+    steamRestartBusy = true;
+    try {
+      const res = await api('/api/settings/steam-client/restart-steam', {
+        method: 'POST',
+      });
+      if (res && typeof res === 'object') {
+        steamClient = res;
+        steamPortDraft = res.cdp_port || 28765;
+      }
+      showToast(
+        res?.message || `Клиент Steam перезапускается на свободном порту ${steamClient.cdp_port}`
+      );
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      steamRestartBusy = false;
     }
   }
 
@@ -3246,6 +3353,228 @@
                 </button>
               </div>
             {/if}
+          </section>
+
+          <section class="xl:col-span-12 ed-card p-4 sm:p-5 flex flex-col gap-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div class="ed-kicker">КЛИЕНТ STEAM (ВСТРОЕННЫЙ МОСТ CEF / CDP)</div>
+                <h2 class="text-base font-bold mt-0.5">Прямая интеграция в десктопный клиент Steam</h2>
+                <p class="text-xs mt-0.5 max-w-2xl" style="color: var(--muted)">
+                  Встраивает карточку цен SDH прямо на страницы игр в магазине внутри клиента Steam без сторонних мод-лоадеров.
+                  Работает в изолированном JS-мире (<code>Page.createIsolatedWorld</code>) без передачи токенов странице магазина, а внешние предложения открывает в вашем системном браузере.
+                </p>
+              </div>
+              <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer shrink-0">
+                <span style="color: var(--muted)">{steamClient.enabled ? 'Включено' : 'Выключено'}</span>
+                <span class="ed-switch">
+                  <input
+                    type="checkbox"
+                    checked={steamClient.enabled}
+                    disabled={steamBusy}
+                    onchange={(e) => toggleSteamClientMaster(e.currentTarget.checked)}
+                  />
+                  <span class="ed-slider"></span>
+                </span>
+              </label>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              {#if steamClient.cef_flag?.cef_flag_present}
+                <span
+                  class="px-2.5 py-1 rounded-md font-mono font-semibold"
+                  style="background: var(--ok-soft); border: 1px solid var(--ok-bd); color: var(--ok);"
+                  title={(steamClient.cef_flag?.flag_paths || []).join('\n')}
+                >
+                  ● Флаг CEF активен
+                </span>
+              {:else if steamClient.cef_flag?.steam_detected}
+                <span
+                  class="px-2.5 py-1 rounded-md font-mono font-semibold"
+                  style="background: var(--amber-soft); border: 1px solid var(--amber-bd); color: var(--amber);"
+                  title={(steamClient.cef_flag?.steam_dirs || []).join('\n')}
+                >
+                  ○ Флаг CEF ещё не создан
+                </span>
+              {:else}
+                <span
+                  class="px-2.5 py-1 rounded-md font-mono"
+                  style="background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);"
+                >
+                  Папка Steam не обнаружена автоматически
+                </span>
+              {/if}
+
+              {#if steamClient.cef_flag?.launcher_configured}
+                <span
+                  class="px-2.5 py-1 rounded-md font-mono font-semibold tabular"
+                  style="background: var(--ok-soft); border: 1px solid var(--ok-bd); color: var(--ok);"
+                  title={steamClient.cef_flag?.launcher_path || ''}
+                >
+                  ● Ярлык Steam: порт {steamClient.cef_flag.launcher_port}
+                </span>
+              {/if}
+
+              {#if steamClient.enabled}
+                {#if steamClient.runtime?.cdp_reachable}
+                  <span
+                    class="px-2.5 py-1 rounded-md font-mono font-semibold tabular"
+                    style="background: var(--ok-soft); border: 1px solid var(--ok-bd); color: var(--ok);"
+                  >
+                    ● Steam CEF подключён (:{steamClient.cdp_port}) · вкладок магазина: {steamClient.runtime?.attached_tabs ?? 0}
+                  </span>
+                  {#if steamClient.runtime?.browser_version}
+                    <span
+                      class="px-2 py-1 rounded-md font-mono"
+                      style="background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);"
+                    >
+                      {steamClient.runtime.browser_version}
+                    </span>
+                  {/if}
+                {:else if steamClient.runtime?.port_conflict}
+                  <span
+                    class="px-2.5 py-1 rounded-md font-mono font-semibold tabular"
+                    style="background: var(--rose-soft); border: 1px solid var(--rose-bd); color: var(--rose);"
+                  >
+                    ✕ Порт {steamClient.cdp_port} занят другим процессом
+                  </span>
+                {:else}
+                  <span
+                    class="px-2.5 py-1 rounded-md font-mono font-semibold tabular"
+                    style="background: var(--amber-soft); border: 1px solid var(--amber-bd); color: var(--amber);"
+                  >
+                    ○ Ожидание Steam на свободном порту 127.0.0.1:{steamClient.cdp_port}
+                  </span>
+                {/if}
+              {/if}
+            </div>
+
+            {#if steamClient.enabled && !steamClient.runtime?.cdp_reachable}
+              <div
+                class="text-xs px-3 py-2.5 rounded-lg flex flex-wrap items-center justify-between gap-3"
+                style="background: var(--surface-2); border: 1px solid var(--border); color: var(--muted);"
+              >
+                <div class="max-w-2xl leading-relaxed">
+                  {#if steamClient.runtime?.last_error}
+                    <div style="color: var(--fg)" class="font-medium">{steamClient.runtime.last_error}</div>
+                  {/if}
+                  <div>
+                    Дефолтный порт Steam (<code>8080</code>) почти всегда занят другими программами, поэтому SDH выделяет чистый свободный порт <strong class="font-mono tabular" style="color: var(--fg)">{steamClient.cdp_port}</strong> и прописывает <code>-devtools-port {steamClient.cdp_port}</code> в ярлык Steam. Нажмите кнопку справа для мягкого перезапуска Steam на этом порту.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="ed-btn ed-btn-primary text-xs shrink-0"
+                  disabled={steamRestartBusy || steamBusy}
+                  onclick={restartSteamWithBridge}
+                >
+                  {steamRestartBusy
+                    ? '⏳ Перезапускаем Steam…'
+                    : `⚡ Перезапустить Steam на порту ${steamClient.cdp_port}`}
+                </button>
+              </div>
+            {/if}
+
+            {#if steamClient.enabled && steamClient.runtime?.last_injected_app}
+              <div class="text-xs" style="color: var(--muted)">
+                Последняя открытая карточка в клиенте Steam:
+                <strong style="color: var(--fg)">{steamClient.runtime.last_injected_app}</strong>
+              </div>
+            {/if}
+
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label class="inline-flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={steamClient.auto_search_fast}
+                  disabled={steamBusy}
+                  onchange={(e) =>
+                    updateSteamClientIntegration(
+                      { auto_search_fast: e.currentTarget.checked },
+                      e.currentTarget.checked
+                        ? 'Автопоиск в клиенте Steam включён'
+                        : 'Автопоиск в клиенте Steam выключен'
+                    )}
+                />
+                <span>Автоматически запускать быстрый поиск (без ИИ), если игры ещё нет в кэше</span>
+              </label>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <label class="inline-flex items-center gap-1.5 text-xs" style="color: var(--muted)">
+                  <span>Порт CEF:</span>
+                  <input
+                    type="number"
+                    min="1024"
+                    max="65535"
+                    class="ed-input font-mono text-xs w-24 py-1 px-2 tabular"
+                    bind:value={steamPortDraft}
+                    onchange={() => {
+                      const p = Number(steamPortDraft);
+                      if (Number.isInteger(p) && p >= 1024 && p <= 65535 && p !== steamClient.cdp_port) {
+                        updateSteamClientIntegration({ cdp_port: p }, `Порт CEF обновлён: ${p}`);
+                      } else {
+                        steamPortDraft = steamClient.cdp_port || 28765;
+                      }
+                    }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  class="ed-btn text-xs"
+                  disabled={steamBusy}
+                  title="Автоматически подобрать гарантированно свободный локальный порт"
+                  onclick={() =>
+                    updateSteamClientIntegration(
+                      {
+                        pick_free_port: true,
+                        configure_cef_flag: steamClient.cef_flag?.cef_flag_present ? true : undefined,
+                      },
+                      'Подобран свободный порт для Steam CEF'
+                    )}
+                >
+                  Автовыбор порта
+                </button>
+
+                <button
+                  type="button"
+                  class="ed-btn text-xs"
+                  disabled={steamBusy}
+                  onclick={() => loadSteamClientSettings()}
+                >
+                  ↻ Статус
+                </button>
+
+                {#if steamClient.cef_flag?.steam_detected && (!steamClient.cef_flag?.cef_flag_present || !steamClient.cef_flag?.launcher_configured)}
+                  <button
+                    type="button"
+                    class="ed-btn ed-btn-soft text-xs"
+                    disabled={steamBusy}
+                    onclick={() =>
+                      updateSteamClientIntegration(
+                        { configure_cef_flag: true },
+                        `Флаг CEF и ярлык Steam (порт ${steamClient.cdp_port}) настроены`
+                      )}
+                  >
+                    Настроить ярлык и флаг Steam
+                  </button>
+                {:else if steamClient.cef_flag?.cef_flag_present || steamClient.cef_flag?.launcher_configured}
+                  <button
+                    type="button"
+                    class="ed-btn ed-btn-rose text-xs"
+                    disabled={steamBusy}
+                    title="Выключает интеграцию, удаляет .cef-enable-remote-debugging и очищает локальный ярлык steam.desktop"
+                    onclick={() =>
+                      updateSteamClientIntegration(
+                        { enabled: false, configure_cef_flag: false },
+                        'Интеграция выключена, флаг CEF и переопределение ярлыка Steam удалены'
+                      )}
+                  >
+                    Удалить из Steam
+                  </button>
+                {/if}
+              </div>
+            </div>
           </section>
 
           <section class="xl:col-span-12 ed-card p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">

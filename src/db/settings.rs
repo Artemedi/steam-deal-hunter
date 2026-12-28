@@ -398,6 +398,109 @@ pub struct ExtensionSettings {
     pub token: String,
 }
 
+/// Steam Desktop Client CEF/CDP integration settings.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct SteamClientSettings {
+    pub enabled: bool,
+    pub cdp_port: u16,
+    pub auto_search_fast: bool,
+}
+
+/// Default dedicated loopback port for Steam CEF debugging (avoids crowded port 8080).
+pub const DEFAULT_STEAM_CDP_PORT: u16 = 28765;
+
+impl Default for SteamClientSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            cdp_port: DEFAULT_STEAM_CDP_PORT,
+            auto_search_fast: false,
+        }
+    }
+}
+
+pub(crate) fn clamp_cdp_port(port: u16) -> u16 {
+    if port < 1024 {
+        DEFAULT_STEAM_CDP_PORT
+    } else {
+        port
+    }
+}
+
+impl Database {
+    /// Return current Steam Desktop Client CDP integration settings.
+    pub fn get_steam_client_settings(&self) -> SteamClientSettings {
+        let Ok(conn) = self.lock_conn() else {
+            return SteamClientSettings::default();
+        };
+        let get_str = |key: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+        };
+        let enabled = get_str("steam_client_enabled").as_deref() == Some("1");
+        let cdp_port = get_str("steam_cdp_port")
+            .and_then(|s| s.trim().parse::<u16>().ok())
+            .map(clamp_cdp_port)
+            .unwrap_or(DEFAULT_STEAM_CDP_PORT);
+        let auto_search_fast = get_str("steam_auto_search_fast").as_deref() == Some("1");
+        SteamClientSettings {
+            enabled,
+            cdp_port,
+            auto_search_fast,
+        }
+    }
+
+    /// Persist Steam Desktop Client CDP integration settings atomically.
+    pub fn update_steam_client_settings(
+        &self,
+        enabled: Option<bool>,
+        cdp_port: Option<u16>,
+        auto_search_fast: Option<bool>,
+    ) -> Result<SteamClientSettings, String> {
+        let cur = self.get_steam_client_settings();
+        let next = SteamClientSettings {
+            enabled: enabled.unwrap_or(cur.enabled),
+            cdp_port: cdp_port.map(clamp_cdp_port).unwrap_or(cur.cdp_port),
+            auto_search_fast: auto_search_fast.unwrap_or(cur.auto_search_fast),
+        };
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (k, v) in [
+            (
+                "steam_client_enabled",
+                if next.enabled {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
+                },
+            ),
+            ("steam_cdp_port", next.cdp_port.to_string()),
+            (
+                "steam_auto_search_fast",
+                if next.auto_search_fast {
+                    "1".to_string()
+                } else {
+                    "0".to_string()
+                },
+            ),
+        ] {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                params![k, v],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(next)
+    }
+}
+
 /// Generate a cryptographically secure 256-bit hex pairing token using OS CSPRNG.
 pub fn generate_ext_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
