@@ -13,6 +13,7 @@ use steam_deal_hunter::api::slugify_store_id;
 use steam_deal_hunter::collectors::base::{
     detect_antibot_challenge, parse_discount, parse_price_and_currency,
 };
+use steam_deal_hunter::collectors::builtins::parse_igrovoy_rt_rsc_products;
 use steam_deal_hunter::collectors::custom_store::{parse_custom_html, parse_custom_json};
 use steam_deal_hunter::collectors::page_reader::{
     distill_html_for_llm, infer_url_template_and_query,
@@ -27,7 +28,7 @@ use steam_deal_hunter::matchers::llm::{extract_json_obj, parse_retry_after};
 use steam_deal_hunter::matchers::normalize::{canonicalize_search_query, normalize_game_title};
 use steam_deal_hunter::matchers::rules::{
     evaluate_offer_deterministic, hard_prefilter_offer, is_offer_compatible_with_account,
-    is_region_compatible, needs_llm_review,
+    is_region_compatible, needs_llm_review, non_steam_body_line_re,
 };
 use steam_deal_hunter::matchers::soa_scorer::{
     fuzz_ratio, fuzz_token_set_ratio, fuzz_token_sort_ratio, SoaOfferBatch,
@@ -1228,4 +1229,102 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         "https://igrovoy.rt.ru/catalog/games/103552/card-god-of-war-ragnarok-steam",
     );
     assert!(evaluate_offer_deterministic("God of War Ragnarök", &gow_r, Some(false)).is_valid_steam_game);
+
+    // 14. igrovoy.rt.ru Next.js RSC payload extraction (launcher vs Steam vs CIS_NO_RU)
+    let rsc_inner = r#"1:{"catalog":{"products":[{"mcardId":100586,"markers":{"is_launcher":true},"system_activations":[],"regions":[]},{"mcardId":100720,"markers":{"is_launcher":false},"system_activations":[{"name":"Steam"}],"regions":[{"name":"Россия","ref_id":"ru"},{"name":"СНГ","ref_id":"sng"}]},{"mcardId":104085,"markers":{"is_launcher":false},"system_activations":[{"name":"Steam"}],"regions":[{"name":"Азербайджан","ref_id":"az"},{"name":"Казахстан","ref_id":"kz"},{"name":"Украина","ref_id":"ua"}]},{"mcardId":110861,"markers":{"is_launcher":false},"system_activations":[{"name":"Steam"}],"regions":[{"name":"СНГ","ref_id":"sng"}]}]}}"#;
+    let rsc_literal = serde_json::to_string(rsc_inner).unwrap();
+    let html_rsc = format!(r#"<script>self.__next_f.push([1,{rsc_literal}])</script>"#);
+    let parsed_rsc = parse_igrovoy_rt_rsc_products(&html_rsc);
+
+    let (p_likho, r_likho) = parsed_rsc.get("100586").unwrap();
+    assert_eq!(p_likho.as_deref(), Some("Лаунчер Ростелеком"));
+    assert!(r_likho.is_none());
+    let likho_offer = mk(
+        "igrovoy_rt",
+        "Лихо одноглазое",
+        "Ростелеком Игры. Платформа (по карточке): Лаунчер Ростелеком.",
+        "https://igrovoy.rt.ru/catalog/games/100586/likho",
+    );
+    let likho_det = evaluate_offer_deterministic("As One We Survive", &likho_offer, Some(false));
+    assert!(!likho_det.is_valid_steam_game);
+    assert!(likho_det.reason.starts_with("wrong_platform:"));
+    assert!(!needs_llm_review("As One We Survive", &likho_offer, &likho_det, None));
+
+    let struny_offer = mk(
+        "igrovoy_rt",
+        "Струны судьбы XI: Волшебный сон",
+        "Ростелеком Игры. Платформа (по карточке): Лаунчер Ростелеком.",
+        "https://igrovoy.rt.ru/catalog/games/100766/stringsoffatemagicdream",
+    );
+    let struny_det =
+        evaluate_offer_deterministic("Струны судьбы XI: Волшебный сон", &struny_offer, Some(false));
+    assert!(!struny_det.is_valid_steam_game);
+    assert!(struny_det.reason.starts_with("wrong_platform:"));
+    assert!(!needs_llm_review("Струны судьбы XI: Волшебный сон", &struny_offer, &struny_det, None));
+
+    let (p_ash, r_ash) = parsed_rsc.get("100720").unwrap();
+    assert_eq!(p_ash.as_deref(), Some("Steam"));
+    assert_eq!(
+        r_ash.as_deref(),
+        Some("Регион активации: Россия и СНГ (RU+CIS).")
+    );
+    let ash_offer = mk(
+        "igrovoy_rt",
+        "Of Ash and Steel",
+        "Ростелеком Игры. Платформа (по карточке): Steam. Регион активации: Россия и СНГ (RU+CIS).",
+        "https://igrovoy.rt.ru/catalog/games/100720/ofashandsteel",
+    );
+    let ash_det = evaluate_offer_deterministic("Of Ash and Steel", &ash_offer, Some(false));
+    assert!(ash_det.is_valid_steam_game);
+    assert_eq!(ash_det.region_tag, "RU_CIS");
+
+    let (p_ctrl, r_ctrl) = parsed_rsc.get("104085").unwrap();
+    assert_eq!(p_ctrl.as_deref(), Some("Steam"));
+    assert_eq!(
+        r_ctrl.as_deref(),
+        Some("Регион активации: СНГ кроме РФ (без РФ).")
+    );
+    let ctrl_offer = mk(
+        "igrovoy_rt",
+        "Control Resonant",
+        "Ростелеком Игры. Платформа (по карточке): Steam. Регион активации: СНГ кроме РФ (без РФ).",
+        "https://igrovoy.rt.ru/catalog/games/104085/card-control-resonant-steam",
+    );
+    let ctrl_det = evaluate_offer_deterministic("CONTROL Resonant", &ctrl_offer, Some(false));
+    assert!(ctrl_det.is_valid_steam_game);
+    assert_eq!(ctrl_det.region_tag, "CIS_NO_RU");
+    let acc_ru = SteamAccount {
+        id: Some(1),
+        name: "RU".into(),
+        region: "RU".into(),
+        currency: "RUB".into(),
+        allow_gifts: true,
+        allow_keys: true,
+        steam_profile_url: String::new(),
+        steam_id64: String::new(),
+        owned_games_count: 0,
+        library_synced_at: None,
+        notes: String::new(),
+        is_default: true,
+    };
+    let acc_kz = SteamAccount {
+        id: Some(2),
+        name: "KZ".into(),
+        region: "KZ".into(),
+        currency: "KZT".into(),
+        ..acc_ru.clone()
+    };
+    assert!(!is_offer_compatible_with_account(&acc_ru, &ctrl_det, false, Some(&ctrl_offer)));
+    assert!(is_offer_compatible_with_account(&acc_kz, &ctrl_det, false, Some(&ctrl_offer)));
+
+    let (_, r_exp) = parsed_rsc.get("110861").unwrap();
+    assert_eq!(
+        r_exp.as_deref(),
+        Some("Регион активации: СНГ кроме РФ (без РФ).")
+    );
+
+    assert!(non_steam_body_line_re()
+        .is_match("Ростелеком Игры. Платформа (по карточке): Xbox Live."));
+    assert!(non_steam_body_line_re()
+        .is_match("Ростелеком Игры. Платформа (по карточке): Лаунчер Ростелеком."));
 }

@@ -52,6 +52,164 @@ fn join_url(base: &str, href: &str) -> String {
         .unwrap_or_else(|_| href.to_string())
 }
 
+/// Extract per-`mcardId` platform and region metadata from `igrovoy.rt.ru` Next.js RSC payload.
+///
+/// Returns `mcard_id -> (platform_override, region_sentence)`.
+pub fn parse_igrovoy_rt_rsc_products(
+    body: &str,
+) -> HashMap<String, (Option<String>, Option<String>)> {
+    static NEXT_F_RE: OnceLock<Regex> = OnceLock::new();
+    const CIS_NAMES: &[&str] = &[
+        "снг",
+        "казахстан",
+        "украина",
+        "беларусь",
+        "белоруссия",
+        "армения",
+        "азербайджан",
+        "узбекистан",
+        "кыргызстан",
+        "киргизия",
+        "грузия",
+        "молдова",
+        "таджикистан",
+        "туркменистан",
+    ];
+    const CIS_REFS: &[&str] = &[
+        "sng", "kz", "ua", "by", "am", "az", "uz", "kg", "ge", "md", "tj", "tm",
+    ];
+
+    let mut out = HashMap::new();
+    let re = NEXT_F_RE
+        .get_or_init(|| Regex::new(r#"self\.__next_f\.push\(\[1,("(?:\\.|[^"\\])*")\]\)"#).unwrap());
+    let mut rsc = String::new();
+    for cap in re.captures_iter(body) {
+        if let Ok(decoded) = serde_json::from_str::<String>(&cap[1]) {
+            rsc.push_str(&decoded);
+        }
+    }
+    if rsc.is_empty() {
+        return out;
+    }
+
+    const MARKER: &str = r#""catalog":{"products":["#;
+    let mut search_from = 0usize;
+    while let Some(rel) = rsc[search_from..].find(MARKER) {
+        let arr_start = search_from + rel + MARKER.len() - 1;
+        search_from = arr_start + 1;
+        let Some(Ok(Value::Array(products))) =
+            serde_json::Deserializer::from_str(&rsc[arr_start..])
+                .into_iter::<Value>()
+                .next()
+        else {
+            continue;
+        };
+
+        for p in products {
+            let id = p
+                .get("mcardId")
+                .or_else(|| p.get("mcard_id"))
+                .or_else(|| p.get("card_id"))
+                .and_then(|v| {
+                    v.as_i64()
+                        .map(|n| n.to_string())
+                        .or_else(|| v.as_str().map(str::to_string))
+                });
+            let Some(id) = id else {
+                continue;
+            };
+
+            let is_launcher = p
+                .pointer("/markers/is_launcher")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut acts: Vec<String> = Vec::new();
+            if let Some(arr) = p.get("system_activations").and_then(Value::as_array) {
+                for a in arr {
+                    if let Some(name) = a
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !acts.iter().any(|x| x.eq_ignore_ascii_case(name)) {
+                            acts.push(name.to_string());
+                        }
+                    }
+                }
+            }
+            let platform_override = if is_launcher {
+                Some("Лаунчер Ростелеком".to_string())
+            } else if !acts.is_empty() {
+                if acts.iter().any(|a| a.eq_ignore_ascii_case("steam")) {
+                    Some("Steam".to_string())
+                } else {
+                    Some(acts.join(", "))
+                }
+            } else {
+                None
+            };
+
+            let region_sentence =
+                p.get("regions")
+                    .and_then(Value::as_array)
+                    .filter(|r| !r.is_empty())
+                    .map(|regs| {
+                        let mut has_ru = false;
+                        let mut has_ww = false;
+                        let mut has_cis = false;
+                        for r in regs {
+                            let name = r
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_lowercase();
+                            let ref_id = r
+                                .get("ref_id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .trim()
+                                .to_lowercase();
+                            if name == "россия" || ref_id == "ru" {
+                                has_ru = true;
+                            }
+                            if name == "весь мир" || ref_id == "ww" {
+                                has_ww = true;
+                            }
+                            if CIS_NAMES.contains(&name.as_str())
+                                || CIS_REFS.contains(&ref_id.as_str())
+                            {
+                                has_cis = true;
+                            }
+                        }
+                        match (has_ww, has_ru, has_cis) {
+                            (true, true, _) => {
+                                "Регион активации: Весь мир (Global, Россия).".to_string()
+                            }
+                            (true, false, _) => {
+                                "Регион активации: Global кроме РФ (без РФ).".to_string()
+                            }
+                            (false, true, true) => {
+                                "Регион активации: Россия и СНГ (RU+CIS).".to_string()
+                            }
+                            (false, true, false) => {
+                                "Регион активации: только для России (RU ONLY).".to_string()
+                            }
+                            (false, false, true) => {
+                                "Регион активации: СНГ кроме РФ (без РФ).".to_string()
+                            }
+                            (false, false, false) => "Регион активации: ONLY EUROPA.".to_string(),
+                        }
+                    });
+
+            out.insert(id, (platform_override, region_sentence));
+        }
+    }
+
+    out
+}
+
 /// Collect offers from `igrovoy.rt.ru`.
 pub async fn collect_igrovoy_rt(query: &str, store: &StoreConfig) -> (Vec<Offer>, StoreRunMeta) {
     static ID_RE: OnceLock<Regex> = OnceLock::new();
@@ -115,6 +273,7 @@ pub async fn collect_igrovoy_rt(query: &str, store: &StoreConfig) -> (Vec<Offer>
         );
     }
 
+    let rsc_meta = parse_igrovoy_rt_rsc_products(&body);
     let doc = Html::parse_document(&body);
     let sel_card = Selector::parse("[class*='productCardWrapper']").unwrap();
     let sel_link = Selector::parse("a[href^='/catalog/games/']").unwrap();
@@ -198,10 +357,23 @@ pub async fn collect_igrovoy_rt(query: &str, store: &StoreConfig) -> (Vec<Offer>
                     .unwrap_or("x")
                     .to_string()
             });
+        let (rsc_plat, rsc_reg) = rsc_meta
+            .get(&item_id)
+            .cloned()
+            .unwrap_or((None, None));
+        let effective_plat = rsc_plat.or_else(|| plat_hint.map(str::to_string));
         let mut raw_meta = HashMap::new();
         raw_meta.insert("href".into(), Value::String(href.to_string()));
-        if let Some(ph) = plat_hint {
-            raw_meta.insert("slug_platform_hint".into(), Value::String(ph.to_string()));
+        if let Some(ref ph) = effective_plat {
+            raw_meta.insert("slug_platform_hint".into(), Value::String(ph.clone()));
+        }
+        let mut description = format!(
+            "Ростелеком Игры. Платформа (по карточке): {}.",
+            effective_plat.as_deref().unwrap_or("неизвестно")
+        );
+        if let Some(reg_s) = rsc_reg {
+            description.push(' ');
+            description.push_str(&reg_s);
         }
         offers.push(
             Offer {
@@ -210,10 +382,7 @@ pub async fn collect_igrovoy_rt(query: &str, store: &StoreConfig) -> (Vec<Offer>
                 source: store.id.clone(),
                 source_name: store.name.clone(),
                 title,
-                description: format!(
-                    "Ростелеком Игры. Платформа (по карточке): {}.",
-                    plat_hint.unwrap_or("неизвестно")
-                ),
+                description,
                 price_rub,
                 native_price: price_rub,
                 native_currency: "RUB".into(),

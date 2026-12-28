@@ -54,8 +54,11 @@ pub fn non_steam_body_line_re() -> &'static Regex {
     RE.get_or_init(|| {
         Regex::new(concat!(
             r"(?i)(?:платформа|platform|активация(?:\s+ключа)?(?:\s+на\s+сайте)?|launcher|лаунчер|сервис)",
-            r"\s*[:\-—]?\s*(?:пк\s+|pc\s+)?(?:gog(?:\.com)?|epic\s*games?|rockstar|social\s*club|",
-            r"ubisoft|uplay|ea\s*app|origin|battle\.?net|vk\s*play|microsoft\s*store|xbox|ps[45]|playstation|nintendo)"
+            r"(?:\s*\([^)\n]{1,30}\))?\s*[:\-—]?\s*(?:пк\s+|pc\s+)?",
+            r"(?:gog(?:\.com)?|epic\s*games?|rockstar|social\s*club|",
+            r"ubisoft|uplay|ea\s*app|origin|battle\.?net|vk\s*play|",
+            r"лаунчер\s*ростелеком|ростелеком\s*лаунчер|игр[ыа]?\s*ростелеком\s*лаунчер|",
+            r"microsoft\s*store|xbox|ps[45]|playstation|nintendo)"
         ))
         .unwrap()
     })
@@ -1016,6 +1019,27 @@ pub fn evaluate_offer_deterministic(
         .or_else(|| offer.raw_meta.get("slug"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    if let Some(m) = non_steam_body_line_re().find(&clean_desc) {
+        if !steam_positive_re().is_match(title) {
+            let snip: String = m.as_str().chars().take(30).collect();
+            return reject_verdict(
+                &offer.offer_id,
+                "deterministic",
+                "other",
+                "other",
+                format!("wrong_platform:{snip}"),
+            );
+        }
+    }
+    if account_body_re().is_match(&offer.description) || account_body_re().is_match(&clean_desc) {
+        return reject_verdict(
+            &offer.offer_id,
+            "deterministic",
+            "account_offline",
+            "other",
+            "body_account_or_region_swap".into(),
+        );
+    }
     let is_dlc_target = allow_dlc.unwrap_or_else(|| query_targets_dlc(query));
 
     let qc = core_title(query);
@@ -1138,27 +1162,6 @@ pub fn evaluate_offer_deterministic(
                 "missing_query_subtitle".into(),
             );
         }
-    }
-    if let Some(m) = non_steam_body_line_re().find(&clean_desc) {
-        if !steam_positive_re().is_match(title) {
-            let snip: String = m.as_str().chars().take(30).collect();
-            return reject_verdict(
-                &offer.offer_id,
-                "deterministic",
-                "other",
-                "other",
-                format!("wrong_platform:{snip}"),
-            );
-        }
-    }
-    if account_body_re().is_match(&offer.description) || account_body_re().is_match(&clean_desc) {
-        return reject_verdict(
-            &offer.offer_id,
-            "deterministic",
-            "account_offline",
-            "other",
-            "body_account_or_region_swap".into(),
-        );
     }
     if strict_non_game_addon_re().is_match(title) && !strict_non_game_addon_re().is_match(query) {
         return reject_verdict(
