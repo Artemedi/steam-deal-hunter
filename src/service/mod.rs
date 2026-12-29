@@ -457,12 +457,13 @@ impl DealHunterService {
         );
 
         let (rates, fx_source) = self.fx.get_rates().await;
+        let baseline_region = self.effective_baseline_region(&active_account);
         let mut handles = Vec::new();
         for st in selected_stores {
             let svc = self.clone();
             let q = query.clone();
             let r = rates.clone();
-            let reg = active_account.region.clone();
+            let reg = baseline_region.clone();
             handles.push(tokio::spawn(async move {
                 svc.run_store_for_region(&q, &st, &r, &reg).await
             }));
@@ -516,7 +517,7 @@ impl DealHunterService {
                     o.raw_meta.get("steam_item_type").and_then(Value::as_str) == Some("dlc")
                 }));
 
-        let acc_cc = account_region_to_cc(&active_account.region);
+        let acc_cc = account_region_to_cc(&baseline_region);
         let available_steam: Vec<&SteamRegionalPrice> = steam_regional
             .iter()
             .filter(|r| r.available && r.price_rub.is_some())
@@ -1057,6 +1058,11 @@ impl DealHunterService {
         let mut rejected_offers = Vec::new();
 
         let q_core_exact = crate::matchers::normalize::core_title(&query);
+        let match_pool: Vec<SteamAccount> = accounts
+            .iter()
+            .filter(|a| !a.is_friend || a.id == active_account.id)
+            .cloned()
+            .collect();
         for o in dedup_offers.into_iter().chain(steam_official_offers) {
             let mut v = verdict_map.remove(&o.offer_id).unwrap_or(OfferVerdict {
                 offer_id: o.offer_id.clone(),
@@ -1090,7 +1096,7 @@ impl DealHunterService {
                 && !dlc_only_re().is_match(&o.title);
             let effective_allow_dlc = is_dlc_query || exact_dlc_match;
             v.matched_accounts =
-                find_matching_accounts(&accounts, &v, effective_allow_dlc, Some(&o));
+                find_matching_accounts(&match_pool, &v, effective_allow_dlc, Some(&o));
             let compat = is_offer_compatible_with_account(
                 &active_account,
                 &v,
@@ -1397,12 +1403,17 @@ impl DealHunterService {
             _ => (None, None),
         };
 
-        let owned_on_accounts = self.db.find_owned_accounts(steam_app_id, &query);
+        let all_owned = self.db.find_owned_accounts(steam_app_id, &query);
+        let (owned_on_friends, owned_on_accounts): (Vec<_>, Vec<_>) =
+            all_owned.into_iter().partition(|o| o.is_friend);
+        let wishlisted_by_friends = self.db.find_wishlisted_by_friends(steam_app_id, &query);
         let mut response = SearchResponse {
             search_id: None,
             query: display_query,
             steam_app_id,
             owned_on_accounts,
+            owned_on_friends,
+            wishlisted_by_friends,
             steam_baseline,
             steam_historical_low,
             account: active_account,

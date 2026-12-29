@@ -38,6 +38,7 @@ export const REGION_TO_CURRENCY = {
   US: 'USD',
   EU: 'EUR',
   CH: 'CHF',
+  UNKNOWN: 'USD',
   GLOBAL: 'USD',
 };
 
@@ -51,7 +52,8 @@ export const REGION_LABELS = {
   US: 'США',
   EU: 'Еврозона (витрина Германии)',
   CH: 'Швейцария',
-  GLOBAL: 'Global',
+  UNKNOWN: 'Неизвестен (только Global)',
+  GLOBAL: 'Global (все регионы)',
   RU_CIS: 'РФ + СНГ',
   RU_ONLY: 'Только РФ',
   CIS_NO_RU: 'СНГ без РФ',

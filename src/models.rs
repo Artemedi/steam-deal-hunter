@@ -238,6 +238,20 @@ pub struct OwnedOnAccount {
     pub account_region: String,
     #[serde(default = "default_app_id_match")]
     pub matched_by: String,
+    #[serde(default)]
+    pub is_friend: bool,
+}
+
+/// Friend profile that has the searched game in its imported wishlist.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FriendWishlistHit {
+    pub account_id: i64,
+    pub account_name: String,
+    pub account_region: String,
+    #[serde(default)]
+    pub profile_country: String,
+    #[serde(default)]
+    pub already_owned: bool,
 }
 
 /// User Steam account profile.
@@ -266,6 +280,10 @@ pub struct SteamAccount {
     pub notes: String,
     #[serde(default)]
     pub is_default: bool,
+    #[serde(default)]
+    pub is_friend: bool,
+    #[serde(default)]
+    pub profile_country: String,
 }
 
 /// Storefront connector configuration (built-in or custom HTML/JSON).
@@ -593,6 +611,10 @@ pub struct SearchResponse {
     pub steam_app_id: Option<i64>,
     #[serde(default)]
     pub owned_on_accounts: Vec<OwnedOnAccount>,
+    #[serde(default)]
+    pub owned_on_friends: Vec<OwnedOnAccount>,
+    #[serde(default)]
+    pub wishlisted_by_friends: Vec<FriendWishlistHit>,
     #[serde(default)]
     pub steam_baseline: Option<SteamBaseline>,
     #[serde(default)]

@@ -172,6 +172,8 @@ impl Database {
                     "steam_profile_url": a.steam_profile_url,
                     "notes": a.notes,
                     "is_default": a.is_default,
+                    "is_friend": a.is_friend,
+                    "profile_country": a.profile_country,
                 })
             })
             .collect();
@@ -421,7 +423,8 @@ impl Database {
             upsert_store_conn(&tx, st)?;
         }
         for acc in &validated_accounts {
-            if acc.is_default {
+            let is_default = acc.is_default && !acc.is_friend;
+            if is_default {
                 let _ = tx.execute("UPDATE steam_accounts SET is_default = 0", []);
             }
             let prev: Option<(i64, String)> = tx
@@ -437,8 +440,8 @@ impl Database {
                 if new_url != prev_url.trim() {
                     tx.execute(
                         "UPDATE steam_accounts SET name=?1, region=?2, currency=?3, allow_gifts=?4, allow_keys=?5,
-                         steam_profile_url=?6, steam_id64='', library_synced_at=NULL, notes=?7, is_default=?8 WHERE id=?9",
-                        params![acc.name.trim(), &acc.region, &acc.currency, i64::from(acc.allow_gifts), i64::from(acc.allow_keys), new_url, acc.notes.trim(), i64::from(acc.is_default), aid],
+                         steam_profile_url=?6, steam_id64='', profile_country=?7, library_synced_at=NULL, notes=?8, is_default=?9, is_friend=?10 WHERE id=?11",
+                        params![acc.name.trim(), &acc.region, &acc.currency, i64::from(acc.allow_gifts), i64::from(acc.allow_keys), new_url, acc.profile_country.trim().to_ascii_uppercase(), acc.notes.trim(), i64::from(is_default), i64::from(acc.is_friend), aid],
                     )
                     .map_err(|e| e.to_string())?;
                     tx.execute(
@@ -449,16 +452,16 @@ impl Database {
                 } else {
                     tx.execute(
                         "UPDATE steam_accounts SET name=?1, region=?2, currency=?3, allow_gifts=?4, allow_keys=?5,
-                         steam_profile_url=?6, notes=?7, is_default=?8 WHERE id=?9",
-                        params![acc.name.trim(), &acc.region, &acc.currency, i64::from(acc.allow_gifts), i64::from(acc.allow_keys), new_url, acc.notes.trim(), i64::from(acc.is_default), aid],
+                         steam_profile_url=?6, profile_country=?7, notes=?8, is_default=?9, is_friend=?10 WHERE id=?11",
+                        params![acc.name.trim(), &acc.region, &acc.currency, i64::from(acc.allow_gifts), i64::from(acc.allow_keys), new_url, acc.profile_country.trim().to_ascii_uppercase(), acc.notes.trim(), i64::from(is_default), i64::from(acc.is_friend), aid],
                     )
                     .map_err(|e| e.to_string())?;
                 }
             } else {
                 tx.execute(
-                    "INSERT INTO steam_accounts (name, region, currency, allow_gifts, allow_keys, steam_profile_url, notes, is_default)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-                    params![acc.name.trim(), &acc.region, &acc.currency, i64::from(acc.allow_gifts), i64::from(acc.allow_keys), acc.steam_profile_url.trim(), acc.notes.trim(), i64::from(acc.is_default)],
+                    "INSERT INTO steam_accounts (name, region, currency, allow_gifts, allow_keys, steam_profile_url, notes, is_default, is_friend, profile_country)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    params![acc.name.trim(), &acc.region, &acc.currency, i64::from(acc.allow_gifts), i64::from(acc.allow_keys), acc.steam_profile_url.trim(), acc.notes.trim(), i64::from(is_default), i64::from(acc.is_friend), acc.profile_country.trim().to_ascii_uppercase()],
                 )
                 .map_err(|e| e.to_string())?;
             }

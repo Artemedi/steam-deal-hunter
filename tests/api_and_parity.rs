@@ -237,6 +237,8 @@ fn test_history_limit_trim_and_steam_wishlist_reimport() {
             query: format!("Game {i}"),
             steam_app_id: None,
             owned_on_accounts: Vec::new(),
+            owned_on_friends: Vec::new(),
+            wishlisted_by_friends: Vec::new(),
             steam_baseline: None,
             steam_historical_low: None,
             account: acc.clone(),
@@ -889,4 +891,153 @@ async fn test_store_templates_crud_import_export_and_ssrf_guard() {
     let after = reset["templates"].as_array().unwrap();
     assert!(after.iter().any(|t| t["id"] == "gabestore"));
     assert!(after.iter().any(|t| t["id"] == "myshop"));
+}
+
+#[test]
+fn test_friend_accounts_owned_isolation_and_wishlist_hints() {
+    use steam_deal_hunter::db::accounts::OwnedGameEntry;
+    use steam_deal_hunter::db::wishlist::SteamWishlistEntry;
+    use steam_deal_hunter::models::SteamAccount;
+
+    let tmp = tempfile::Builder::new()
+        .prefix("sdh_friend_")
+        .tempdir()
+        .unwrap();
+    let db = Database::open(tmp.path().join("test.db")).unwrap();
+
+    let own = db.get_account(None);
+    let own_id = own.id.unwrap();
+    assert!(!own.is_friend);
+
+    // Creating a friend with is_default=true must force is_default=false
+    let friend = db
+        .create_account(&SteamAccount {
+            id: None,
+            name: "xutpuu2".into(),
+            region: "UNKNOWN".into(),
+            currency: "USD".into(),
+            allow_gifts: false,
+            allow_keys: true,
+            steam_profile_url: "https://steamcommunity.com/id/xutpuu2".into(),
+            steam_id64: String::new(),
+            owned_games_count: 0,
+            library_synced_at: None,
+            notes: String::new(),
+            is_default: true,
+            is_friend: true,
+            profile_country: "bg".into(),
+        })
+        .unwrap();
+    let friend_id = friend.id.unwrap();
+    assert!(friend.is_friend);
+    assert!(!friend.is_default);
+    assert_eq!(friend.profile_country, "BG");
+    assert_eq!(db.get_account(None).id, Some(own_id));
+
+    // Own account owns App 100; friend owns App 200
+    db.replace_owned_games(
+        own_id,
+        "76561198000000001",
+        &[OwnedGameEntry {
+            app_id: 100,
+            name: "Terraria".into(),
+            name_norm: "terraria".into(),
+        }],
+    )
+    .unwrap();
+    db.replace_owned_games(
+        friend_id,
+        "76561198000000002",
+        &[OwnedGameEntry {
+            app_id: 200,
+            name: "Hades".into(),
+            name_norm: "hades".into(),
+        }],
+    )
+    .unwrap();
+
+    // Friend wishlists both App 100 (owned by user, NOT friend) and App 200 (owned by friend)
+    db.upsert_wishlist_from_steam(
+        friend_id,
+        &[
+            SteamWishlistEntry {
+                app_id: 100,
+                name: "Terraria".into(),
+                steam_price_rub: Some(385.0),
+                steam_discount_pct: None,
+            },
+            SteamWishlistEntry {
+                app_id: 200,
+                name: "Hades".into(),
+                steam_price_rub: Some(880.0),
+                steam_discount_pct: None,
+            },
+        ],
+    )
+    .unwrap();
+    // User wishlists App 200 (owned by friend, NOT user)
+    db.upsert_wishlist_from_steam(
+        own_id,
+        &[SteamWishlistEntry {
+            app_id: 200,
+            name: "Hades".into(),
+            steam_price_rub: Some(880.0),
+            steam_discount_pct: None,
+        }],
+    )
+    .unwrap();
+
+    let wl = db.list_wishlist();
+    let friend_terraria = wl
+        .iter()
+        .find(|w| w.account_id == Some(friend_id) && w.steam_app_id == Some(100))
+        .unwrap();
+    assert!(
+        friend_terraria.owned_on_accounts.is_empty(),
+        "friend wishlist item must not be marked owned just because user owns it"
+    );
+
+    let friend_hades = wl
+        .iter()
+        .find(|w| w.account_id == Some(friend_id) && w.steam_app_id == Some(200))
+        .unwrap();
+    assert_eq!(friend_hades.owned_on_accounts.len(), 1);
+    assert_eq!(friend_hades.owned_on_accounts[0].account_id, friend_id);
+
+    let own_hades = wl
+        .iter()
+        .find(|w| w.account_id == Some(own_id) && w.steam_app_id == Some(200))
+        .unwrap();
+    assert!(
+        own_hades.owned_on_accounts.is_empty(),
+        "user wishlist item must not be marked owned just because a friend owns it"
+    );
+
+    // Friend wishlist lookup for gift hints
+    let hits_100 = db.find_wishlisted_by_friends(Some(100), "Terraria");
+    assert_eq!(hits_100.len(), 1);
+    assert_eq!(hits_100[0].account_name, "xutpuu2");
+    assert_eq!(hits_100[0].profile_country, "BG");
+    assert!(!hits_100[0].already_owned);
+
+    let hits_200 = db.find_wishlisted_by_friends(Some(200), "Hades");
+    assert_eq!(hits_200.len(), 1);
+    assert!(hits_200[0].already_owned);
+
+    // Export/import round-trip preserves is_friend & profile_country
+    let exported = db.export_config(false);
+    let tmp2 = tempfile::Builder::new()
+        .prefix("sdh_friend_imp_")
+        .tempdir()
+        .unwrap();
+    let db2 = Database::open(tmp2.path().join("test2.db")).unwrap();
+    db2.import_config(&exported, false).unwrap();
+    let imp_friend = db2
+        .list_accounts()
+        .into_iter()
+        .find(|a| a.name == "xutpuu2")
+        .unwrap();
+    assert!(imp_friend.is_friend);
+    assert_eq!(imp_friend.region, "UNKNOWN");
+    assert_eq!(imp_friend.profile_country, "BG");
 }

@@ -152,10 +152,13 @@
     steam_id64: '',
     notes: '',
     is_default: false,
+    is_friend: false,
+    profile_country: '',
   };
   let accForm = $state({ ...EMPTY_ACC });
   let accBusyId = $state(null);
   let savingAccount = $state(false);
+  let probingProfiles = $state(false);
   let accNameError = $state('');
 
   // Store Modal State
@@ -190,8 +193,15 @@
   let savingSettings = $state(false);
 
   // ---------- Derived State ----------
+  let ownAccounts = $derived(accounts.filter((a) => !a.is_friend));
+  let friendAccounts = $derived(accounts.filter((a) => a.is_friend));
   let activeAccount = $derived(
-    accounts.find((a) => a.id === activeAccountId) || accounts.find((a) => a.is_default) || accounts[0] || null
+    accounts.find((a) => a.id === activeAccountId) ||
+      accounts.find((a) => !a.is_friend && a.is_default) ||
+      ownAccounts[0] ||
+      accounts.find((a) => a.is_default) ||
+      accounts[0] ||
+      null
   );
 
   let llmReady = $derived(
@@ -316,7 +326,10 @@
     let list = [...wishlist];
     if (wlAccountFilter !== 'all') {
       const aid = Number(wlAccountFilter);
-      list = list.filter((w) => w.account_id === aid || w.account_id === null);
+      const selectedAcc = accounts.find((a) => a.id === aid);
+      list = list.filter((w) =>
+        selectedAcc?.is_friend ? w.account_id === aid : w.account_id === aid || w.account_id === null
+      );
     }
     if (wlHideOwned) {
       list = list.filter((w) => !(w.owned_on_accounts && w.owned_on_accounts.length > 0));
@@ -772,6 +785,7 @@
       UA: ['RU_CIS', 'CIS_NO_RU', 'UA_ONLY', 'GLOBAL'],
       CIS: ['RU_CIS', 'CIS_NO_RU', 'KZ_ONLY', 'GLOBAL'],
       TR: ['TR_ONLY', 'GLOBAL'],
+      UNKNOWN: ['GLOBAL'],
     };
     return (map[accReg] || ['GLOBAL']).includes(r);
   }
@@ -1119,8 +1133,10 @@
         showToast('Аккаунт обновлён');
       } else {
         const created = await api('/api/accounts', { method: 'POST', body: accForm });
-        activeAccountId = created.id;
-        showToast('Аккаунт создан');
+        if (!created.is_friend) {
+          activeAccountId = created.id;
+        }
+        showToast(created.is_friend ? 'Профиль друга добавлен' : 'Аккаунт создан');
       }
       accounts = await api('/api/accounts');
       resetAccForm();
@@ -1166,6 +1182,24 @@
       showToast(err.message, 'err');
     } finally {
       accBusyId = null;
+    }
+  }
+
+  async function probeProfiles() {
+    if (probingProfiles) return;
+    probingProfiles = true;
+    try {
+      const res = await api('/api/accounts/probe-profiles', { method: 'POST' });
+      if (Array.isArray(res.accounts)) accounts = res.accounts;
+      if (!res.has_steam_api_key) {
+        showToast(`ID64 проверены (${res.checked ?? 0}), но для чтения страны профиля укажите Steam Web API Key в «5. Настройки».`);
+      } else {
+        showToast(`Проверено профилей: ${res.checked ?? 0} · указана страна у ${res.countries_found ?? 0}`);
+      }
+    } catch (err) {
+      showToast(err.message, 'err');
+    } finally {
+      probingProfiles = false;
     }
   }
 
@@ -1741,11 +1775,28 @@
               bind:value={activeAccountId}
               aria-label="Активный аккаунт Steam"
             >
-              {#each accounts as acc (acc.id)}
-                <option value={acc.id}>
-                  {acc.name} ({acc.region} · {acc.currency})
-                </option>
-              {/each}
+              {#if friendAccounts.length > 0}
+                <optgroup label="Мои аккаунты">
+                  {#each ownAccounts as acc (acc.id)}
+                    <option value={acc.id}>
+                      {acc.name} ({acc.region} · {acc.currency})
+                    </option>
+                  {/each}
+                </optgroup>
+                <optgroup label="Друзья (подарки)">
+                  {#each friendAccounts as acc (acc.id)}
+                    <option value={acc.id}>
+                      🎁 {acc.name} ({acc.region === 'UNKNOWN' ? 'Global-only' : acc.region})
+                    </option>
+                  {/each}
+                </optgroup>
+              {:else}
+                {#each accounts as acc (acc.id)}
+                  <option value={acc.id}>
+                    {acc.name} ({acc.region} · {acc.currency})
+                  </option>
+                {/each}
+              {/if}
             </select>
           </div>
         </header>
@@ -1873,6 +1924,27 @@
               {#if searchResult.steam_app_id}
                 <span class="font-mono" style="color: var(--muted)">AppID #{searchResult.steam_app_id}</span>
               {/if}
+            </div>
+          {/if}
+
+          {#if searchResult.account?.is_friend && searchResult.owned_on_friends?.some((o) => o.account_id === searchResult.account.id)}
+            <div class="ed-card p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs" style="border-color: var(--amber-bd); background: var(--amber-soft); color: var(--amber)">
+              <div class="font-semibold">
+                ⚠ У друга {searchResult.account.name} эта игра уже есть в библиотеке Steam — проверьте перед покупкой подарка!
+              </div>
+            </div>
+          {/if}
+
+          {#if searchResult.wishlisted_by_friends?.length}
+            <div class="ed-card p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs" style="border-color: var(--ok-bd); background: var(--ok-soft);">
+              <div class="font-semibold flex flex-wrap items-center gap-1.5">
+                <span style="color: var(--ok)">🎁 В вишлисте у друзей:</span>
+                {#each searchResult.wishlisted_by_friends as fh, idx (fh.account_id)}
+                  <span class="font-bold" style="color: var(--fg)">
+                    {idx > 0 ? ', ' : ''}{fh.account_name} ({fh.account_region === 'UNKNOWN' ? 'Global' : fh.account_region}{#if fh.profile_country && fh.profile_country !== fh.account_region} · профиль {fh.profile_country}{/if}{#if fh.already_owned} · уже есть!{/if})
+                  </span>
+                {/each}
+              </div>
             </div>
           {/if}
 
@@ -2352,9 +2424,24 @@
               <div class="flex flex-wrap items-center gap-2">
                 <select class="ed-input !py-1.5 text-xs" bind:value={wlAccountFilter}>
                   <option value="all">Все аккаунты ({wishlist.length})</option>
-                  {#each accounts as acc (acc.id)}
-                    <option value={String(acc.id)}>{acc.name} ({acc.region})</option>
-                  {/each}
+                  {#if friendAccounts.length > 0}
+                    <optgroup label="Мои аккаунты">
+                      {#each ownAccounts as acc (acc.id)}
+                        <option value={String(acc.id)}>{acc.name} ({acc.region})</option>
+                      {/each}
+                    </optgroup>
+                    <optgroup label="Друзья (подарки)">
+                      {#each friendAccounts as acc (acc.id)}
+                        <option value={String(acc.id)}>
+                          🎁 {acc.name} ({acc.region === 'UNKNOWN' ? 'Global-only' : acc.region})
+                        </option>
+                      {/each}
+                    </optgroup>
+                  {:else}
+                    {#each accounts as acc (acc.id)}
+                      <option value={String(acc.id)}>{acc.name} ({acc.region})</option>
+                    {/each}
+                  {/if}
                 </select>
 
                 <input
@@ -2679,9 +2766,20 @@
               Хранятся только локально в приложении — для фильтрации ключей по региону и чтения вашего публичного вишлиста/библиотеки Steam. В самом Steam ничего не регистрируется.
             </p>
           </div>
-          {#if accForm.id}
-            <button type="button" class="ed-btn text-xs" onclick={resetAccForm}>← Новый профиль</button>
-          {/if}
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="ed-btn text-xs"
+              disabled={probingProfiles}
+              onclick={probeProfiles}
+              title="Получить ID64 и страну из публичных профилей Steam (loccountrycode) одним пакетным запросом"
+            >
+              {probingProfiles ? '⏳ Проверка...' : '🔍 Проверить страны профилей'}
+            </button>
+            {#if accForm.id}
+              <button type="button" class="ed-btn text-xs" onclick={resetAccForm}>← Новый профиль</button>
+            {/if}
+          </div>
         </header>
 
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-4">
@@ -2693,9 +2791,16 @@
               >
                 <div class="flex flex-col gap-1.5">
                   <div class="flex items-center justify-between gap-2">
-                    <span class="font-bold text-sm">{acc.name}</span>
-                    <span class="font-mono text-xs px-2 py-0.5 rounded font-bold" style="background: var(--surface-2); color: var(--accent-text)">
-                      {acc.region} · {acc.currency}
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="font-bold text-sm truncate">{acc.name}</span>
+                      {#if acc.is_friend}
+                        <span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold shrink-0" style="background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-bd);">
+                          🎁 Друг
+                        </span>
+                      {/if}
+                    </div>
+                    <span class="font-mono text-xs px-2 py-0.5 rounded font-bold shrink-0" style="background: var(--surface-2); color: var(--accent-text)">
+                      {acc.region === 'UNKNOWN' ? 'Global-only' : `${acc.region} · ${acc.currency}`}
                     </span>
                   </div>
 
@@ -2707,10 +2812,22 @@
                     {/if}
                   </div>
 
-                  {#if acc.steam_id64 || acc.owned_games_count > 0}
-                    <div class="text-xs px-2.5 py-1.5 rounded-lg font-mono" style="background: var(--surface-2)">
-                      <div>ID64: {acc.steam_id64 || '—'}</div>
-                      <div style="color: var(--ok)">Игр в библиотеке: {acc.owned_games_count || 0}</div>
+                  {#if acc.steam_id64 || acc.owned_games_count > 0 || acc.profile_country}
+                    <div class="text-xs px-2.5 py-1.5 rounded-lg font-mono flex flex-col gap-0.5" style="background: var(--surface-2)">
+                      {#if acc.steam_id64}
+                        <div>ID64: {acc.steam_id64}</div>
+                      {/if}
+                      {#if acc.owned_games_count > 0}
+                        <div style="color: var(--ok)">Игр в библиотеке: {acc.owned_games_count}</div>
+                      {/if}
+                      {#if acc.profile_country}
+                        <div
+                          style="color: {acc.region !== 'UNKNOWN' && acc.profile_country !== acc.region ? 'var(--amber)' : 'var(--muted)'}"
+                          title="Страна из публичного профиля Steam (loccountrycode). Это ориентир — реальный регион магазина может отличаться."
+                        >
+                          Профиль Steam: {acc.profile_country}{#if acc.region !== 'UNKNOWN' && acc.profile_country !== acc.region} (≠ {acc.region}){/if}
+                        </div>
+                      {/if}
                     </div>
                   {/if}
 
@@ -2795,6 +2912,9 @@
                     if (REGION_TO_CURRENCY[accForm.region]) {
                       accForm.currency = REGION_TO_CURRENCY[accForm.region];
                     }
+                    if (accForm.region === 'UNKNOWN') {
+                      accForm.allow_gifts = false;
+                    }
                   }}
                 >
                   {#each Object.keys(REGION_TO_CURRENCY) as r (r)}
@@ -2812,6 +2932,12 @@
                 </select>
               </label>
             </div>
+
+            {#if accForm.region === 'UNKNOWN'}
+              <div class="text-[11px] px-2.5 py-2 rounded-lg leading-snug" style="background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-bd);">
+                При неизвестном регионе ищутся <b>только Global-ключи</b> (безопасно для РФ, КЗ, УА, ЕС). Гифты Steam лучше оставить выключенными; эталонная цена Steam берётся с вашего основного аккаунта.
+              </div>
+            {/if}
 
             <label class="flex flex-col gap-1 text-xs">
               <span style="color: var(--muted)">Ссылка на публичный профиль Steam или SteamID64</span>
@@ -2840,8 +2966,25 @@
                 <input type="checkbox" bind:checked={accForm.allow_gifts} />
                 <span>Разрешить Steam Gifts</span>
               </label>
-              <label class="inline-flex items-center gap-1.5 cursor-pointer" title="Выбирается автоматически при открытии программы и в поиске">
-                <input type="checkbox" bind:checked={accForm.is_default} />
+              <label
+                class="inline-flex items-center gap-1.5 cursor-pointer"
+                title="Друзья не попадают в ваш личный бейдж «Уже есть» и список ваших аккаунтов, но их вишлисты и подсказки для подарков работают"
+              >
+                <input
+                  type="checkbox"
+                  bind:checked={accForm.is_friend}
+                  onchange={() => {
+                    if (accForm.is_friend) accForm.is_default = false;
+                  }}
+                />
+                <span>🎁 Друг (для подарков)</span>
+              </label>
+              <label
+                class="inline-flex items-center gap-1.5 cursor-pointer"
+                style={accForm.is_friend ? 'opacity: 0.45;' : ''}
+                title="Выбирается автоматически при открытии программы и в поиске"
+              >
+                <input type="checkbox" disabled={accForm.is_friend} bind:checked={accForm.is_default} />
                 <span>По умолчанию</span>
               </label>
             </div>

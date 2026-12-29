@@ -234,6 +234,8 @@ fn test_prefilter_plural_foreign_title_sequel_and_regions() {
         library_synced_at: None,
         notes: String::new(),
         is_default: true,
+        is_friend: false,
+        profile_country: String::new(),
     };
     let ok_v = evaluate_offer_deterministic(
         "Returnal",
@@ -881,6 +883,80 @@ fn test_swiss_storefront_country_and_currency() {
 }
 
 #[test]
+fn test_unknown_region_only_allows_global_keys_and_blocks_steam_official() {
+    use steam_deal_hunter::models::OfferVerdict;
+
+    assert!(is_region_compatible("UNKNOWN", "GLOBAL"));
+    for tag in [
+        "RU_ONLY",
+        "RU_CIS",
+        "CIS_NO_RU",
+        "KZ_ONLY",
+        "UA_ONLY",
+        "TR_ONLY",
+        "OTHER",
+    ] {
+        assert!(
+            !is_region_compatible("UNKNOWN", tag),
+            "UNKNOWN region must reject {tag}"
+        );
+    }
+
+    let friend: SteamAccount = serde_json::from_value(json!({
+        "name": "Friend",
+        "region": "UNKNOWN",
+        "currency": "USD",
+        "allow_keys": true,
+        "allow_gifts": false,
+        "is_friend": true
+    }))
+    .unwrap();
+
+    let v_global_key: OfferVerdict = serde_json::from_value(json!({
+        "offer_id": "k1", "is_valid_steam_game": true,
+        "edition_tier": "standard", "delivery_type": "key", "region_tag": "GLOBAL"
+    }))
+    .unwrap();
+    let v_ru_key: OfferVerdict = serde_json::from_value(json!({
+        "offer_id": "k2", "is_valid_steam_game": true,
+        "edition_tier": "standard", "delivery_type": "key", "region_tag": "RU_CIS"
+    }))
+    .unwrap();
+    let v_global_gift: OfferVerdict = serde_json::from_value(json!({
+        "offer_id": "g1", "is_valid_steam_game": true,
+        "edition_tier": "standard", "delivery_type": "gift", "region_tag": "GLOBAL"
+    }))
+    .unwrap();
+    let steam_off = Offer {
+        source: "steam_official".into(),
+        raw_meta: HashMap::from([("steam_official_region".into(), json!("US"))]),
+        ..Default::default()
+    };
+
+    assert!(is_offer_compatible_with_account(
+        &friend,
+        &v_global_key,
+        false,
+        None
+    ));
+    assert!(!is_offer_compatible_with_account(
+        &friend, &v_ru_key, false, None
+    ));
+    assert!(!is_offer_compatible_with_account(
+        &friend,
+        &v_global_gift,
+        false,
+        None
+    ));
+    assert!(!is_offer_compatible_with_account(
+        &friend,
+        &v_global_key,
+        false,
+        Some(&steam_off)
+    ));
+}
+
+#[test]
 fn test_distill_prefix_currency_skeleton_and_main_excerpt() {
     let usd_html = r#"<html><head><title>KeyShop</title><meta name="description" content="head-only-marker"></head>
         <body><main>
@@ -1344,6 +1420,8 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         library_synced_at: None,
         notes: String::new(),
         is_default: true,
+        is_friend: false,
+        profile_country: String::new(),
     };
     let acc_kz = SteamAccount {
         id: Some(2),

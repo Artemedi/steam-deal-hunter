@@ -31,6 +31,8 @@ fn row_to_account(row: &Row<'_>) -> rusqlite::Result<SteamAccount> {
         library_synced_at: row.get("library_synced_at")?,
         notes: row.get("notes")?,
         is_default: row.get::<_, i64>("is_default")? != 0,
+        is_friend: row.get::<_, i64>("is_friend").unwrap_or(0) != 0,
+        profile_country: row.get::<_, String>("profile_country").unwrap_or_default(),
     })
 }
 
@@ -38,12 +40,13 @@ const SELECT_ACCOUNT_SQL: &str =
     "SELECT a.*, (SELECT COUNT(*) FROM account_owned_games g WHERE g.account_id = a.id) AS owned_games_count FROM steam_accounts a";
 
 impl Database {
-    /// List all Steam accounts with default first.
+    /// List all Steam accounts with own accounts first (default on top), then friends.
     pub fn list_accounts(&self) -> Vec<SteamAccount> {
         let Ok(conn) = self.lock_conn() else {
             return Vec::new();
         };
-        let sql = format!("{SELECT_ACCOUNT_SQL} ORDER BY a.is_default DESC, a.id ASC");
+        let sql =
+            format!("{SELECT_ACCOUNT_SQL} ORDER BY a.is_friend ASC, a.is_default DESC, a.id ASC");
         let Ok(mut stmt) = conn.prepare(&sql) else {
             return Vec::new();
         };
@@ -61,13 +64,19 @@ impl Database {
             .ok()?
     }
 
-    /// Resolve an account by ID, falling back to the default or first account.
+    /// Resolve an account by ID, falling back to the default personal account.
     pub fn get_account(&self, account_id: Option<i64>) -> SteamAccount {
         let accounts = self.list_accounts();
         if let Some(aid) = account_id {
             if let Some(a) = accounts.iter().find(|a| a.id == Some(aid)) {
                 return a.clone();
             }
+        }
+        if let Some(a) = accounts.iter().find(|a| !a.is_friend && a.is_default) {
+            return a.clone();
+        }
+        if let Some(a) = accounts.iter().find(|a| !a.is_friend) {
+            return a.clone();
         }
         if let Some(a) = accounts.iter().find(|a| a.is_default) {
             return a.clone();
@@ -85,18 +94,21 @@ impl Database {
             library_synced_at: None,
             notes: String::new(),
             is_default: true,
+            is_friend: false,
+            profile_country: String::new(),
         })
     }
 
     /// Insert a new Steam account.
     pub fn create_account(&self, acc: &SteamAccount) -> Result<SteamAccount, String> {
         let conn = self.lock_conn()?;
-        if acc.is_default {
+        let is_default = acc.is_default && !acc.is_friend;
+        if is_default {
             let _ = conn.execute("UPDATE steam_accounts SET is_default = 0", []);
         }
         conn.execute(
-            "INSERT INTO steam_accounts (name, region, currency, allow_gifts, allow_keys, steam_profile_url, notes, is_default)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO steam_accounts (name, region, currency, allow_gifts, allow_keys, steam_profile_url, notes, is_default, is_friend, profile_country)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 acc.name.trim(),
                 &acc.region,
@@ -105,7 +117,9 @@ impl Database {
                 i64::from(acc.allow_keys),
                 acc.steam_profile_url.trim(),
                 acc.notes.trim(),
-                i64::from(acc.is_default),
+                i64::from(is_default),
+                i64::from(acc.is_friend),
+                acc.profile_country.trim().to_ascii_uppercase(),
             ],
         )
         .map_err(|e| e.to_string())?;
@@ -127,7 +141,8 @@ impl Database {
             )
             .optional()
             .ok()??;
-        if acc.is_default {
+        let is_default = acc.is_default && !acc.is_friend;
+        if is_default {
             tx.execute("UPDATE steam_accounts SET is_default = 0", [])
                 .ok()?;
         }
@@ -135,7 +150,7 @@ impl Database {
         if new_url != prev_url.trim() {
             tx.execute(
                 "UPDATE steam_accounts SET name=?1, region=?2, currency=?3, allow_gifts=?4, allow_keys=?5,
-                 steam_profile_url=?6, steam_id64='', library_synced_at=NULL, notes=?7, is_default=?8 WHERE id=?9",
+                 steam_profile_url=?6, steam_id64='', profile_country='', library_synced_at=NULL, notes=?7, is_default=?8, is_friend=?9 WHERE id=?10",
                 params![
                     acc.name.trim(),
                     &acc.region,
@@ -144,7 +159,8 @@ impl Database {
                     i64::from(acc.allow_keys),
                     new_url,
                     acc.notes.trim(),
-                    i64::from(acc.is_default),
+                    i64::from(is_default),
+                    i64::from(acc.is_friend),
                     account_id,
                 ],
             )
@@ -157,7 +173,7 @@ impl Database {
         } else {
             tx.execute(
                 "UPDATE steam_accounts SET name=?1, region=?2, currency=?3, allow_gifts=?4, allow_keys=?5,
-                 steam_profile_url=?6, notes=?7, is_default=?8 WHERE id=?9",
+                 steam_profile_url=?6, notes=?7, is_default=?8, is_friend=?9 WHERE id=?10",
                 params![
                     acc.name.trim(),
                     &acc.region,
@@ -166,13 +182,14 @@ impl Database {
                     i64::from(acc.allow_keys),
                     new_url,
                     acc.notes.trim(),
-                    i64::from(acc.is_default),
+                    i64::from(is_default),
+                    i64::from(acc.is_friend),
                     account_id,
                 ],
             )
             .ok()?;
         }
-        // Guarantee at least one default account remains.
+        // Guarantee at least one default account remains (preferring a non-friend account).
         let def_cnt: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1",
@@ -181,9 +198,16 @@ impl Database {
             )
             .unwrap_or(0);
         if def_cnt == 0 {
+            let fallback_id: i64 = tx
+                .query_row(
+                    "SELECT id FROM steam_accounts ORDER BY is_friend ASC, id ASC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(account_id);
             tx.execute(
                 "UPDATE steam_accounts SET is_default = 1 WHERE id = ?1",
-                params![account_id],
+                params![fallback_id],
             )
             .ok()?;
         }
@@ -332,6 +356,31 @@ impl Database {
         }
     }
 
+    /// Persist a resolved `steam_id64` (if non-empty) and public Steam profile country hint.
+    pub fn save_account_profile_meta(
+        &self,
+        account_id: i64,
+        steam_id64: Option<&str>,
+        profile_country: Option<&str>,
+    ) {
+        let Ok(conn) = self.lock_conn() else {
+            return;
+        };
+        if let Some(sid) = steam_id64.filter(|s| !s.trim().is_empty()) {
+            let _ = conn.execute(
+                "UPDATE steam_accounts SET steam_id64 = ?1 WHERE id = ?2",
+                params![sid.trim(), account_id],
+            );
+        }
+        if let Some(cc) = profile_country {
+            let norm = cc.trim().to_ascii_uppercase();
+            let _ = conn.execute(
+                "UPDATE steam_accounts SET profile_country = ?1 WHERE id = ?2",
+                params![norm, account_id],
+            );
+        }
+    }
+
     /// Find all accounts that already own `app_id` or normalized `query`.
     pub fn find_owned_accounts(&self, app_id: Option<i64>, query: &str) -> Vec<OwnedOnAccount> {
         let Ok(conn) = self.lock_conn() else {
@@ -342,20 +391,21 @@ impl Database {
 
         if let Some(aid) = app_id {
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT a.id, a.name, a.region
+                "SELECT a.id, a.name, a.region, a.is_friend
                  FROM account_owned_games g
                  JOIN steam_accounts a ON a.id = g.account_id
                  WHERE g.app_id = ?1
-                 ORDER BY a.is_default DESC, a.id ASC",
+                 ORDER BY a.is_friend ASC, a.is_default DESC, a.id ASC",
             ) {
                 if let Ok(rows) = stmt.query_map(params![aid], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3).unwrap_or(0) != 0,
                     ))
                 }) {
-                    for (id, name, region) in rows.flatten() {
+                    for (id, name, region, is_friend) in rows.flatten() {
                         order.push(id);
                         found.insert(
                             id,
@@ -364,6 +414,7 @@ impl Database {
                                 account_name: name,
                                 account_region: region,
                                 matched_by: "app_id".to_string(),
+                                is_friend,
                             },
                         );
                     }
@@ -374,20 +425,21 @@ impl Database {
         let qnorm = normalize_game_title(query);
         if !qnorm.is_empty() {
             if let Ok(mut stmt) = conn.prepare(
-                "SELECT a.id, a.name, a.region
+                "SELECT a.id, a.name, a.region, a.is_friend
                  FROM account_owned_games g
                  JOIN steam_accounts a ON a.id = g.account_id
                  WHERE g.name_norm = ?1
-                 ORDER BY a.is_default DESC, a.id ASC",
+                 ORDER BY a.is_friend ASC, a.is_default DESC, a.id ASC",
             ) {
                 if let Ok(rows) = stmt.query_map(params![qnorm], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
+                        r.get::<_, i64>(3).unwrap_or(0) != 0,
                     ))
                 }) {
-                    for (id, name, region) in rows.flatten() {
+                    for (id, name, region, is_friend) in rows.flatten() {
                         if let std::collections::hash_map::Entry::Vacant(e) = found.entry(id) {
                             order.push(id);
                             e.insert(OwnedOnAccount {
@@ -395,6 +447,7 @@ impl Database {
                                 account_name: name,
                                 account_region: region,
                                 matched_by: "title".to_string(),
+                                is_friend,
                             });
                         }
                     }

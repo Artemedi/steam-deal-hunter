@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use serde_json::{json, Value};
 
 use crate::collectors::steam_profile::{
-    fetch_owned_games, fetch_steam_wishlist, resolve_steam_id64,
+    fetch_owned_games, fetch_profile_countries, fetch_steam_wishlist, resolve_steam_id64,
 };
 use crate::fx::FxConverter;
-use crate::models::{round1, EvaluatedOffer, SteamBaseline, SteamRegionalPrice};
+use crate::models::{round1, EvaluatedOffer, SteamAccount, SteamBaseline, SteamRegionalPrice};
 use crate::service::DealHunterService;
 
 /// Build the Steam storefront baseline comparison against the best third-party offer.
@@ -110,6 +110,20 @@ pub(crate) fn compute_steam_baseline(
 }
 
 impl DealHunterService {
+    /// Resolve the Steam storefront region to use as baseline price reference.
+    /// For `UNKNOWN` accounts (e.g. friends with unknown store region), falls back to the user's
+    /// default personal account so prices and savings compare against the user's own Steam price.
+    pub(crate) fn effective_baseline_region(&self, acc: &SteamAccount) -> String {
+        if acc.region.eq_ignore_ascii_case("UNKNOWN") {
+            let def = self.db.get_account(None);
+            if !def.region.eq_ignore_ascii_case("UNKNOWN") {
+                return def.region;
+            }
+            return "US".to_string();
+        }
+        acc.region.clone()
+    }
+
     /// Sync owned games for a Steam account.
     pub async fn sync_account_library(&self, account_id: i64) -> Result<Value, String> {
         let acc = self
@@ -124,7 +138,14 @@ impl DealHunterService {
         };
         let games = fetch_owned_games(&sid, &key).await?;
         let count = games.len();
-        let updated = self.db.replace_owned_games(account_id, &sid, &games)?;
+        let _ = self.db.replace_owned_games(account_id, &sid, &games)?;
+        if !key.trim().is_empty() {
+            let countries = fetch_profile_countries(std::slice::from_ref(&sid), &key).await;
+            let cc = countries.get(&sid).map(String::as_str).unwrap_or("");
+            self.db
+                .save_account_profile_meta(account_id, Some(&sid), Some(cc));
+        }
+        let updated = self.db.get_account_by_id(account_id);
         Ok(json!({
             "account": updated,
             "steam_id64": sid,
@@ -140,14 +161,21 @@ impl DealHunterService {
             .ok_or_else(|| "Аккаунт не найден.".to_string())?;
         let key = self.db.get_raw_settings().steam_api_key;
         let sid = if !acc.steam_id64.is_empty() {
-            acc.steam_id64
+            acc.steam_id64.clone()
         } else {
             let resolved = resolve_steam_id64(&acc.steam_profile_url, &key).await?;
             self.db.save_account_steam_id64(account_id, &resolved);
             resolved
         };
+        if !key.trim().is_empty() {
+            let countries = fetch_profile_countries(std::slice::from_ref(&sid), &key).await;
+            let cc = countries.get(&sid).map(String::as_str).unwrap_or("");
+            self.db
+                .save_account_profile_meta(account_id, Some(&sid), Some(cc));
+        }
+        let baseline_region = self.effective_baseline_region(&acc);
         let (rates, _) = self.fx.get_rates().await;
-        let entries = fetch_steam_wishlist(&sid, &acc.region, &self.fx, &rates, &key).await?;
+        let entries = fetch_steam_wishlist(&sid, &baseline_region, &self.fx, &rates, &key).await?;
         let stats = self.db.upsert_wishlist_from_steam(account_id, &entries)?;
         Ok(json!({
             "account_id": account_id,
@@ -157,6 +185,55 @@ impl DealHunterService {
             "updated": stats.updated,
             "duplicates_skipped": stats.duplicates_skipped,
             "total": stats.total,
+        }))
+    }
+
+    /// Resolve missing `steam_id64` values and fetch public profile country hints (`loccountrycode`)
+    /// in one batched Steam Web API request for all accounts that have a Steam link.
+    pub async fn probe_accounts_profiles(&self) -> Result<Value, String> {
+        let key = self.db.get_raw_settings().steam_api_key;
+        let accounts = self.db.list_accounts();
+        let mut resolved: Vec<(i64, String)> = Vec::new();
+        for acc in accounts {
+            let Some(acc_id) = acc.id else {
+                continue;
+            };
+            let sid = if !acc.steam_id64.trim().is_empty() {
+                acc.steam_id64.trim().to_string()
+            } else if !acc.steam_profile_url.trim().is_empty() {
+                match resolve_steam_id64(&acc.steam_profile_url, &key).await {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                }
+            } else {
+                continue;
+            };
+            resolved.push((acc_id, sid));
+        }
+
+        let all_sids: Vec<String> = resolved.iter().map(|(_, s)| s.clone()).collect();
+        let countries = fetch_profile_countries(&all_sids, &key).await;
+        let mut countries_found = 0usize;
+        for (acc_id, sid) in &resolved {
+            let cc_opt = if key.trim().is_empty() {
+                None
+            } else {
+                let cc = countries.get(sid).map(String::as_str).unwrap_or("");
+                if !cc.is_empty() {
+                    countries_found += 1;
+                }
+                Some(cc)
+            };
+            self.db
+                .save_account_profile_meta(*acc_id, Some(sid.as_str()), cc_opt);
+        }
+
+        Ok(json!({
+            "ok": true,
+            "checked": resolved.len(),
+            "countries_found": countries_found,
+            "has_steam_api_key": !key.trim().is_empty(),
+            "accounts": self.db.list_accounts(),
         }))
     }
 }

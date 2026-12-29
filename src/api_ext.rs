@@ -194,6 +194,7 @@ fn compact_search_summary(resp: &SearchResponse) -> Value {
         "steam_baseline": baseline,
         "steam_regional": steam_regional,
         "fx_rates": resp.fx_rates,
+        "wishlisted_by_friends": resp.wishlisted_by_friends,
         "checked_at": resp.created_at,
     })
 }
@@ -232,11 +233,21 @@ pub(crate) async fn core_ext_lookup(
     let acc = service.db.get_account(None);
     let (rates, _) = service.fx.get_rates().await;
 
-    // 1. Check wishlist match by steam_app_id or normalized title
+    // 1. Check personal wishlist match by steam_app_id or normalized title (ignore friends' wishlists)
+    let friend_ids: std::collections::HashSet<i64> = service
+        .db
+        .list_accounts()
+        .into_iter()
+        .filter(|a| a.is_friend)
+        .filter_map(|a| a.id)
+        .collect();
     let wishlist_match = service.db.list_wishlist().into_iter().find(|w| {
-        (app_id.is_some() && w.steam_app_id == app_id)
-            || (!q_norm.is_empty() && normalize_game_title(&w.query) == q_norm)
+        let is_friend_item = w.account_id.is_some_and(|id| friend_ids.contains(&id));
+        !is_friend_item
+            && ((app_id.is_some() && w.steam_app_id == app_id)
+                || (!q_norm.is_empty() && normalize_game_title(&w.query) == q_norm))
     });
+    let wishlisted_by_friends = service.db.find_wishlisted_by_friends(app_id, query_str);
 
     // 2. Check recent search_history (<= 12h old) for cached full summary
     let cutoff = Utc::now() - ChronoDuration::hours(CACHE_FRESH_HOURS);
@@ -279,6 +290,7 @@ pub(crate) async fn core_ext_lookup(
         "cached": cached_summary.is_some(),
         "in_wishlist": wishlist_match.is_some(),
         "wishlist_item": wl_json,
+        "wishlisted_by_friends": wishlisted_by_friends,
         "summary": cached_summary,
         "active_account": {
             "id": acc.id,

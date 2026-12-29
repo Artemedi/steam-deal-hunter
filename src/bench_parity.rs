@@ -313,6 +313,8 @@ pub fn run_bench_kernel(mode: &str, iters: usize) -> Value {
             library_synced_at: None,
             notes: String::new(),
             is_default: true,
+            is_friend: false,
+            profile_country: String::new(),
         },
         SteamAccount {
             id: Some(2),
@@ -327,6 +329,8 @@ pub fn run_bench_kernel(mode: &str, iters: usize) -> Value {
             library_synced_at: None,
             notes: String::new(),
             is_default: false,
+            is_friend: false,
+            profile_country: String::new(),
         },
         SteamAccount {
             id: Some(3),
@@ -341,6 +345,8 @@ pub fn run_bench_kernel(mode: &str, iters: usize) -> Value {
             library_synced_at: None,
             notes: String::new(),
             is_default: false,
+            is_friend: false,
+            profile_country: String::new(),
         },
     ];
 

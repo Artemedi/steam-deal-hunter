@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::db::Database;
 use crate::matchers::normalize::normalize_game_title;
-use crate::models::{clean_external_url, OwnedOnAccount, WishlistItem};
+use crate::models::{clean_external_url, FriendWishlistHit, OwnedOnAccount, WishlistItem};
 
 /// Imported wishlist row from Steam `IWishlistService`.
 #[derive(Debug, Clone)]
@@ -74,6 +74,15 @@ fn attach_owned_batch(conn: &Connection, items: &mut [WishlistItem]) {
     if items.is_empty() {
         return;
     }
+    let mut friend_ids: HashSet<i64> = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT id FROM steam_accounts WHERE is_friend = 1") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
+            for id in rows.flatten() {
+                friend_ids.insert(id);
+            }
+        }
+    }
+
     let mut app_ids: Vec<i64> = items.iter().filter_map(|it| it.steam_app_id).collect();
     app_ids.sort_unstable();
     app_ids.dedup();
@@ -88,70 +97,74 @@ fn attach_owned_batch(conn: &Connection, items: &mut [WishlistItem]) {
     let mut by_app: HashMap<i64, Vec<OwnedOnAccount>> = HashMap::new();
     let mut by_name: HashMap<String, Vec<OwnedOnAccount>> = HashMap::new();
 
-    if !app_ids.is_empty() {
-        let ph = (1..=app_ids.len())
+    for chunk in app_ids.chunks(400) {
+        let ph = (1..=chunk.len())
             .map(|i| format!("?{i}"))
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT g.app_id, a.id, a.name, a.region
+            "SELECT g.app_id, a.id, a.name, a.region, a.is_friend
              FROM account_owned_games g
              JOIN steam_accounts a ON a.id = g.account_id
              WHERE g.app_id IN ({ph})
-             ORDER BY a.is_default DESC, a.id ASC"
+             ORDER BY a.is_friend ASC, a.is_default DESC, a.id ASC"
         );
         if let Ok(mut stmt) = conn.prepare(&sql) {
             let refs: Vec<&dyn rusqlite::ToSql> =
-                app_ids.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+                chunk.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
             if let Ok(rows) = stmt.query_map(refs.as_slice(), |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4).unwrap_or(0) != 0,
                 ))
             }) {
-                for (aid, acc_id, name, region) in rows.flatten() {
+                for (aid, acc_id, name, region, is_friend) in rows.flatten() {
                     by_app.entry(aid).or_default().push(OwnedOnAccount {
                         account_id: acc_id,
                         account_name: name,
                         account_region: region,
                         matched_by: "app_id".to_string(),
+                        is_friend,
                     });
                 }
             }
         }
     }
 
-    if !norms.is_empty() {
-        let ph = (1..=norms.len())
+    for chunk in norms.chunks(400) {
+        let ph = (1..=chunk.len())
             .map(|i| format!("?{i}"))
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!(
-            "SELECT g.name_norm, a.id, a.name, a.region
+            "SELECT g.name_norm, a.id, a.name, a.region, a.is_friend
              FROM account_owned_games g
              JOIN steam_accounts a ON a.id = g.account_id
              WHERE g.name_norm IN ({ph})
-             ORDER BY a.is_default DESC, a.id ASC"
+             ORDER BY a.is_friend ASC, a.is_default DESC, a.id ASC"
         );
         if let Ok(mut stmt) = conn.prepare(&sql) {
             let refs: Vec<&dyn rusqlite::ToSql> =
-                norms.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
+                chunk.iter().map(|v| v as &dyn rusqlite::ToSql).collect();
             if let Ok(rows) = stmt.query_map(refs.as_slice(), |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4).unwrap_or(0) != 0,
                 ))
             }) {
-                for (nn, acc_id, name, region) in rows.flatten() {
+                for (nn, acc_id, name, region, is_friend) in rows.flatten() {
                     by_name.entry(nn).or_default().push(OwnedOnAccount {
                         account_id: acc_id,
                         account_name: name,
                         account_region: region,
                         matched_by: "title".to_string(),
+                        is_friend,
                     });
                 }
             }
@@ -159,12 +172,19 @@ fn attach_owned_batch(conn: &Connection, items: &mut [WishlistItem]) {
     }
 
     for it in items.iter_mut() {
+        let item_friend_id = it.account_id.filter(|id| friend_ids.contains(id));
+        let keep_owner = |oa: &OwnedOnAccount| -> bool {
+            match item_friend_id {
+                Some(fid) => oa.account_id == fid,
+                None => !oa.is_friend,
+            }
+        };
         let mut seen = HashSet::new();
         let mut merged = Vec::new();
         if let Some(aid) = it.steam_app_id {
             if let Some(list) = by_app.get(&aid) {
                 for oa in list {
-                    if seen.insert(oa.account_id) {
+                    if keep_owner(oa) && seen.insert(oa.account_id) {
                         merged.push(oa.clone());
                     }
                 }
@@ -173,7 +193,7 @@ fn attach_owned_batch(conn: &Connection, items: &mut [WishlistItem]) {
         let qn = normalize_game_title(&it.query);
         if let Some(list) = by_name.get(&qn) {
             for oa in list {
-                if seen.insert(oa.account_id) {
+                if keep_owner(oa) && seen.insert(oa.account_id) {
                     merged.push(oa.clone());
                 }
             }
@@ -183,6 +203,63 @@ fn attach_owned_batch(conn: &Connection, items: &mut [WishlistItem]) {
 }
 
 impl Database {
+    /// Find friend profiles whose wishlist contains `app_id` or normalized `query`.
+    pub fn find_wishlisted_by_friends(
+        &self,
+        app_id: Option<i64>,
+        query: &str,
+    ) -> Vec<FriendWishlistHit> {
+        let qnorm = normalize_game_title(query);
+        if app_id.is_none() && qnorm.is_empty() {
+            return Vec::new();
+        }
+        let owned_ids: HashSet<i64> = self
+            .find_owned_accounts(app_id, query)
+            .into_iter()
+            .filter(|o| o.is_friend)
+            .map(|o| o.account_id)
+            .collect();
+        let Ok(conn) = self.lock_conn() else {
+            return Vec::new();
+        };
+
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT a.id, a.name, a.region, a.profile_country, w.steam_app_id, w.query
+             FROM wishlist w
+             JOIN steam_accounts a ON a.id = w.account_id
+             WHERE a.is_friend = 1
+             ORDER BY a.id ASC",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3).unwrap_or_default(),
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            }) {
+                for (acc_id, name, region, profile_country, w_aid, w_q) in rows.flatten() {
+                    let matched = (app_id.is_some() && w_aid == app_id)
+                        || (!qnorm.is_empty() && normalize_game_title(&w_q) == qnorm);
+                    if matched && seen.insert(acc_id) {
+                        out.push(FriendWishlistHit {
+                            account_id: acc_id,
+                            account_name: name,
+                            account_region: region,
+                            profile_country,
+                            already_owned: owned_ids.contains(&acc_id),
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// List wishlist items newest-first with owned-account badges attached in batch.
     pub fn list_wishlist(&self) -> Vec<WishlistItem> {
         let Ok(conn) = self.lock_conn() else {

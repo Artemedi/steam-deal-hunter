@@ -191,6 +191,10 @@ pub fn build_router_with_bridge(
         .route("/api/openrouter/test", post(test_openrouter))
         .route("/api/accounts", get(list_accounts).post(create_account))
         .route(
+            "/api/accounts/probe-profiles",
+            post(probe_accounts_profiles),
+        )
+        .route(
             "/api/accounts/:account_id",
             put(update_account).delete(delete_account),
         )
@@ -525,6 +529,13 @@ async fn sync_account_library(State(st): State<AppState>, Path(id): Path<i64>) -
 
 async fn import_account_wishlist(State(st): State<AppState>, Path(id): Path<i64>) -> Response {
     match st.service.import_steam_wishlist(id).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn probe_accounts_profiles(State(st): State<AppState>) -> Response {
+    match st.service.probe_accounts_profiles().await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e),
     }

@@ -182,6 +182,61 @@ pub async fn resolve_steam_id64(profile_url: &str, steam_api_key: &str) -> Resul
         .ok_or_else(|| format!("Не удалось определить SteamID64 для '{vanity}'."))
 }
 
+/// Fetch public Steam profile country hints (`loccountrycode`) in batches of 100 via Steam Web API.
+/// Returns `steam_id64 -> ISO-2 country code` (only for profiles where the user filled out Location).
+pub async fn fetch_profile_countries(
+    steam_ids: &[String],
+    steam_api_key: &str,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let key = steam_api_key.trim();
+    if key.is_empty() || steam_ids.is_empty() {
+        return out;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(DEFAULT_USER_AGENT)
+        .build()
+    else {
+        return out;
+    };
+    for chunk in steam_ids.chunks(100) {
+        let joined = chunk.join(",");
+        let Ok(resp) = client
+            .get(format!(
+                "{STEAM_API_BASE}/ISteamUser/GetPlayerSummaries/v2/"
+            ))
+            .query(&[("key", key), ("steamids", joined.as_str())])
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(body) = resp.json::<Value>().await else {
+            continue;
+        };
+        if let Some(players) = body["response"]["players"].as_array() {
+            for p in players {
+                let Some(sid) = p.get("steamid").and_then(Value::as_str) else {
+                    continue;
+                };
+                if let Some(cc) = p
+                    .get("loccountrycode")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.insert(sid.to_string(), cc.to_ascii_uppercase());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Fetch owned games via Steam Web API or public XML feed fallback.
 pub async fn fetch_owned_games(
     steam_id64: &str,

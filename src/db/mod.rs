@@ -175,6 +175,18 @@ impl Database {
             "TEXT NOT NULL DEFAULT ''",
         )?;
         ensure_col(&conn, "steam_accounts", "library_synced_at", "TEXT")?;
+        ensure_col(
+            &conn,
+            "steam_accounts",
+            "is_friend",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
+        ensure_col(
+            &conn,
+            "steam_accounts",
+            "profile_country",
+            "TEXT NOT NULL DEFAULT ''",
+        )?;
         ensure_col(&conn, "wishlist", "steam_app_id", "INTEGER")?;
         ensure_col(
             &conn,

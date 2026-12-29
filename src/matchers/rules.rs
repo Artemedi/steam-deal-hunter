@@ -17,7 +17,7 @@ pub fn account_region_to_cc(region: &str) -> &'static str {
         "UA" => "UA",
         "TR" => "TR",
         "AR" => "AR",
-        "US" | "GLOBAL" => "US",
+        "US" | "GLOBAL" | "UNKNOWN" => "US",
         "EU" => "DE",
         "CH" => "CH",
         _ => "RU",
@@ -199,6 +199,7 @@ fn region_compatibility(account_region: &str) -> &'static [&'static str] {
         "KZ" | "CIS" => &["GLOBAL", "RU_CIS", "CIS_NO_RU", "KZ_ONLY"],
         "UA" => &["GLOBAL", "RU_CIS", "CIS_NO_RU", "UA_ONLY"],
         "TR" => &["GLOBAL", "TR_ONLY"],
+        "UNKNOWN" => &["GLOBAL"],
         "GLOBAL" => &[
             "GLOBAL",
             "RU_CIS",
@@ -224,7 +225,7 @@ pub fn expand_custom_regions(regions: &[String]) -> HashSet<String> {
         out.insert(tok.clone());
         if matches!(
             tok.as_str(),
-            "RU" | "KZ" | "UA" | "CIS" | "TR" | "AR" | "US" | "EU" | "CH" | "GLOBAL"
+            "RU" | "KZ" | "UA" | "CIS" | "TR" | "AR" | "US" | "EU" | "CH" | "GLOBAL" | "UNKNOWN"
         ) {
             for &tag in region_compatibility(&tok) {
                 out.insert(tag.to_string());
@@ -262,6 +263,9 @@ pub fn is_offer_compatible_with_account(
     }
     if let Some(off) = offer {
         if off.source == "steam_official" {
+            if account.region.eq_ignore_ascii_case("UNKNOWN") {
+                return false;
+            }
             if account.region.eq_ignore_ascii_case("GLOBAL") {
                 return true;
             }
