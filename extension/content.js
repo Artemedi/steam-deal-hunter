@@ -37,6 +37,8 @@
       --ok-bd: rgba(52, 224, 138, 0.34);
       --amber: #dfa64b;
       --rose: #dc6d7e;
+      --rose-soft: rgba(220, 109, 126, 0.14);
+      --rose-bd: rgba(220, 109, 126, 0.36);
     }
     * { box-sizing: border-box; }
     .card {
@@ -89,7 +91,16 @@
       font-variant-numeric: tabular-nums;
       font-weight: 700;
       font-size: 14px;
+      color: var(--fg);
+    }
+    .price.cheaper {
       color: var(--ok);
+    }
+    .price.pricier {
+      color: var(--rose);
+    }
+    .price.steam {
+      color: var(--accent);
     }
     .meta {
       font-size: 12px;
@@ -105,6 +116,26 @@
       background: var(--ok-soft);
       color: var(--ok);
       border: 1px solid var(--ok-bd);
+      white-space: nowrap;
+    }
+    .savings.pricier {
+      background: var(--rose-soft);
+      color: var(--rose);
+      border-color: var(--rose-bd);
+    }
+    .savings.same {
+      background: rgba(184, 210, 235, 0.08);
+      color: var(--muted);
+      border-color: var(--border);
+    }
+    .savings.steam {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent-bd);
+    }
+    .savings.compact {
+      font-size: 10.5px;
+      padding: 1px 5px;
     }
     .actions {
       display: flex;
@@ -341,28 +372,14 @@
         );
       } else if (state.summary && state.summary.best_offer) {
         const best = state.summary.best_offer;
+        const bestTone = shared.classifyOfferPrice(best, state.summary.steam_baseline);
         headline.appendChild(
-          el('span', { class: 'price' }, shared.formatRub(best.price_rub))
+          el('span', { class: `price ${bestTone.tone}` }, shared.formatRub(best.price_rub))
         );
-        const bestSavRub =
-          typeof best.vs_steam_rub === 'number'
-            ? -best.vs_steam_rub
-            : best.source !== 'steam_official'
-              ? state.summary.steam_baseline?.savings_vs_steam_rub
-              : 0;
-        const bestSavPct =
-          typeof best.vs_steam_pct === 'number'
-            ? -best.vs_steam_pct
-            : best.source !== 'steam_official'
-              ? state.summary.steam_baseline?.savings_vs_steam_pct
-              : 0;
-        if (
-          typeof bestSavRub === 'number' &&
-          bestSavRub > 1 &&
-          typeof bestSavPct === 'number' &&
-          bestSavPct > 0
-        ) {
-          headline.appendChild(el('span', { class: 'savings' }, `−${Math.round(bestSavPct)}% к Steam`));
+        if (bestTone.label) {
+          headline.appendChild(
+            el('span', { class: `savings ${bestTone.tone}` }, bestTone.label)
+          );
         }
         const deliv = shared.DELIVERY_LABELS[best.delivery_type] || best.delivery_type;
         const reg = shared.REGION_LABELS[best.region_tag] || best.region_tag;
@@ -444,7 +461,15 @@
             row.appendChild(info);
 
             const right = el('div', { class: 'actions' });
-            right.appendChild(el('span', { class: 'price' }, shared.formatRub(off.price_rub)));
+            const offTone = shared.classifyOfferPrice(off, state.summary.steam_baseline);
+            if (offTone.shortLabel) {
+              right.appendChild(
+                el('span', { class: `savings compact ${offTone.tone}` }, offTone.shortLabel)
+              );
+            }
+            right.appendChild(
+              el('span', { class: `price ${offTone.tone}` }, shared.formatRub(off.price_rub))
+            );
             const offLink = makeExternalLink(off.url, 'btn', '↗');
             if (offLink) {
               right.appendChild(offLink);

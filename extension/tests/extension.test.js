@@ -39,6 +39,53 @@ test('clampPort validates TCP port bounds', () => {
   assert.equal(shared.clampPort('abc'), 8765);
 });
 
+test('classifyOfferPrice distinguishes cheaper, pricier, equal, official Steam, and no-baseline offers', () => {
+  const cheaper = shared.classifyOfferPrice(
+    { source: 'plati', price_rub: 800, vs_steam_rub: -200, vs_steam_pct: -20 },
+    { price_rub: 1000 }
+  );
+  assert.equal(cheaper.tone, 'cheaper');
+  assert.equal(cheaper.label, '−20% к Steam');
+  assert.equal(cheaper.shortLabel, '−20%');
+
+  const pricier = shared.classifyOfferPrice(
+    { source: 'plati', price_rub: 1250, vs_steam_rub: 250, vs_steam_pct: 25 },
+    { price_rub: 1000 }
+  );
+  assert.equal(pricier.tone, 'pricier');
+  assert.equal(pricier.label, '+25% к Steam');
+  assert.equal(pricier.shortLabel, '+25%');
+
+  const same = shared.classifyOfferPrice(
+    { source: 'gabestore', price_rub: 1000.4, vs_steam_rub: 0.4, vs_steam_pct: 0.04 },
+    { price_rub: 1000 }
+  );
+  assert.equal(same.tone, 'same');
+  assert.equal(same.label, '= цене Steam');
+  assert.equal(same.shortLabel, '= Steam');
+
+  const official = shared.classifyOfferPrice(
+    { source: 'steam_official', price_rub: 1000, vs_steam_rub: 0, vs_steam_pct: 0 },
+    { price_rub: 1000 }
+  );
+  assert.equal(official.tone, 'steam');
+  assert.equal(official.label, 'Офиц. Steam');
+
+  const noBaseline = shared.classifyOfferPrice(
+    { source: 'plati', price_rub: 1990, vs_steam_rub: null, vs_steam_pct: null },
+    { price_rub: null }
+  );
+  assert.equal(noBaseline.tone, 'neutral');
+  assert.equal(noBaseline.label, '');
+
+  const fallbackPricier = shared.classifyOfferPrice(
+    { source: 'plati', price_rub: 1150 },
+    { price_rub: 1000 }
+  );
+  assert.equal(fallbackPricier.tone, 'pricier');
+  assert.equal(fallbackPricier.label, '+15% к Steam');
+});
+
 test('Chromium and Firefox MV3 manifests have minimal least-privilege permissions', () => {
   for (const file of ['manifest.json', 'manifest.firefox.json']) {
     const raw = fs.readFileSync(path.join(extDir, file), 'utf8');

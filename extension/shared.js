@@ -42,6 +42,78 @@
     return `${Math.round(Number(val)).toLocaleString('ru-RU')} ₽`;
   }
 
+  function classifyOfferPrice(offer, steamBaseline) {
+    if (!offer || typeof offer !== 'object') {
+      return { tone: 'neutral', label: '', shortLabel: '', diffRub: null, diffPct: null };
+    }
+    if (offer.source === 'steam_official') {
+      return { tone: 'steam', label: 'Офиц. Steam', shortLabel: 'Steam', diffRub: 0, diffPct: 0 };
+    }
+
+    const basePrice =
+      steamBaseline && typeof steamBaseline.price_rub === 'number' && Number.isFinite(steamBaseline.price_rub)
+        ? steamBaseline.price_rub
+        : null;
+
+    let diffRub = null;
+    let diffPct = null;
+
+    if (typeof offer.vs_steam_rub === 'number' && Number.isFinite(offer.vs_steam_rub)) {
+      diffRub = offer.vs_steam_rub;
+      if (typeof offer.vs_steam_pct === 'number' && Number.isFinite(offer.vs_steam_pct)) {
+        diffPct = offer.vs_steam_pct;
+      } else if (basePrice !== null && basePrice > 0) {
+        diffPct = (diffRub / basePrice) * 100;
+      }
+    } else if (
+      typeof offer.price_rub === 'number' &&
+      Number.isFinite(offer.price_rub) &&
+      basePrice !== null &&
+      basePrice > 0
+    ) {
+      diffRub = offer.price_rub - basePrice;
+      diffPct = (diffRub / basePrice) * 100;
+    }
+
+    if (diffRub === null) {
+      return { tone: 'neutral', label: '', shortLabel: '', diffRub: null, diffPct: null };
+    }
+
+    if (diffRub < -1) {
+      const pct = diffPct !== null ? Math.round(Math.abs(diffPct)) : 0;
+      const rub = Math.round(Math.abs(diffRub)).toLocaleString('ru-RU');
+      const shortLabel = pct > 0 ? `−${pct}%` : `−${rub} ₽`;
+      return {
+        tone: 'cheaper',
+        label: `${shortLabel} к Steam`,
+        shortLabel,
+        diffRub,
+        diffPct,
+      };
+    }
+
+    if (diffRub > 1) {
+      const pct = diffPct !== null ? Math.round(Math.abs(diffPct)) : 0;
+      const rub = Math.round(Math.abs(diffRub)).toLocaleString('ru-RU');
+      const shortLabel = pct > 0 ? `+${pct}%` : `+${rub} ₽`;
+      return {
+        tone: 'pricier',
+        label: `${shortLabel} к Steam`,
+        shortLabel,
+        diffRub,
+        diffPct,
+      };
+    }
+
+    return {
+      tone: 'same',
+      label: '= цене Steam',
+      shortLabel: '= Steam',
+      diffRub,
+      diffPct: 0,
+    };
+  }
+
   const DELIVERY_LABELS = {
     key: 'Ключ',
     gift: 'Гифт',
@@ -76,6 +148,7 @@
     safeHttpUrl,
     clampPort,
     formatRub,
+    classifyOfferPrice,
     DELIVERY_LABELS,
     REGION_LABELS,
   };
