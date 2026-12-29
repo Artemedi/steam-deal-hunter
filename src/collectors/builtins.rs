@@ -535,7 +535,7 @@ pub async fn collect_iwillplay(query: &str, store: &StoreConfig) -> (Vec<Offer>,
             .next()
             .unwrap_or("")
             .to_string();
-        let mut parts = vec!["Агрегатор цен iwillplay.ru (Steam).".to_string()];
+        let mut parts = vec!["Агрегатор цен iWillPlay (Steam).".to_string()];
         if let Some(o) = orig_rub {
             parts.push(format!("База Steam: {} ₽.", o as i64));
         }

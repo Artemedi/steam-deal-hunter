@@ -141,9 +141,13 @@ impl DealHunterService {
         let _ = self.db.replace_owned_games(account_id, &sid, &games)?;
         if !key.trim().is_empty() {
             let countries = fetch_profile_countries(std::slice::from_ref(&sid), &key).await;
-            let cc = countries.get(&sid).map(String::as_str).unwrap_or("");
-            self.db
-                .save_account_profile_meta(account_id, Some(&sid), Some(cc));
+            if let Some(cc_opt) = countries.get(&sid) {
+                self.db.save_account_profile_meta(
+                    account_id,
+                    Some(&sid),
+                    Some(cc_opt.as_deref().unwrap_or("")),
+                );
+            }
         }
         let updated = self.db.get_account_by_id(account_id);
         Ok(json!({
@@ -169,9 +173,13 @@ impl DealHunterService {
         };
         if !key.trim().is_empty() {
             let countries = fetch_profile_countries(std::slice::from_ref(&sid), &key).await;
-            let cc = countries.get(&sid).map(String::as_str).unwrap_or("");
-            self.db
-                .save_account_profile_meta(account_id, Some(&sid), Some(cc));
+            if let Some(cc_opt) = countries.get(&sid) {
+                self.db.save_account_profile_meta(
+                    account_id,
+                    Some(&sid),
+                    Some(cc_opt.as_deref().unwrap_or("")),
+                );
+            }
         }
         let baseline_region = self.effective_baseline_region(&acc);
         let (rates, _) = self.fx.get_rates().await;
@@ -217,12 +225,14 @@ impl DealHunterService {
         for (acc_id, sid) in &resolved {
             let cc_opt = if key.trim().is_empty() {
                 None
-            } else {
-                let cc = countries.get(sid).map(String::as_str).unwrap_or("");
+            } else if let Some(entry) = countries.get(sid) {
+                let cc = entry.as_deref().unwrap_or("");
                 if !cc.is_empty() {
                     countries_found += 1;
                 }
                 Some(cc)
+            } else {
+                None
             };
             self.db
                 .save_account_profile_meta(*acc_id, Some(sid.as_str()), cc_opt);

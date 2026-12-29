@@ -775,8 +775,15 @@ pub fn detect_region_tag_deterministic(title: &str, clean_desc: &str, slug: &str
     static RE_GLOBAL: OnceLock<Regex> = OnceLock::new();
     static RE_RU_ONLY: OnceLock<Regex> = OnceLock::new();
     static RE_RU_CIS: OnceLock<Regex> = OnceLock::new();
+    static RE_RU_NEG_WORD: OnceLock<Regex> = OnceLock::new();
+    static RE_URL_OR_RU_DOMAIN: OnceLock<Regex> = OnceLock::new();
 
-    let blob = format!("{title}\n{clean_desc}\n{slug}").to_lowercase();
+    let text_lc = format!("{title}\n{clean_desc}").to_lowercase();
+    let slug_lc = slug.to_lowercase();
+    let blob = format!("{text_lc}\n{slug_lc}");
+    let url_dom_re = RE_URL_OR_RU_DOMAIN
+        .get_or_init(|| Regex::new(r"https?://\S+|\b[a-z0-9][a-z0-9.-]*\.ru\b").unwrap());
+    let text_no_domains = url_dom_re.replace_all(&text_lc, " ");
     let re_ru_only_cis = RE_RU_ONLY_CIS.get_or_init(|| {
         Regex::new(r"(?s)не\s+отправля\p{L}*\s+в\s+стран\p{L}*\s+снг.*кроме\s+росси").unwrap()
     });
@@ -789,8 +796,12 @@ pub fn detect_region_tag_deterministic(title: &str, clean_desc: &str, slug: &str
     let re_tr = RE_TR.get_or_init(|| {
         Regex::new(r"(?:только|only)\s+(?:для\s+)?(?:турци\p{L}*|tr\b)|\btr\s+only\b").unwrap()
     });
-    let re_ru_opt =
-        RE_RU_OPT.get_or_init(|| Regex::new(r"1[.)]?\s*.*\(?\s*(?:россия|рф)\s*\)?").unwrap());
+    let re_ru_opt = RE_RU_OPT.get_or_init(|| {
+        Regex::new(r"(?:^|[\s;])1[.)]\s*(?:[^\n.;]{0,25})?\(?\s*(?:россия|рф)\b").unwrap()
+    });
+    let re_ru_neg_word = RE_RU_NEG_WORD.get_or_init(|| {
+        Regex::new(r"кроме|без\b|не\s+для|недоступн|не\s+отправл|excl|not\s+for").unwrap()
+    });
     let re_ru_excl = RE_RU_EXCL.get_or_init(|| Regex::new(
         r"кроме\s+(?:рф|ру|россии|ru|russia)|без\s+(?:рф|россии)|krome[-_]rf|bez[-_]rf|не\s+для\s+рф|не\s+отправляется\s+на\s+росси|недоступн\p{L}*\s+.*росси|excl(?:uding|\.)?\s*(?:ru|russia|рф)",
     ).unwrap());
@@ -800,6 +811,10 @@ pub fn detect_region_tag_deterministic(title: &str, clean_desc: &str, slug: &str
     });
     let re_ru_cis = RE_RU_CIS
         .get_or_init(|| Regex::new(r"\bрф\b|\bросси[яию]\b|\bru\b|\bснг\b|\bcis\b").unwrap());
+
+    let has_ru_opt = re_ru_opt
+        .find_iter(&text_no_domains)
+        .any(|m| !re_ru_neg_word.is_match(m.as_str()));
 
     if re_ru_only_cis.is_match(&blob) {
         return "RU_ONLY";
@@ -813,23 +828,23 @@ pub fn detect_region_tag_deterministic(title: &str, clean_desc: &str, slug: &str
     if re_tr.is_match(&blob) {
         return "TR_ONLY";
     }
-    if re_ru_excl.is_match(&blob) && !re_ru_opt.is_match(&blob) {
+    if re_ru_excl.is_match(&blob) && !has_ru_opt {
         return "CIS_NO_RU";
     }
     if other_locked_region_re().is_match(&blob)
-        && !re_ru_only.is_match(&blob)
-        && !re_ru_cis.is_match(&blob)
-        && !re_ru_opt.is_match(&blob)
+        && !re_ru_only.is_match(&text_no_domains)
+        && !re_ru_cis.is_match(&text_no_domains)
+        && !has_ru_opt
     {
         return "OTHER";
     }
     if re_global.is_match(&blob) {
         return "GLOBAL";
     }
-    if re_ru_only.is_match(&blob) {
+    if re_ru_only.is_match(&text_no_domains) {
         return "RU_ONLY";
     }
-    if re_ru_cis.is_match(&blob) {
+    if re_ru_cis.is_match(&text_no_domains) {
         return "RU_CIS";
     }
     "GLOBAL"
@@ -1334,15 +1349,20 @@ pub fn needs_llm_review(
             || det.reason.starts_with("missing_query_subtitle")
             || det.reason.starts_with("different_game_title")
         {
+            let tc = core_title(&offer.title);
+            let title_for_script = if tc.is_empty() {
+                offer.title.as_str()
+            } else {
+                tc.as_str()
+            };
             let q_has_cyr = query
                 .chars()
                 .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
-            let t_has_cyr = offer
-                .title
+            let t_has_cyr = title_for_script
                 .chars()
                 .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
             let q_has_lat = query.chars().any(|c| c.is_ascii_alphabetic());
-            let t_has_lat = offer.title.chars().any(|c| c.is_ascii_alphabetic());
+            let t_has_lat = title_for_script.chars().any(|c| c.is_ascii_alphabetic());
             let cross_script = (q_has_cyr && !t_has_cyr && t_has_lat)
                 || (q_has_lat && !q_has_cyr && t_has_cyr && !t_has_lat);
             if q_has_cyr && !q_has_lat && offer.source == "gamesplanet_eu" {

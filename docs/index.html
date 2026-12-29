@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Steam Deal Hunter v0.6.0 — Editorial Price Terminal</title>
-  <meta name="description" content="Локальный терминал поиска и мультирегионального арбитража цен на игры и DLC в Steam. Два движка с 1:1 паритетом: 100% Safe Rust (single .exe) и Python FastAPI." />
+  <title>Steam Deal Hunter v0.6.1 — Editorial Price Terminal</title>
+  <meta name="description" content="Локальный терминал поиска и мультирегионального арбитража цен на игры и DLC в Steam: 100% Safe Rust (single .exe), Svelte 5, браузерное расширение MV3 и встроенный мост к клиенту Steam." />
   <meta name="color-scheme" content="dark light" />
   <style>
     :root,
@@ -768,7 +768,7 @@
       <a class="brand" href="#top">
         <span class="brand-mark">SD</span>
         <span>Steam Deal Hunter</span>
-        <span class="badge badge-accent tabular">v0.6.0</span>
+        <span class="badge badge-accent tabular">v0.6.1</span>
       </a>
 
       <nav class="nav" aria-label="Навигация по документации">
@@ -795,24 +795,24 @@
       <div class="wrap">
         <div class="hero-grid">
           <div>
-            <div class="kicker">EDITORIAL PRICE TERMINAL // v0.6.0</div>
+            <div class="kicker">EDITORIAL PRICE TERMINAL // v0.6.1</div>
             <h1>Поиск лучших цен на игры и DLC в Steam без маркетплейсного шума</h1>
             <p class="lead">
-              Локальный терминал на <code>127.0.0.1:8765</code>: официальные витрины Steam (RU · KZ · UA · US),
-              исторический минимум Augmented Steam, площадки ключей и гифтов, гибридный ИИ-фильтр мусора —
-              теперь в <strong>двух равноценных движках</strong> с общей SQLite-базой и вшитым интерфейсом Svelte 5.
+              Локальный терминал на <code>127.0.0.1:8765</code>: официальные витрины Steam (RU · KZ · UA · US · EU · CH),
+              исторический минимум Augmented Steam, площадки ключей и гифтов, вишлисты друзей для подарков и гибридный ИИ-фильтр мусора —
+              одним автономным бинарником на <strong>100% Safe Rust</strong> со вшитым интерфейсом Svelte 5.
             </p>
 
             <div class="badge-row">
               <span class="badge badge-ok">100% Safe Rust (#![forbid(unsafe_code)])</span>
-              <span class="badge badge-accent">Python 3.11+ / FastAPI</span>
+              <span class="badge badge-accent">Steam Client CEF + MV3 Extension</span>
               <span class="badge">Svelte 5 + Tailwind v4</span>
-              <span class="badge badge-amber">Удаление и восстановление площадок</span>
+              <span class="badge badge-amber">Профили друзей и Global-only</span>
             </div>
 
             <div class="hero-cta">
               <a class="btn btn-primary" href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-                Релиз v0.6.0 (Windows .exe)
+                Релиз v0.6.1 (Windows .exe)
               </a>
               <a class="btn" href="ARCHITECTURE.md">Архитектура</a>
               <a class="btn" href="https://github.com/Artemedi/steam-deal-hunter">GitHub</a>
@@ -820,12 +820,12 @@
           </div>
 
           <aside id="quickstart" class="panel" aria-label="Быстрый старт">
-            <div class="tabs" role="tablist" aria-label="Выбор движка">
+            <div class="tabs" role="tablist" aria-label="Платформа запуска">
               <button class="tab" role="tab" id="tab-rust" aria-selected="true" aria-controls="pane-rust" type="button">
-                Rust · Single .exe
+                Windows · Single .exe
               </button>
               <button class="tab" role="tab" id="tab-py" aria-selected="false" aria-controls="pane-py" type="button">
-                Python 3.11+ / uv
+                Linux / macOS · Rust
               </button>
             </div>
 
@@ -833,14 +833,14 @@
               <div class="code-box">
                 <button class="copy-btn" type="button" data-copy="cmd-rust-run">Copy</button>
                 <pre id="cmd-rust-run"><code># Запуск готового бинарника из Releases
-.\steam-deal-hunter.exe --host 127.0.0.1 --port 8765
+.\steam-deal-hunter-windows-x64.exe --open
 
 # Или сборка из исходников
 cargo build --release
 .\target\release\steam-deal-hunter.exe --self-test --no-open</code></pre>
               </div>
               <p class="panel-note">
-                Один автономный <code>.exe</code> (~6.8 MB) со встроенным UI <code>ui_dist/</code>, нативным
+                Один автономный <code>.exe</code> со встроенным UI <code>ui_dist/</code>, нативным
                 Windows SChannel TLS и bundled SQLite WAL. При занятом порте автоматически подбирает свободный.
               </p>
             </div>
@@ -848,22 +848,22 @@ cargo build --release
             <div id="pane-py" class="panel-body hidden" role="tabpanel" aria-labelledby="tab-py">
               <div class="code-box">
                 <button class="copy-btn" type="button" data-copy="cmd-py-run">Copy</button>
-                <pre id="cmd-py-run"><code>uv sync
-uv run python run.py --host 127.0.0.1 --port 8765
+                <pre id="cmd-py-run"><code>chmod +x ./steam-deal-hunter-linux-x64
+./steam-deal-hunter-linux-x64 --open
 
-# Самопроверка и тесты
-uv run python run.py --self-test --no-open
-uv run pytest -q</code></pre>
+# Или сборка из исходников (Rust)
+cargo build --release
+./target/release/steam-deal-hunter --self-test --no-open</code></pre>
               </div>
               <p class="panel-note">
-                Классический стек FastAPI + Uvicorn + httpx + rapidfuzz. Работает на Windows, Linux и macOS
-                с той же базой <code>data/deal_hunter.db</code> и теми же ассетами <code>ui_dist/</code>.
+                Единый нативный бинарник для Linux x64 и macOS (arm64 / x64) с общей локальной базой
+                <code>data/deal_hunter.db</code>, расширением MV3 и мостом к клиенту Steam.
               </p>
             </div>
           </aside>
         </div>
 
-        <div class="metric-strip" aria-label="Ключевые метрики v0.6.0">
+        <div class="metric-strip" aria-label="Ключевые метрики v0.6.1">
           <div class="metric">
             <span class="metric-val ok tabular">6.81 MB</span>
             <span class="metric-lbl">Rust release .exe (против ~30 MB PyInstaller)</span>
@@ -888,11 +888,11 @@ uv run pytest -q</code></pre>
       <div class="wrap">
         <div class="section-head">
           <div>
-            <div class="kicker">01 // DUAL-ENGINE PARITY</div>
-            <h2>Два движка в одном репозитории</h2>
+            <div class="kicker">01 // MIGRATION BENCHMARK</div>
+            <h2>Почему проект полностью перешёл на Rust</h2>
             <p class="section-sub">
-              В <code>v0.4.0</code> ветка <code>rust-port</code> объединена с <code>main</code> без удаления Python-реализации.
-              Лаунчер <code>start.bat</code> автоматически выбирает Rust-бинарник, если он есть, либо откатывается на Python.
+              В <code>v0.4.0</code> движок был портирован на 100% Safe Rust с сохранением 1:1 паритета, а начиная с <code>v0.6.1</code>
+              устаревшая Python-реализация удалена из репозитория — проект поставляется единым нативным бинарником для Windows, Linux и macOS.
             </p>
           </div>
           <span class="badge badge-ok">max_abs_err = 1.42e-14</span>
@@ -1086,7 +1086,7 @@ uv run pytest -q</code></pre>
           <a class="doc-link" href="../CHANGELOG.md">
             <span class="mono">CHANGELOG.md →</span>
             <strong>История релизов</strong>
-            <span>Все изменения от v0.2.0 до v0.6.0 с описанием фиксов, браузерного расширения и метрик.</span>
+            <span>Все изменения от v0.2.0 до v0.6.1 с описанием фиксов, браузерного расширения, профилей друзей и аудита.</span>
           </a>
         </div>
       </div>
@@ -1095,7 +1095,7 @@ uv run pytest -q</code></pre>
 
   <footer>
     <div class="wrap footer-inner">
-      <span>Steam Deal Hunter · v0.6.0 · Safe Rust + Python FastAPI + Svelte 5 + MV3 Extension</span>
+      <span>Steam Deal Hunter · v0.6.1 · 100% Safe Rust + Svelte 5 + MV3 Extension + Steam CEF</span>
       <span>
         <a href="https://github.com/Artemedi/steam-deal-hunter">Репозиторий</a> ·
         <a href="https://github.com/Artemedi/steam-deal-hunter/releases">Релизы</a>

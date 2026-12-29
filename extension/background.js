@@ -75,6 +75,45 @@ function sanitizeSummary(summary) {
   };
 }
 
+function isSdhIdentityResponse(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  if (data.sdh === true) return true;
+  if (data.ok === true && typeof data.version === 'string') return true;
+  if (
+    typeof data.detail === 'string' &&
+    /(?:SDH|Bearer <token>|сопряжения|расширения)/i.test(data.detail)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function probeSdhPort(port, timeoutMs = 1200) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const resp = await fetch(`http://127.0.0.1:${clampPort(port)}/api/ext/ping`, {
+      method: 'GET',
+      headers: { 'X-SDH-Client': '1' },
+      signal: ctrl.signal,
+    });
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch {
+      data = null;
+    }
+    if (!isSdhIdentityResponse(data)) {
+      return { ok: false, isSdh: false };
+    }
+    return { ok: true, isSdh: true, status: resp.status, data };
+  } catch {
+    return { ok: false, isSdh: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function sdhFetch(path, { method = 'GET', body = null, portOverride = null, tokenOverride = null, timeoutMs = 20000 } = {}) {
   const cfg = await loadConfig();
   const port = portOverride ? clampPort(portOverride) : cfg.port;
@@ -122,6 +161,13 @@ async function sdhFetch(path, { method = 'GET', body = null, portOverride = null
         error: (data && data.detail) || `HTTP ${resp.status}`,
       };
     }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return {
+        ok: false,
+        code: 'BAD_RESPONSE',
+        error: 'На указанном порту отвечает не Steam Deal Hunter.',
+      };
+    }
     return { ok: true, port, data };
   } catch (err) {
     return {
@@ -134,29 +180,58 @@ async function sdhFetch(path, { method = 'GET', body = null, portOverride = null
   }
 }
 
-async function handleMessage(msg) {
+function isTrustedExtensionPageSender(sender) {
+  if (!sender || typeof sender !== 'object') return false;
+  if (sender.id && ext?.runtime?.id && sender.id !== ext.runtime.id) return false;
+  // Content scripts on web pages always carry sender.tab; popup/extension pages do not.
+  return !sender.tab;
+}
+
+async function handleMessage(msg, sender) {
   if (!msg || typeof msg !== 'object') return { ok: false, error: 'Invalid message' };
 
   if (msg.type === 'SDH_PING') {
+    if (!isTrustedExtensionPageSender(sender)) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Команда доступна только из настроек расширения.' };
+    }
     const res = await sdhFetch('/api/ext/ping', {
       portOverride: msg.port,
       tokenOverride: msg.token !== undefined ? msg.token : null,
       timeoutMs: 3500,
     });
+    if (res.ok && !isSdhIdentityResponse(res.data)) {
+      return { ok: false, code: 'BAD_RESPONSE', error: 'На указанном порту отвечает не Steam Deal Hunter.' };
+    }
     return res;
   }
 
   if (msg.type === 'SDH_SCAN_PORT') {
-    const token = msg.token !== undefined ? msg.token : null;
+    if (!isTrustedExtensionPageSender(sender)) {
+      return { ok: false, code: 'FORBIDDEN', error: 'Команда доступна только из настроек расширения.' };
+    }
+    const token = msg.token !== undefined ? String(msg.token).trim() : null;
     for (let p = 8765; p <= 8770; p += 1) {
-      const res = await sdhFetch('/api/ext/ping', {
-        portOverride: p,
-        tokenOverride: token,
-        timeoutMs: 1200,
-      });
-      if (res.ok || res.code === 'BAD_TOKEN' || res.code === 'DISABLED') {
-        return { ok: true, foundPort: p, ping: res };
+      // Probe unauthenticated first so the pairing Bearer token is never sent to unrelated localhost services.
+      const probe = await probeSdhPort(p, 1200);
+      if (!probe.isSdh) continue;
+      if (token) {
+        const ping = await sdhFetch('/api/ext/ping', {
+          portOverride: p,
+          tokenOverride: token,
+          timeoutMs: 2500,
+        });
+        return { ok: true, foundPort: p, ping };
       }
+      const code = probe.status === 403 ? 'DISABLED' : 'NO_TOKEN';
+      return {
+        ok: true,
+        foundPort: p,
+        ping: {
+          ok: false,
+          code,
+          error: (probe.data && probe.data.detail) || 'Укажите токен сопряжения.',
+        },
+      };
     }
     return { ok: false, code: 'OFFLINE', error: 'Локальный SDH не найден на портах 8765–8770.' };
   }
@@ -225,8 +300,8 @@ async function handleMessage(msg) {
   return { ok: false, error: 'Unknown message type' };
 }
 
-ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  handleMessage(msg)
+ext.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  handleMessage(msg, sender)
     .then(sendResponse)
     .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
   return true;

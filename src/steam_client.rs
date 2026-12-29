@@ -1213,7 +1213,7 @@ impl SteamClientBridge {
 
     /// Wake the background CDP polling loop immediately after a settings change.
     pub fn notify_config_changed(&self) {
-        self.wake_notify.notify_waiters();
+        self.wake_notify.notify_one();
     }
 
     /// Read a snapshot of current runtime telemetry.
@@ -1456,9 +1456,16 @@ impl SteamClientBridge {
         let pending: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<Value>();
 
+        struct AbortOnDrop(tokio::task::JoinHandle<()>);
+        impl Drop for AbortOnDrop {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+
         let reader_pending = pending.clone();
         let reader_writer = writer.clone();
-        tokio::spawn(async move {
+        let _reader_guard = AbortOnDrop(tokio::spawn(async move {
             while let Ok(Some(raw)) = reader.next_text_message(&reader_writer).await {
                 let Ok(val) = serde_json::from_str::<Value>(&raw) else {
                     continue;
@@ -1486,7 +1493,7 @@ impl SteamClientBridge {
             if let Ok(mut map) = reader_pending.lock() {
                 map.clear();
             }
-        });
+        }));
 
         let client = CdpRpcClient {
             next_id: Arc::new(AtomicU64::new(1)),

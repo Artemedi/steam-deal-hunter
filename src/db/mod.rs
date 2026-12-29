@@ -188,6 +188,10 @@ impl Database {
             "TEXT NOT NULL DEFAULT ''",
         )?;
         ensure_col(&conn, "wishlist", "steam_app_id", "INTEGER")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_wishlist_acc_app ON wishlist(account_id, steam_app_id);",
+        )
+        .map_err(|e| format!("Failed to create wishlist app index: {e}"))?;
         ensure_col(
             &conn,
             "wishlist",
@@ -366,7 +370,6 @@ CREATE TABLE IF NOT EXISTS wishlist (
     last_checked_at TEXT,
     last_check_fallback INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_wishlist_acc_app ON wishlist(account_id, steam_app_id);
 CREATE INDEX IF NOT EXISTS idx_wishlist_acc_query ON wishlist(account_id, LOWER(query));
 CREATE TABLE IF NOT EXISTS search_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

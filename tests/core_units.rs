@@ -1509,3 +1509,213 @@ fn test_audit_regressions_emoji_sequels_subtitles_region_locks_and_html_href() {
         evaluate_offer_deterministic("Space Engineers 2", &se2, Some(false)).is_valid_steam_game
     );
 }
+
+#[test]
+fn test_ultrareview_wave1_and_wave2_regressions() {
+    use steam_deal_hunter::collectors::custom_store::{parse_custom_html, parse_custom_json};
+    use steam_deal_hunter::collectors::plati::apply_digiseller_region_options_for_region;
+    use steam_deal_hunter::fx::FxConverter;
+    use steam_deal_hunter::models::StoreConfig;
+    use steam_deal_hunter::security::validate_public_http_url_syntax;
+
+    // R1-1: Trailing dot in hostname must be normalized out so reqwest DNS pinning key matches
+    let norm = validate_public_http_url_syntax("https://example.com./search?q=1").unwrap();
+    assert_eq!(norm, "https://example.com/search?q=1");
+
+    // R2-1: Digit '1' before "кроме РФ" / "не для РФ" must NOT invert CIS_NO_RU into RU_CIS
+    let excl_1 = Offer {
+        offer_id: "u1".into(),
+        query: "Hades".into(),
+        source: "plati".into(),
+        title: "Hades 1 Steam Gift (кроме РФ)".into(),
+        description: "Доставка 1-5 мин. 100% гарантия. Игра НЕ для РФ!".into(),
+        price_rub: Some(500.0),
+        url: "https://plati.market/itm/1".into(),
+        ..Default::default()
+    };
+    let v_excl = evaluate_offer_deterministic("Hades", &excl_1, Some(false));
+    assert_eq!(v_excl.region_tag, "CIS_NO_RU");
+
+    // Legitimate numbered option list "1. Россия" still overrides exclusion
+    let opt_ru = Offer {
+        offer_id: "u2".into(),
+        query: "Hades".into(),
+        source: "plati".into(),
+        title: "Hades Steam Gift".into(),
+        description: "Варианты: 1. Россия (РФ); 2. СНГ (кроме РФ)".into(),
+        price_rub: Some(700.0),
+        url: "https://plati.market/itm/2".into(),
+        ..Default::default()
+    };
+    let v_opt = evaluate_offer_deterministic("Hades", &opt_ru, Some(false));
+    assert_ne!(v_opt.region_tag, "CIS_NO_RU");
+
+    // R2-2: ".ru" domain and "/ru/" URL slug must NOT trigger RU_CIS or suppress OTHER (EU ONLY)
+    let eu_on_ru_path = Offer {
+        offer_id: "u3".into(),
+        query: "Elden Ring".into(),
+        source: "custom".into(),
+        title: "Elden Ring Steam Key (EU ONLY)".into(),
+        description: "Activation Europe only. Site: shop.ru".into(),
+        price_rub: Some(2500.0),
+        url: "https://shop.example/ru/games/elden-ring-eu-only".into(),
+        raw_meta: HashMap::from([("slug".into(), json!("ru/games/elden-ring-eu-only"))]),
+        ..Default::default()
+    };
+    let v_eu = evaluate_offer_deterministic("Elden Ring", &eu_on_ru_path, Some(false));
+    assert_eq!(v_eu.region_tag, "OTHER");
+
+    let iwp_neutral = Offer {
+        offer_id: "u4".into(),
+        query: "Terraria".into(),
+        source: "iwillplay".into(),
+        title: "Terraria".into(),
+        description: "Агрегатор цен iwillplay.ru (Steam). От 350 ₽.".into(),
+        price_rub: Some(350.0),
+        url: "https://iwillplay.ru/game/terraria".into(),
+        ..Default::default()
+    };
+    let v_iwp = evaluate_offer_deterministic("Terraria", &iwp_neutral, Some(false));
+    assert_eq!(v_iwp.region_tag, "GLOBAL");
+
+    // R2-3: Digiseller "Выберите вариант" with edition names must NOT mark digiseller_has_ru_option=false
+    let mut plati_ed = Offer {
+        offer_id: "u5".into(),
+        query: "Returnal".into(),
+        source: "plati".into(),
+        title: "Returnal Steam Gift RU".into(),
+        price_rub: Some(2000.0),
+        ..Default::default()
+    };
+    let prod_json = json!({
+        "is_available": 1,
+        "options": [
+            {"label": "Выберите регион", "variants": [{"text": "Россия"}, {"text": "Казахстан"}]},
+            {"label": "Выберите вариант", "variants": [{"text": "Standard"}, {"text": "Deluxe"}]}
+        ]
+    });
+    assert!(apply_digiseller_region_options_for_region(
+        &mut plati_ed,
+        &prod_json,
+        "RU"
+    ));
+    assert_eq!(
+        plati_ed.raw_meta.get("digiseller_has_ru_option"),
+        Some(&json!(true))
+    );
+    assert!(!plati_ed.description.contains("без РФ"));
+
+    // R2-4: collapse_space_thousands must not merge distinct numbers like "1999 599 ₽" or "Cyberpunk 2077 999 ₽"
+    assert_eq!(
+        parse_price_and_currency("1 299 ₽", "RUB"),
+        (Some(1299.0), "RUB".into())
+    );
+    let (p_old_new, _) = parse_price_and_currency("1999 599 ₽", "RUB");
+    assert!(
+        p_old_new.unwrap() < 10_000.0,
+        "must not merge 1999 and 599 into 1999599: got {p_old_new:?}"
+    );
+    let (p_cp, _) = parse_price_and_currency("Cyberpunk 2077 999 ₽", "RUB");
+    assert!(
+        p_cp.unwrap() < 10_000.0,
+        "must not merge 2077 and 999 into 2077999: got {p_cp:?}"
+    );
+    assert_eq!(
+        parse_price_and_currency("50 BYN", "RUB"),
+        (Some(50.0), "BYN".into())
+    );
+
+    // R2-5: Cross-script offer with Cyrillic marketplace suffix must trigger needs_llm_review
+    let witcher_mixed = Offer {
+        offer_id: "u6".into(),
+        query: "Ведьмак 3: Дикая Охота".into(),
+        source: "plati".into(),
+        title: "The Witcher 3: Wild Hunt Steam Ключ РФ+СНГ".into(),
+        description: "Steam key".into(),
+        price_rub: Some(800.0),
+        url: "https://plati.market/itm/6".into(),
+        ..Default::default()
+    };
+    let v_w = evaluate_offer_deterministic("Ведьмак 3: Дикая Охота", &witcher_mixed, Some(false));
+    assert!(needs_llm_review(
+        "Ведьмак 3: Дикая Охота",
+        &witcher_mixed,
+        &v_w,
+        Some(1200.0)
+    ));
+
+    // R2-10: distill_html_for_llm must skip invalid Tailwind classes like w-1/2 and bg-[#111]
+    let tw_html = r#"<html><body><main>
+        <div class="w-1/2 hover:shadow-lg bg-[#111] product-card"><a href="/g/1"><h3 class="text-[#fff] card-title">Terraria</h3><span class="p-2 card-price">350 ₽</span></a></div>
+        <div class="w-1/2 hover:shadow-lg bg-[#111] product-card"><a href="/g/2"><h3 class="text-[#fff] card-title">Hades</h3><span class="p-2 card-price">790 ₽</span></a></div>
+    </main></body></html>"#;
+    let distilled = distill_html_for_llm(tw_html, "https://tw.example/search?q=Terraria");
+    let card_sel = distilled.heuristic_config["card_selector"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        !card_sel.contains('/') && !card_sel.contains(':') && !card_sel.contains('['),
+        "invalid Tailwind selector emitted: {card_sel}"
+    );
+    assert!(scraper::Selector::parse(card_sel).is_ok());
+
+    // R4-5 & R4-7: custom_json price_rur fallback uses RUB; auto-HTML parses prefix $ and грн/тг/BYN
+    let fx = FxConverter::new();
+    let rates = steam_deal_hunter::fx::fallback_rates();
+    let json_store = StoreConfig {
+        id: "j1".into(),
+        name: "J1".into(),
+        kind: "custom_json".into(),
+        enabled: true,
+        is_builtin: false,
+        url_template: "https://shop.example/api?q={query}".into(),
+        default_currency: "USD".into(),
+        limit: 10,
+        card_selector: String::new(),
+        title_selector: String::new(),
+        price_selector: String::new(),
+        link_selector: String::new(),
+        desc_selector: String::new(),
+        items_path: "items".into(),
+        title_field: "name".into(),
+        price_field: "price_usd".into(),
+        url_field: "url".into(),
+        desc_field: String::new(),
+        notes: String::new(),
+    };
+    let parsed_j = parse_custom_json(
+        &json!({"items": [{"name": "Terraria", "price_rur": 400, "url": "https://shop.example/1"}]}),
+        "https://shop.example/api",
+        "Terraria",
+        &json_store,
+        &fx,
+        &rates,
+    );
+    assert_eq!(parsed_j.len(), 1);
+    assert_eq!(parsed_j[0].native_currency, "RUB");
+    assert_eq!(parsed_j[0].price_rub, Some(400.0));
+
+    let auto_store = StoreConfig {
+        kind: "custom_html".into(),
+        default_currency: "USD".into(),
+        items_path: String::new(),
+        title_field: String::new(),
+        price_field: String::new(),
+        url_field: String::new(),
+        ..json_store
+    };
+    let auto_html = r#"<html><body>
+        <article class="product-card"><a href="/g/1"><h3>Terraria US</h3><span>$19.99</span></a></article>
+        <article class="product-card"><a href="/g/2"><h3>Terraria UA</h3><span>599 грн</span></a></article>
+        <article class="product-card"><a href="/g/3"><h3>Terraria BY</h3><span>50 BYN</span></a></article>
+    </body></html>"#;
+    let parsed_h = parse_custom_html(
+        auto_html,
+        "https://shop.example/search",
+        "Terraria",
+        &auto_store,
+        &fx,
+        &rates,
+    );
+    assert_eq!(parsed_h.len(), 3);
+}

@@ -34,12 +34,27 @@ fn strip_noise_tags(snippet: &str, max_chars: usize) -> String {
     compact.trim().chars().take(max_chars).collect()
 }
 
+fn is_valid_unescaped_css_class(c: &str) -> bool {
+    let bytes = c.as_bytes();
+    if bytes.len() < 2 || bytes.len() > 48 {
+        return false;
+    }
+    let valid_start = match bytes[0] {
+        b'a'..=b'z' | b'A'..=b'Z' | b'_' => true,
+        b'-' => matches!(bytes.get(1), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'-')),
+        _ => false,
+    };
+    valid_start
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+}
+
 fn css_token(el: ElementRef<'_>) -> String {
     let tag = el.value().name();
     if let Some(cls) = el.value().attr("class") {
         for c in cls.split_whitespace() {
-            if c.len() >= 2
-                && c.len() <= 48
+            if is_valid_unescaped_css_class(c)
                 && !matches!(
                     c,
                     "active"
@@ -57,7 +72,10 @@ fn css_token(el: ElementRef<'_>) -> String {
                 && !c.starts_with("p-")
                 && !c.starts_with("m-")
             {
-                return format!("{tag}.{c}");
+                let cand = format!("{tag}.{c}");
+                if Selector::parse(&cand).is_ok() {
+                    return cand;
+                }
             }
         }
     }

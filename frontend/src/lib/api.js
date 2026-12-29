@@ -12,7 +12,7 @@ export const PROVIDER_PRESETS = [
   { id: 'custom', label: 'Свой OpenAI-совместимый URL', baseUrl: '', needsKey: false, defaultModel: '' },
 ];
 
-export const SUPPORTED_CURRENCIES = ['UAH', 'USD', 'EUR', 'RUB', 'KZT', 'TRY', 'PLN', 'GBP', 'CHF'];
+export const SUPPORTED_CURRENCIES = ['UAH', 'USD', 'EUR', 'RUB', 'KZT', 'TRY', 'PLN', 'GBP', 'CHF', 'BYN'];
 
 export const CURR_SYM = {
   RUB: '₽',
@@ -24,6 +24,7 @@ export const CURR_SYM = {
   GBP: '£',
   CHF: 'CHF',
   PLN: 'zł',
+  BYN: 'Br',
   ARS: 'ARS$',
   BRL: 'R$',
 };

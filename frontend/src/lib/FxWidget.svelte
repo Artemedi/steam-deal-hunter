@@ -6,6 +6,7 @@
     formatDisplayRate,
     hasCurrencyRate,
   } from './money.svelte.js';
+  import { currencyRate } from './money.js';
   import { CURR_SYM, REGION_TO_CURRENCY } from './api.js';
 
   let {
@@ -22,12 +23,14 @@
   let calcAmount = $state('100');
   let lastSyncKey = '';
 
-  // Collect currencies relevant to active account + current search regional prices + common currencies
+  // Collect currencies relevant to active account + current search regional prices + common currencies,
+  // excluding the currently selected display currency (so RUB appears when displayCurrency is non-RUB).
   let currencyCodes = $derived.by(() => {
     const ordered = [];
+    const dispCode = (displayCurrency.code || 'RUB').toUpperCase();
     const pushCode = (c) => {
-      const up = (c || '').toUpperCase().trim();
-      if (up && up !== 'RUB' && up !== 'RUR' && fxRates?.[up] && !ordered.includes(up)) {
+      const up = (c || '').toUpperCase().trim().replace(/^RUR$/, 'RUB');
+      if (up && up !== dispCode && currencyRate(up, fxRates) !== null && !ordered.includes(up)) {
         ordered.push(up);
       }
     };
@@ -39,41 +42,42 @@
     for (const sr of searchResult?.steam_regional || []) {
       if (sr.available && sr.currency) pushCode(sr.currency);
     }
-    for (const c of ['USD', 'EUR', 'KZT', 'UAH', 'TRY']) {
+    for (const c of ['USD', 'EUR', 'RUB', 'KZT', 'UAH', 'TRY']) {
       pushCode(c);
     }
     return ordered.slice(0, 6);
   });
 
-  // Automatically switch displayed currency when user switches or edits active Steam account,
+  // Automatically switch displayed currency when user switches display currency or active Steam account,
   // or once FX rates arrive asynchronously.
   $effect(() => {
     const accId = activeAccount?.id ?? null;
+    const dispCode = (displayCurrency.code || 'RUB').toUpperCase();
     const accCurr = (
-      activeAccount?.currency && activeAccount.currency !== 'RUB'
+      activeAccount?.currency && activeAccount.currency !== dispCode
         ? activeAccount.currency
         : REGION_TO_CURRENCY[activeAccount?.region] || ''
     ).toUpperCase();
-    const syncKey = `${accId}:${accCurr}:${Boolean(fxRates?.[accCurr])}:${Boolean(fxRates?.USD)}`;
+    const syncKey = `${dispCode}:${accId}:${accCurr}:${currencyCodes.join(',')}`;
     if (syncKey !== lastSyncKey) {
       lastSyncKey = syncKey;
-      if (accCurr && accCurr !== 'RUB' && fxRates?.[accCurr]) {
+      if (accCurr && accCurr !== dispCode && currencyCodes.includes(accCurr)) {
         selectedCode = accCurr;
-      } else if (!fxRates?.[selectedCode]) {
-        selectedCode = 'USD';
+      } else if (!currencyCodes.includes(selectedCode) && currencyCodes.length > 0) {
+        selectedCode = currencyCodes[0];
       }
     }
   });
 
-  let activeRate = $derived(fxRates?.[selectedCode] || null);
+  let activeRate = $derived(currencyRate(selectedCode, fxRates));
   let activeRateLabel = $derived(
-    activeRate ? formatDisplayRate(selectedCode, fxRates, false) : ''
+    activeRate !== null ? formatDisplayRate(selectedCode, fxRates, false) : ''
   );
   let convertedRub = $derived.by(() => {
-    if (!activeRate) return null;
+    if (activeRate === null) return null;
     const n = Number(String(calcAmount).replace(',', '.'));
     if (Number.isNaN(n) || n < 0) return null;
-    return Math.round(n * activeRate * 10) / 10;
+    return n * activeRate;
   });
 </script>
 

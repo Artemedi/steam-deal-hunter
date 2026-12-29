@@ -9,10 +9,10 @@
 
 <p>
   <a href="https://github.com/Artemedi/steam-deal-hunter/releases/latest">
-    <img src="https://img.shields.io/badge/release-v0.6.0-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.6.0" />
+    <img src="https://img.shields.io/badge/release-v0.6.1-38b2d0?style=flat-square&labelColor=0c1117" alt="Release v0.6.1" />
   </a>
-  <img src="https://img.shields.io/badge/single-.exe%20(6.8%20MB)-45b899?style=flat-square&labelColor=0c1117" alt="Single .exe" />
-  <img src="https://img.shields.io/badge/Python-3.11%2B%20optional-dfa64b?style=flat-square&labelColor=0c1117" alt="Python optional" />
+  <img src="https://img.shields.io/badge/single-.exe%20(Rust)-45b899?style=flat-square&labelColor=0c1117" alt="Single .exe" />
+  <img src="https://img.shields.io/badge/unsafe-forbid-45b899?style=flat-square&labelColor=0c1117" alt="Safe Rust" />
 </p>
 
 <picture>
@@ -28,20 +28,15 @@
 **Windows (проще всего):** скачайте `steam-deal-hunter-windows-x64.exe` из [Releases](https://github.com/Artemedi/steam-deal-hunter/releases/latest) и запустите — откроется `http://127.0.0.1:8765`. Если порт занят, приложение само выберет свободный.
 
 <details>
-<summary><strong>Linux / macOS / Python / сборка из исходников</strong></summary>
+<summary><strong>Linux / macOS / сборка из исходников (Rust)</strong></summary>
 
-- **Linux / macOS:** скачайте архив под вашу платформу из [Releases](https://github.com/Artemedi/steam-deal-hunter/releases/latest) или запустите `./start.sh`.
-- **Из исходников (Python 3.11+):**
+- **Linux / macOS:** скачайте бинарник под вашу платформу из [Releases](https://github.com/Artemedi/steam-deal-hunter/releases/latest) или запустите `./start.sh`.
+- **Из исходников (Rust):**
   ```bash
   git clone https://github.com/Artemedi/steam-deal-hunter.git
   cd steam-deal-hunter
-  uv sync
-  uv run python run.py
-  ```
-- **Из исходников (Rust):**
-  ```bash
   cargo build --release
-  ./target/release/steam-deal-hunter
+  ./target/release/steam-deal-hunter --open
   ```
 
 Данные хранятся локально в `data/deal_hunter.db`, логи — в `log/YYYY-MM-DD.log`.
@@ -50,7 +45,8 @@
 
 ## Что умеет
 
-- Сравнивает официальные цены Steam (**RU · KZ · UA · US · EU · CH**) и пересчитывает все суммы в выбранную **основную валюту** (`RUB`, `UAH`, `USD`, `EUR`, `KZT`, `TRY`, `PLN`, `GBP`, `CHF`) по курсам ЦБ РФ.
+- Сравнивает официальные цены Steam (**RU · KZ · UA · US · EU · CH**) и пересчитывает все суммы в выбранную **основную валюту** (`RUB`, `UAH`, `USD`, `EUR`, `KZT`, `TRY`, `PLN`, `GBP`, `CHF`, `BYN`) по курсам ЦБ РФ.
+- Поддерживает **профили друзей для подарков** (`🎁 Друг`), режим неизвестного региона **`UNKNOWN` (строго Global-ключи)** с эталоном цены Steam от вашего основного аккаунта, пакетную проверку страны профиля Steam (`loccountrycode`) и подсказку **«В вишлисте у друзей»** при поиске.
 - Показывает исторический минимум цены (Augmented Steam) и ссылку на SteamDB.
 - Ищет предложения на встроенных площадках (`Plati.Market`, `Steampay`, `Ростелеком Игры`, `iWillPlay`, `GGSel`, `KeysForGamers`) и отсеивает оффлайн-аккаунты, аренду, чужие сиквелы и неподходящие регионы.
 - Отмечает дополнения отдельной меткой **DLC** и опускает их ниже базовой игры, чтобы дешёвое DLC не перебивало поиск.
@@ -127,16 +123,12 @@
 <details>
 <summary><strong>Для разработчиков: тесты и сборка</strong></summary>
 
-Репозиторий содержит два равноценных движка (**Rust / Axum** и **Python / FastAPI**) с общим фронтендом `ui_dist/`. Таблица бенчмарков `Rust vs Python` перенесена в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Бэкенд полностью написан на **100% Safe Rust (`#![forbid(unsafe_code)]`, Axum + Tokio + SQLite WAL)** со встроенным фронтендом `ui_dist/` (Svelte 5). Подробнее — в [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ```bash
 # UI и браузерное расширение
 cd frontend && npm ci && npm test && npm run build && cd ..
 node --test extension/tests/extension.test.js
-
-# Python
-uv run pytest -q
-uv run python run.py --self-test --no-open
 
 # Rust
 cargo fmt --check
@@ -149,7 +141,7 @@ cargo test --doc
 
 ## Документация
 
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — устройство движков (Rust + Python), безопасность и модель расширения.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — архитектура, пайплайн матчинга, безопасность и модель расширения/Steam CEF.
 - [docs/CUSTOM_STORES.md](docs/CUSTOM_STORES.md) — как подключить свой магазин.
 - [extension/README.md](extension/README.md) — установка и обновление браузерного расширения.
 - [CHANGELOG.md](CHANGELOG.md) — история изменений.

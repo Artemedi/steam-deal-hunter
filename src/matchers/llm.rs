@@ -125,73 +125,84 @@ impl OpenRouterClient {
         let parsed = if let Some(list) = cached_opt {
             list
         } else {
-            {
+            let stale_fallback = {
                 let guard = self.cache.lock().await;
                 if let Some(ts) = guard.failed_at.get(&ck) {
                     if ts.elapsed() < Duration::from_secs(120) {
-                        return guard
-                            .entries
-                            .get(&ck)
-                            .map(|(_, l)| l.clone())
-                            .ok_or_else(|| "Model catalog recently failed".to_string());
+                        Some(
+                            guard
+                                .entries
+                                .get(&ck)
+                                .map(|(_, l)| l.clone())
+                                .ok_or_else(|| "Model catalog recently failed".to_string()),
+                        )
+                    } else {
+                        None
                     }
+                } else {
+                    None
                 }
-            }
-            let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(15))
-                .default_headers(Self::build_headers(api_key, &norm_base))
-                .build()
-                .map_err(|e| e.to_string())?;
-            let resp = client.get(format!("{norm_base}/models")).send().await;
-            match resp {
-                Ok(r) if r.status().is_success() => {
-                    let payload: Value = match r.json().await {
-                        Ok(v) => v,
-                        Err(e) => {
-                            self.cache
-                                .lock()
-                                .await
-                                .failed_at
-                                .insert(ck.clone(), Instant::now());
-                            return Err(e.to_string());
-                        }
-                    };
-                    let arr = payload
-                        .get("data")
-                        .and_then(Value::as_array)
-                        .or_else(|| payload.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let mut out = Vec::new();
-                    let mut new_params: Vec<(String, HashSet<String>)> = Vec::new();
-                    for m in arr {
-                        let Some(mid) = m.get("id").and_then(Value::as_str) else {
-                            continue;
+            };
+            if let Some(res) = stale_fallback {
+                res?
+            } else {
+                let client = reqwest::Client::builder()
+                    .timeout(Duration::from_secs(15))
+                    .default_headers(Self::build_headers(api_key, &norm_base))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let resp = client.get(format!("{norm_base}/models")).send().await;
+                match resp {
+                    Ok(r) if r.status().is_success() => {
+                        let payload: Value = match r.json().await {
+                            Ok(v) => v,
+                            Err(e) => {
+                                self.cache
+                                    .lock()
+                                    .await
+                                    .failed_at
+                                    .insert(ck.clone(), Instant::now());
+                                return Err(e.to_string());
+                            }
                         };
-                        let params: Vec<String> = m
-                            .get("supported_parameters")
+                        let arr = payload
+                            .get("data")
                             .and_then(Value::as_array)
-                            .map(|a| {
-                                a.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_string)
-                                    .collect()
-                            })
+                            .or_else(|| payload.as_array())
+                            .cloned()
                             .unwrap_or_default();
-                        if !params.is_empty() {
-                            new_params.push((mid.to_string(), params.iter().cloned().collect()));
-                        }
-                        let pricing = m.get("pricing").cloned().unwrap_or(Value::Null);
-                        let p_prompt = pricing.get("prompt").and_then(Value::as_str).unwrap_or("");
-                        let p_comp = pricing
-                            .get("completion")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        let is_free = is_or
-                            && (is_free_model_id(mid)
-                                || ((p_prompt == "0" || p_prompt == "0.0")
-                                    && (p_comp == "0" || p_comp == "0.0")));
-                        out.push(json!({
+                        let mut out = Vec::new();
+                        let mut new_params: Vec<(String, HashSet<String>)> = Vec::new();
+                        for m in arr {
+                            let Some(mid) = m.get("id").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let params: Vec<String> = m
+                                .get("supported_parameters")
+                                .and_then(Value::as_array)
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if !params.is_empty() {
+                                new_params
+                                    .push((mid.to_string(), params.iter().cloned().collect()));
+                            }
+                            let pricing = m.get("pricing").cloned().unwrap_or(Value::Null);
+                            let p_prompt =
+                                pricing.get("prompt").and_then(Value::as_str).unwrap_or("");
+                            let p_comp = pricing
+                                .get("completion")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let is_free = is_or
+                                && (is_free_model_id(mid)
+                                    || ((p_prompt == "0" || p_prompt == "0.0")
+                                        && (p_comp == "0" || p_comp == "0.0")));
+                            out.push(json!({
                             "id": mid,
                             "name": m.get("name").and_then(Value::as_str).unwrap_or(mid),
                             "context_length": m.get("context_length"),
@@ -201,32 +212,33 @@ impl OpenRouterClient {
                             "prompt_price": p_prompt,
                             "completion_price": p_comp,
                         }));
+                        }
+                        let mut guard = self.cache.lock().await;
+                        for (mid, pset) in new_params {
+                            guard.model_params.insert((norm_base.clone(), mid), pset);
+                        }
+                        guard
+                            .entries
+                            .insert(ck.clone(), (Instant::now(), out.clone()));
+                        guard.failed_at.remove(&ck);
+                        out
                     }
-                    let mut guard = self.cache.lock().await;
-                    for (mid, pset) in new_params {
-                        guard.model_params.insert((norm_base.clone(), mid), pset);
+                    Ok(r) => {
+                        self.cache
+                            .lock()
+                            .await
+                            .failed_at
+                            .insert(ck.clone(), Instant::now());
+                        return Err(format!("HTTP {}", r.status().as_u16()));
                     }
-                    guard
-                        .entries
-                        .insert(ck.clone(), (Instant::now(), out.clone()));
-                    guard.failed_at.remove(&ck);
-                    out
-                }
-                Ok(r) => {
-                    self.cache
-                        .lock()
-                        .await
-                        .failed_at
-                        .insert(ck.clone(), Instant::now());
-                    return Err(format!("HTTP {}", r.status().as_u16()));
-                }
-                Err(e) => {
-                    self.cache
-                        .lock()
-                        .await
-                        .failed_at
-                        .insert(ck.clone(), Instant::now());
-                    return Err(e.to_string());
+                    Err(e) => {
+                        self.cache
+                            .lock()
+                            .await
+                            .failed_at
+                            .insert(ck.clone(), Instant::now());
+                        return Err(e.to_string());
+                    }
                 }
             }
         };
@@ -581,6 +593,7 @@ impl OpenRouterClient {
                         return (
                             HashMap::new(),
                             LlmMeta {
+                                errors: 1,
                                 error: Some(format!("LLM budget ({total_budget:.0}s) exceeded")),
                                 ..Default::default()
                             },
@@ -628,6 +641,7 @@ impl OpenRouterClient {
         for chunk in offers.chunks(MAX_OFFERS_PER_CALL) {
             let remaining = total_budget - overall_t0.elapsed().as_secs_f64();
             if remaining < 1.5 {
+                merged_meta.errors += 1;
                 merged_meta.error = Some(format!("LLM budget ({total_budget:.0}s) exceeded"));
                 break;
             }
@@ -750,6 +764,7 @@ impl OpenRouterClient {
                         return (
                             HashMap::new(),
                             LlmMeta {
+                                errors: 1,
                                 error: Some(format!(
                                     "LLM batch budget ({total_budget:.0}s) exceeded"
                                 )),
@@ -798,7 +813,7 @@ impl OpenRouterClient {
                             .await;
                         if bm.is_empty() && meta.errors > 0 {
                             af.store(true, Ordering::Relaxed);
-                        } else if meta.errors == 0 {
+                        } else if !bm.is_empty() {
                             for (gi, q, offs, sr) in &owned_batch {
                                 let has_any = bm.keys().any(|(kgi, _)| kgi == gi);
                                 if has_any || offs.is_empty() {
@@ -866,6 +881,7 @@ impl OpenRouterClient {
         for batch in batches {
             let remaining = total_budget - overall_t0.elapsed().as_secs_f64();
             if remaining < 1.5 {
+                agg.errors += 1;
                 agg.error = Some(format!("LLM batch budget ({total_budget:.0}s) exceeded"));
                 break;
             }
@@ -915,7 +931,8 @@ impl OpenRouterClient {
                     Some(remaining),
                 )
                 .await;
-            let failed = bm.is_empty() && meta.errors > 0;
+            let had_verdicts = !bm.is_empty();
+            let failed = !had_verdicts && meta.errors > 0;
             for ((gi, oid), verdict) in bm {
                 out[gi].insert(oid, verdict);
             }
@@ -934,7 +951,7 @@ impl OpenRouterClient {
             if failed {
                 break;
             }
-            if meta.errors == 0 {
+            if had_verdicts {
                 for &(gi, q, offs, sr) in &batch {
                     if !out[gi].is_empty() || offs.is_empty() {
                         continue;
@@ -1546,6 +1563,7 @@ impl OpenRouterClient {
                     meta.error = Some("Missing 'verdicts' list".into());
                     break;
                 };
+                meta.error = None;
                 meta.latency_ms = (t0.elapsed().as_secs_f64() * 10000.0).round() / 10.0;
                 return (arr.clone(), meta);
             }

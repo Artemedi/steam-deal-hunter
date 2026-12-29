@@ -8,7 +8,7 @@ use url::Url;
 
 /// Currency codes accepted by account/store forms and store analysis.
 pub const SUPPORTED_CURRENCIES: &[&str] = &[
-    "RUB", "KZT", "UAH", "TRY", "USD", "EUR", "GBP", "PLN", "CHF",
+    "RUB", "KZT", "UAH", "TRY", "USD", "EUR", "GBP", "PLN", "CHF", "BYN",
 ];
 
 /// Round a floating-point value to 1 decimal place (avoids IEEE-754 display tails).

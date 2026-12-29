@@ -81,17 +81,25 @@ pub(crate) async fn update_extension_settings(
     }
 }
 
+fn ext_err_resp(status: StatusCode, detail: impl Into<String>) -> Response {
+    (
+        status,
+        Json(json!({ "detail": detail.into(), "sdh": true })),
+    )
+        .into_response()
+}
+
 /// Enforce opt-in flag and constant-time Bearer token authentication on `/api/ext/*`.
 fn verify_ext_auth(st: &AppState, headers: &HeaderMap) -> Result<(), Response> {
     let cfg = st.service.db.get_extension_settings();
     if !cfg.enabled {
-        return Err(err_resp(
+        return Err(ext_err_resp(
             StatusCode::FORBIDDEN,
             "Интеграция с расширением отключена в настройках SDH.",
         ));
     }
     if cfg.token.is_empty() {
-        return Err(err_resp(
+        return Err(ext_err_resp(
             StatusCode::UNAUTHORIZED,
             "Токен расширения не настроен.",
         ));
@@ -106,13 +114,13 @@ fn verify_ext_auth(st: &AppState, headers: &HeaderMap) -> Result<(), Response> {
         .or_else(|| auth.strip_prefix("bearer "))
         .map(str::trim)
     else {
-        return Err(err_resp(
+        return Err(ext_err_resp(
             StatusCode::UNAUTHORIZED,
             "Отсутствует заголовок Authorization: Bearer <token>.",
         ));
     };
     if !constant_time_eq(provided.as_bytes(), cfg.token.as_bytes()) {
-        return Err(err_resp(
+        return Err(ext_err_resp(
             StatusCode::UNAUTHORIZED,
             "Неверный токен сопряжения расширения.",
         ));
@@ -208,6 +216,7 @@ pub(crate) async fn ext_ping(State(st): State<AppState>, headers: HeaderMap) -> 
     let (rates, fx_source) = st.service.fx.get_rates().await;
     Json(json!({
         "ok": true,
+        "sdh": true,
         "version": APP_VERSION,
         "active_account": {
             "id": acc.id,

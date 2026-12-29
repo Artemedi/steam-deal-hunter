@@ -220,26 +220,32 @@ impl Database {
         updated
     }
 
-    /// Delete an account atomically (refuses deleting the last remaining account).
+    /// Delete an account atomically (refuses deleting the last remaining personal account).
     pub fn delete_account(&self, account_id: i64) -> Result<bool, String> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        let total: i64 = tx
-            .query_row("SELECT COUNT(*) FROM steam_accounts", [], |r| r.get(0))
-            .unwrap_or(0);
-        let exists: Option<i64> = tx
+        let target_is_friend: Option<i64> = tx
             .query_row(
-                "SELECT id FROM steam_accounts WHERE id = ?1",
+                "SELECT is_friend FROM steam_accounts WHERE id = ?1",
                 params![account_id],
                 |r| r.get(0),
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        if exists.is_none() {
+        let Some(is_friend_flag) = target_is_friend else {
             return Ok(false);
-        }
-        if total <= 1 {
-            return Err("Нельзя удалить единственный оставшийся аккаунт.".to_string());
+        };
+        if is_friend_flag == 0 {
+            let own_total: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM steam_accounts WHERE is_friend = 0",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if own_total <= 1 {
+                return Err("Нельзя удалить единственный оставшийся личный аккаунт.".to_string());
+            }
         }
         tx.execute(
             "DELETE FROM account_owned_games WHERE account_id = ?1",
@@ -265,17 +271,19 @@ impl Database {
         if deleted > 0 {
             let def_cnt: i64 = tx
                 .query_row(
-                    "SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1",
+                    "SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1 AND is_friend = 0",
                     [],
                     |r| r.get(0),
                 )
                 .unwrap_or(0);
             if def_cnt == 0 {
                 if let Ok(first_id) = tx.query_row(
-                    "SELECT id FROM steam_accounts ORDER BY id ASC LIMIT 1",
+                    "SELECT id FROM steam_accounts WHERE is_friend = 0 ORDER BY id ASC LIMIT 1",
                     [],
                     |r| r.get::<_, i64>(0),
                 ) {
+                    tx.execute("UPDATE steam_accounts SET is_default = 0", [])
+                        .map_err(|e| e.to_string())?;
                     tx.execute(
                         "UPDATE steam_accounts SET is_default = 1 WHERE id = ?1",
                         params![first_id],

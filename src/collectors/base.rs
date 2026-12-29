@@ -76,6 +76,7 @@ fn currency_patterns() -> &'static [(Regex, &'static str)] {
     static PATS: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
     PATS.get_or_init(|| {
         vec![
+            (Regex::new(r"(?i)\bbyn\b|бел\.?\s*руб").unwrap(), "BYN"),
             (
                 Regex::new(r"(?i)₽|(?:руб\.?|р\.(?:$|[^\p{L}\p{N}_])|\brur\b|\brub\b)").unwrap(),
                 "RUB",
@@ -127,31 +128,40 @@ fn parse_numeric_token(token: &str) -> Option<f64> {
     (val > 0.0 && val.is_finite()).then_some(val)
 }
 
-/// Collapse whitespace thousands separators between ASCII digits (`"1 299р."` -> `"1299р."`).
+/// Collapse single horizontal-space thousands separators (`"1 299р."` -> `"1299р."`)
+/// without merging distinct numbers like `"1999 599 ₽"` or `"Cyberpunk 2077 999 ₽"`.
 fn collapse_space_thousands(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
+    let mut run_len = 0usize;
+    let mut in_thousands = false;
     while i < chars.len() {
         let c = chars[i];
         if c.is_ascii_digit() {
             out.push(c);
-            let mut j = i + 1;
-            while j < chars.len() && chars[j].is_whitespace() {
-                j += 1;
-            }
-            if j > i + 1
-                && j + 3 <= chars.len()
-                && chars[j].is_ascii_digit()
-                && chars[j + 1].is_ascii_digit()
-                && chars[j + 2].is_ascii_digit()
-                && (j + 3 == chars.len() || !chars[j + 3].is_ascii_digit())
+            run_len += 1;
+            let sep_ok =
+                i + 1 < chars.len() && matches!(chars[i + 1], ' ' | '\u{00A0}' | '\u{202F}');
+            let group_ok =
+                (!in_thousands && (1..=3).contains(&run_len)) || (in_thousands && run_len == 3);
+            if sep_ok
+                && group_ok
+                && i + 4 < chars.len()
+                && chars[i + 2].is_ascii_digit()
+                && chars[i + 3].is_ascii_digit()
+                && chars[i + 4].is_ascii_digit()
+                && (i + 5 == chars.len() || !chars[i + 5].is_ascii_digit())
             {
-                i = j;
+                in_thousands = true;
+                run_len = 0;
+                i += 2;
                 continue;
             }
             i += 1;
         } else {
+            run_len = 0;
+            in_thousands = false;
             out.push(c);
             i += 1;
         }

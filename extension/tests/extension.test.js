@@ -149,3 +149,108 @@ test('content.js parses cleanly and boots idempotently in Steam Client isolated 
   assert.equal(sandbox.__SDH_CONTENT_BOOTED__, true);
   assert.equal(sentMessages.length, 0, 'Should not send lookup until purchase anchor exists');
 });
+
+test('background.js blocks SDH_PING/SDH_SCAN_PORT from content scripts and probes ports without leaking Bearer token', async () => {
+  const sharedSrc = fs.readFileSync(path.join(extDir, 'shared.js'), 'utf8');
+  const bgSrc = fs.readFileSync(path.join(extDir, 'background.js'), 'utf8');
+
+  let listener = null;
+  const fetchedCalls = [];
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    importScripts: () => {},
+    chrome: {
+      runtime: {
+        id: 'ext-test-id',
+        onMessage: {
+          addListener(fn) {
+            listener = fn;
+          },
+        },
+      },
+      storage: {
+        local: {
+          async get(defaults) {
+            return { ...defaults, port: 8765, token: 'SECRET_TOKEN_123' };
+          },
+        },
+      },
+    },
+    fetch: async (url, opts = {}) => {
+      fetchedCalls.push({ url, headers: opts.headers || {} });
+      if (url.includes(':8765/')) {
+        // Unrelated non-SDH dev server returning HTML 200
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            throw new SyntaxError('Unexpected token <');
+          },
+        };
+      }
+      if (url.includes(':8766/')) {
+        // Real SDH responding to unauthenticated probe with sdh: true
+        if (!opts.headers?.Authorization) {
+          return {
+            ok: false,
+            status: 401,
+            async json() {
+              return { detail: 'Отсутствует заголовок Authorization: Bearer <token>.', sdh: true };
+            },
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { ok: true, sdh: true, version: '0.6.0' };
+          },
+        };
+      }
+      throw new Error('ECONNREFUSED');
+    },
+  };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(sharedSrc, ctx);
+  vm.runInContext(bgSrc, ctx);
+
+  assert.equal(typeof listener, 'function');
+  const dispatch = (msg, sender) =>
+    new Promise((resolve) => {
+      listener(msg, sender, resolve);
+    });
+
+  // 1. Content script (has sender.tab) must be rejected on SDH_PING and SDH_SCAN_PORT
+  const badPing = await dispatch(
+    { type: 'SDH_PING', port: 9999 },
+    { id: 'ext-test-id', tab: { id: 1 } }
+  );
+  assert.equal(badPing.ok, false);
+  assert.equal(badPing.code, 'FORBIDDEN');
+  assert.equal(fetchedCalls.length, 0, 'Content script must never trigger SDH_PING fetch');
+
+  // 2. Popup (no sender.tab) SDH_SCAN_PORT works even with empty token & skips non-SDH HTML 200 on 8765
+  const scanEmpty = await dispatch(
+    { type: 'SDH_SCAN_PORT', token: '' },
+    { id: 'ext-test-id' }
+  );
+  assert.equal(scanEmpty.ok, true);
+  assert.equal(scanEmpty.foundPort, 8766);
+  // Verify NO Authorization header was sent to unrelated 8765 or during unauthenticated probe
+  for (const call of fetchedCalls) {
+    assert.equal(call.headers.Authorization, undefined, `Token leaked to ${call.url}`);
+  }
+
+  // 3. Direct SDH_PING against non-SDH HTML 200 returns BAD_RESPONSE instead of ok: true + null data
+  const htmlPing = await dispatch(
+    { type: 'SDH_PING', port: 8765, token: 'SECRET_TOKEN_123' },
+    { id: 'ext-test-id' }
+  );
+  assert.equal(htmlPing.ok, false);
+  assert.equal(htmlPing.code, 'BAD_RESPONSE');
+});

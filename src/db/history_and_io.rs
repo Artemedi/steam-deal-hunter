@@ -466,6 +466,29 @@ impl Database {
                 .map_err(|e| e.to_string())?;
             }
         }
+        // Guarantee at least one personal default account remains after config import.
+        let def_own_cnt: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM steam_accounts WHERE is_default = 1 AND is_friend = 0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if def_own_cnt == 0 {
+            if let Ok(first_own_id) = tx.query_row(
+                "SELECT id FROM steam_accounts WHERE is_friend = 0 ORDER BY id ASC LIMIT 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            ) {
+                tx.execute("UPDATE steam_accounts SET is_default = 0", [])
+                    .map_err(|e| e.to_string())?;
+                tx.execute(
+                    "UPDATE steam_accounts SET is_default = 1 WHERE id = ?1",
+                    params![first_own_id],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
         let now_iso = Utc::now().to_rfc3339();
         for (pname, pprov, pbase, pkey, pmodel, pfbs, pfree) in &validated_profiles {
             let prev: Option<(i64, String, String)> = tx

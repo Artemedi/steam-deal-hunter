@@ -35,8 +35,8 @@ use crate::steam_client::{
 };
 use crate::updater::UpdateChecker;
 
-/// Application version `v0.6.0`.
-pub const APP_VERSION: &str = "0.6.0";
+/// Application version `v0.6.1`.
+pub const APP_VERSION: &str = "0.6.1";
 
 #[derive(Clone)]
 pub struct AppState {

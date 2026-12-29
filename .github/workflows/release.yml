@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   verify:
@@ -229,6 +229,8 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     needs: [verify, build-rust, build-macos, package-extras]
     if: ${{ always() && needs.verify.result == 'success' && needs.build-rust.result == 'success' && needs.package-extras.result == 'success' }}
     env:
@@ -256,8 +258,13 @@ jobs:
 
       - name: Upload assets to GitHub Release
         shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
           NOTES="docs/releases/${TAG}.md"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber

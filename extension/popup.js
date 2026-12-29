@@ -36,11 +36,18 @@ function updateOpenLink(port) {
 
 async function pingCurrent(port, token) {
   setStatus('muted', 'Проверка…');
-  const res = await ext.runtime.sendMessage({
-    type: 'SDH_PING',
-    port: shared.clampPort(port),
-    token: String(token || '').trim(),
-  });
+  let res = null;
+  try {
+    res = await ext.runtime.sendMessage({
+      type: 'SDH_PING',
+      port: shared.clampPort(port),
+      token: String(token || '').trim(),
+    });
+  } catch (err) {
+    setStatus('err', 'Ошибка');
+    setMsg('err', (err && err.message) || 'Не удалось связаться с фоновым сервисом расширения.');
+    return;
+  }
   if (res && res.ok) {
     const ver = res.data?.version ? `v${res.data.version}` : 'OK';
     const acc = res.data?.active_account
@@ -108,6 +115,9 @@ scanBtn.addEventListener('click', async () => {
       setStatus('err', 'Не найден');
       setMsg('err', res?.error || 'Локальный SDH не найден на портах 8765–8770.');
     }
+  } catch (err) {
+    setStatus('err', 'Ошибка');
+    setMsg('err', (err && err.message) || 'Ошибка поиска локального SDH.');
   } finally {
     scanBtn.disabled = false;
   }

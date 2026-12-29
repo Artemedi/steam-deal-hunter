@@ -348,49 +348,48 @@ fn test_history_limit_trim_and_steam_wishlist_reimport() {
 }
 
 #[tokio::test]
-async fn test_cross_engine_python_sqlite_bootstrap() {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let py_repo = if manifest_dir.join("src").join("deal_hunter").is_dir() {
-        manifest_dir.to_path_buf()
-    } else {
-        manifest_dir
-            .parent()
-            .expect("parent dir")
-            .join("steam-deal-hunter")
-    };
-    let py = [
-        py_repo.join(".venv").join("Scripts").join("python.exe"),
-        py_repo.join(".venv").join("bin").join("python"),
-    ]
-    .into_iter()
-    .find(|p| p.exists());
-    let Some(py) = py else {
-        return;
-    };
-    let py_src = py_repo.join("src");
+async fn test_legacy_sqlite_schema_migration_and_bootstrap() {
     let tmp = tempfile::tempdir().unwrap();
-    let db_path = tmp.path().join("shared_from_py.db");
-    let script = format!(
-        r#"import sys
-from pathlib import Path
-sys.path.insert(0, r'{}')
-from deal_hunter.db import Database
-from deal_hunter.models import AppSettingsUpdate, LlmProfileCreate, WishlistItem
-db = Database(Path(r'{}'))
-db.update_settings(AppSettingsUpdate(api_key='sk-or-v1-crosseng9999', model='openrouter/free', edition_delta_pct=22, history_limit=75))
-db.save_llm_profile(LlmProfileCreate(name='CrossEngineProfile', api_provider='openrouter', api_base_url='https://openrouter.ai/api/v1', model='openrouter/free'))
-db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600, last_check_fallback=True, last_checked_at='2026-12-25T10:00:00Z'))
-"#,
-        py_src.display(),
-        db_path.display()
-    );
-    let status = std::process::Command::new(py)
-        .env_remove("PYTHONHOME")
-        .env_remove("PYTHONPATH")
-        .args(["-c", &script])
-        .status()
+    let db_path = tmp.path().join("legacy_v05.db");
+    // Seed a pre-v0.6.0 SQLite DB missing newer columns (`is_friend`, `profile_country`, `last_check_fallback`, etc.)
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE steam_accounts (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL,
+                 region TEXT NOT NULL DEFAULT 'RU',
+                 currency TEXT NOT NULL DEFAULT 'RUB',
+                 allow_gifts INTEGER NOT NULL DEFAULT 1,
+                 allow_keys INTEGER NOT NULL DEFAULT 1,
+                 steam_profile_url TEXT NOT NULL DEFAULT '',
+                 notes TEXT NOT NULL DEFAULT '',
+                 is_default INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE wishlist (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 query TEXT NOT NULL,
+                 account_id INTEGER,
+                 target_price_rub REAL,
+                 last_best_price_rub REAL,
+                 prev_best_price_rub REAL,
+                 last_best_store TEXT NOT NULL DEFAULT '',
+                 last_best_url TEXT NOT NULL DEFAULT '',
+                 last_best_region TEXT NOT NULL DEFAULT '',
+                 last_checked_at TEXT
+             );
+             INSERT INTO settings (key, value) VALUES
+                 ('api_key', 'sk-or-v1-legacydb9999'),
+                 ('edition_delta_pct', '22'),
+                 ('history_limit', '75');
+             INSERT INTO steam_accounts (name, region, currency, is_default)
+                 VALUES ('Основной (РФ)', 'RU', 'RUB', 1);
+             INSERT INTO wishlist (query, account_id, last_checked_at)
+                 VALUES ('Terraria', 1, '2026-12-25T10:00:00Z');",
+        )
         .unwrap();
-    assert!(status.success(), "Python DB seed failed");
+    }
 
     let db = Database::open(&db_path).unwrap();
     let app = build_router(db, ["127.0.0.1".into()]);
@@ -408,11 +407,10 @@ db.add_wishlist(WishlistItem(query='Terraria', account_id=1, steam_app_id=105600
     assert_eq!(boot["settings"]["history_limit"], 75);
     assert_eq!(boot["settings"]["has_api_key"], true);
     assert_eq!(boot["settings"]["api_key_masked"], "sk-or-v...9999");
-    assert_eq!(boot["llm_profiles"][0]["name"], "CrossEngineProfile");
     assert_eq!(boot["wishlist"][0]["query"], "Terraria");
-    assert_eq!(boot["wishlist"][0]["steam_app_id"], 105600);
-    assert_eq!(boot["wishlist"][0]["last_check_fallback"], true);
-    assert!(boot["accounts"].as_array().unwrap().len() >= 3);
+    assert_eq!(boot["wishlist"][0]["last_check_fallback"], false);
+    assert_eq!(boot["accounts"][0]["is_friend"], false);
+    assert_eq!(boot["accounts"][0]["profile_country"], "");
     assert!(boot["stores"].as_array().unwrap().len() >= 6);
 }
 
@@ -1040,4 +1038,67 @@ fn test_friend_accounts_owned_isolation_and_wishlist_hints() {
     assert!(imp_friend.is_friend);
     assert_eq!(imp_friend.region, "UNKNOWN");
     assert_eq!(imp_friend.profile_country, "BG");
+
+    // R1-7: Deleting last personal account must fail even when friend accounts exist,
+    // and deleting a non-last personal default must never promote a friend to is_default=1.
+    let db3 = Database::open(tmp2.path().join("test3.db")).unwrap();
+    let initial_accounts = db3.list_accounts();
+    for a in initial_accounts.iter().skip(1) {
+        db3.delete_account(a.id.unwrap()).unwrap();
+    }
+    let only_own = db3.list_accounts()[0].clone();
+    let only_own_id = only_own.id.unwrap();
+    let f1 = db3
+        .create_account(&SteamAccount {
+            id: None,
+            name: "FriendFirst".into(),
+            region: "UNKNOWN".into(),
+            currency: "USD".into(),
+            allow_gifts: false,
+            allow_keys: true,
+            steam_profile_url: String::new(),
+            steam_id64: String::new(),
+            owned_games_count: 0,
+            library_synced_at: None,
+            notes: String::new(),
+            is_default: false,
+            is_friend: true,
+            profile_country: String::new(),
+        })
+        .unwrap();
+    assert!(
+        db3.delete_account(only_own_id).is_err(),
+        "must refuse deleting last personal account when friend accounts exist"
+    );
+    // Add second personal account, delete first personal default -> second personal becomes default, NOT friend
+    let own2 = db3
+        .create_account(&SteamAccount {
+            id: None,
+            name: "SecondOwn".into(),
+            region: "KZ".into(),
+            currency: "KZT".into(),
+            allow_gifts: true,
+            allow_keys: true,
+            steam_profile_url: String::new(),
+            steam_id64: String::new(),
+            owned_games_count: 0,
+            library_synced_at: None,
+            notes: String::new(),
+            is_default: false,
+            is_friend: false,
+            profile_country: String::new(),
+        })
+        .unwrap();
+    assert!(db3.delete_account(only_own_id).unwrap());
+    let after_del = db3.list_accounts();
+    let f1_after = after_del.iter().find(|a| a.id == f1.id).unwrap();
+    let own2_after = after_del.iter().find(|a| a.id == own2.id).unwrap();
+    assert!(
+        !f1_after.is_default,
+        "friend must never be promoted to default"
+    );
+    assert!(
+        own2_after.is_default,
+        "remaining personal account must become default"
+    );
 }

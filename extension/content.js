@@ -313,6 +313,7 @@
       loading: true,
       searching: false,
       addingWl: false,
+      wlError: '',
       expanded: false,
       errorCode: null,
       errorMsg: '',
@@ -526,8 +527,9 @@
           type: 'button',
           class: state.inWishlist ? 'btn btn-ok' : 'btn',
           disabled: state.addingWl || state.inWishlist,
+          title: state.wlError || '',
         },
-        state.inWishlist ? '★ В вишлисте' : state.addingWl ? '…' : '+ Вишлист'
+        state.inWishlist ? '★ В вишлисте' : state.addingWl ? '…' : state.wlError ? '⚠ Повторить' : '+ Вишлист'
       );
       if (!state.inWishlist) {
         wlBtn.addEventListener('click', () => addWishlist());
@@ -535,13 +537,28 @@
       actions.appendChild(wlBtn);
     }
 
+    async function sendRuntimeMessage(payload) {
+      try {
+        return await ext.runtime.sendMessage(payload);
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'DISCONNECTED',
+          error:
+            (err && err.message) ||
+            'Связь с расширением или локальным SDH прервана. Повторите попытку.',
+        };
+      }
+    }
+
     async function runLookup() {
       state.loading = true;
       state.errorCode = null;
       state.errorMsg = '';
+      state.wlError = '';
       render();
 
-      const res = await ext.runtime.sendMessage({
+      const res = await sendRuntimeMessage({
         type: 'SDH_LOOKUP',
         appId,
         query: gameTitle,
@@ -575,7 +592,7 @@
       state.errorCode = null;
       render();
 
-      const res = await ext.runtime.sendMessage({
+      const res = await sendRuntimeMessage({
         type: 'SDH_SEARCH',
         query: gameTitle,
         fastDeterministic: Boolean(fastDeterministic),
@@ -597,8 +614,9 @@
 
     async function addWishlist() {
       state.addingWl = true;
+      state.wlError = '';
       render();
-      const res = await ext.runtime.sendMessage({
+      const res = await sendRuntimeMessage({
         type: 'SDH_ADD_WISHLIST',
         query: gameTitle,
         appId,
@@ -607,14 +625,33 @@
       state.addingWl = false;
       if (res && res.ok) {
         state.inWishlist = true;
+        state.wlError = '';
       } else {
-        state.errorCode = res?.code || 'ERROR';
-        state.errorMsg = res?.error || 'Не удалось добавить в вишлист.';
+        state.wlError = res?.error || 'Не удалось добавить в вишлист.';
       }
       render();
     }
 
     runLookup();
+  }
+
+  function domMatchesAppId(appId) {
+    const target = String(appId);
+    const canon = document.querySelector('link[rel="canonical"]');
+    if (canon) {
+      const canonId = shared.parseSteamAppId(canon.getAttribute('href') || '');
+      if (canonId && String(canonId) !== target) return false;
+    }
+    const purchaseInput = document.querySelector('#game_area_purchase input[name="appid"]');
+    if (purchaseInput && purchaseInput.value && /^\d+$/.test(purchaseInput.value.trim())) {
+      if (purchaseInput.value.trim() !== target) return false;
+    }
+    const purchaseBlock = document.querySelector('#game_area_purchase [data-appid]');
+    if (purchaseBlock) {
+      const attr = String(purchaseBlock.getAttribute('data-appid') || '').trim();
+      if (/^\d+$/.test(attr) && attr !== target) return false;
+    }
+    return true;
   }
 
   function tryMountForCurrentPage() {
@@ -631,10 +668,14 @@
     }
 
     if (existing) {
-      if (existing.getAttribute('data-sdh-appid') === String(appId)) {
+      if (existing.getAttribute('data-sdh-appid') === String(appId) && existing.isConnected) {
         return true;
       }
       existing.remove();
+    }
+
+    if (!domMatchesAppId(appId)) {
+      return false;
     }
 
     const anchor =
@@ -649,6 +690,12 @@
 
     const host = document.createElement('div');
     mountCardInstance(host, anchor, appId, gameTitle);
+    // Guard against late SPA DOM replacement in Steam Client CEF detaching our freshly mounted card.
+    setTimeout(() => {
+      if (!host.isConnected && shared.parseSteamAppId(window.location.href) === appId) {
+        scheduleMount();
+      }
+    }, 600);
     return true;
   }
 

@@ -183,11 +183,13 @@ pub async fn resolve_steam_id64(profile_url: &str, steam_api_key: &str) -> Resul
 }
 
 /// Fetch public Steam profile country hints (`loccountrycode`) in batches of 100 via Steam Web API.
-/// Returns `steam_id64 -> ISO-2 country code` (only for profiles where the user filled out Location).
+/// Returns `steam_id64 -> Option<ISO-2>` ONLY for profiles returned in a 200 OK response
+/// (`Some(cc)` when Location is set, `None` when omitted), so callers can distinguish API errors
+/// (key absent from map) from an empty profile country.
 pub async fn fetch_profile_countries(
     steam_ids: &[String],
     steam_api_key: &str,
-) -> HashMap<String, String> {
+) -> HashMap<String, Option<String>> {
     let mut out = HashMap::new();
     let key = steam_api_key.trim();
     if key.is_empty() || steam_ids.is_empty() {
@@ -223,14 +225,13 @@ pub async fn fetch_profile_countries(
                 let Some(sid) = p.get("steamid").and_then(Value::as_str) else {
                     continue;
                 };
-                if let Some(cc) = p
+                let cc = p
                     .get("loccountrycode")
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                {
-                    out.insert(sid.to_string(), cc.to_ascii_uppercase());
-                }
+                    .map(str::to_ascii_uppercase);
+                out.insert(sid.to_string(), cc);
             }
         }
     }

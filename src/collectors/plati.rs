@@ -177,20 +177,40 @@ pub fn apply_digiseller_region_options_for_region(
         offer.description = combined.chars().take(1400).collect();
     }
 
+    fn is_region_option_variant_text(text: &str) -> bool {
+        static REGION_VAR_RE: OnceLock<Regex> = OnceLock::new();
+        if is_ru_variant_text(text) {
+            return true;
+        }
+        REGION_VAR_RE
+            .get_or_init(|| {
+                Regex::new(concat!(
+                    r"(?i)(?:казахстан|украин|турци|аргентин|беларус|европ|сша|китай|япони|",
+                    r"\bснг\b|\bcis\b|\bkz\b|\bua\b|\btr\b|\beu\b|\bus\b|\busa\b|\bglobal\b|",
+                    r"глобал|worldwide|весь\s+мир|все\s+стран|кроме\s+рф|без\s+рф|region\s*free)"
+                ))
+                .unwrap()
+            })
+            .is_match(text)
+    }
+
     let Some(options) = product.get("options").and_then(Value::as_array) else {
         return true;
     };
     let mut notes = Vec::new();
+    let mut seen_region_opt = false;
+    let mut any_ru_opt = false;
     for opt in options {
         let label = opt
             .get("label")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_lowercase();
-        if !["регион", "region", "страна", "выберите вариант", "издание"]
+        let explicit_region_label = ["регион", "region", "страна"]
             .iter()
-            .any(|k| label.contains(k))
-        {
+            .any(|k| label.contains(k));
+        let generic_variant_label = label.contains("выберите вариант");
+        if !explicit_region_label && !generic_variant_label {
             continue;
         }
         let Some(variants) = opt.get("variants").and_then(Value::as_array) else {
@@ -203,99 +223,105 @@ pub fn apply_digiseller_region_options_for_region(
         if vis.is_empty() {
             continue;
         }
-        if ["регион", "region", "страна", "выберите вариант"]
+        let var_texts: Vec<String> = vis
             .iter()
-            .any(|k| label.contains(k))
-        {
-            let var_texts: Vec<String> = vis
-                .iter()
-                .filter_map(|v| v.get("text").and_then(Value::as_str))
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let def_var = vis
-                .iter()
-                .find(|v| {
-                    matches!(v.get("default"), Some(Value::Bool(true)))
-                        || v.get("default").and_then(Value::as_i64) == Some(1)
-                        || v.get("default").and_then(Value::as_str) == Some("1")
-                })
-                .unwrap_or(&vis[0]);
-            let def_text = def_var.get("text").and_then(Value::as_str).unwrap_or("");
-            let ru_var = vis
-                .iter()
-                .find(|v| is_ru_variant_text(v.get("text").and_then(Value::as_str).unwrap_or("")));
+            .filter_map(|v| v.get("text").and_then(Value::as_str))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        // Generic "Выберите вариант" may list editions ("Standard", "Deluxe") rather than regions;
+        // only treat it as a region selector when at least one visible option names a region.
+        if !explicit_region_label && !var_texts.iter().any(|t| is_region_option_variant_text(t)) {
+            continue;
+        }
+        seen_region_opt = true;
+        let def_var = vis
+            .iter()
+            .find(|v| {
+                matches!(v.get("default"), Some(Value::Bool(true)))
+                    || v.get("default").and_then(Value::as_i64) == Some(1)
+                    || v.get("default").and_then(Value::as_str) == Some("1")
+            })
+            .unwrap_or(&vis[0]);
+        let def_text = def_var.get("text").and_then(Value::as_str).unwrap_or("");
+        let ru_var = vis
+            .iter()
+            .find(|v| is_ru_variant_text(v.get("text").and_then(Value::as_str).unwrap_or("")));
 
-            let has_ru = ru_var.is_some();
-            offer
-                .raw_meta
-                .insert("digiseller_has_ru_option".into(), Value::Bool(has_ru));
-            if let Some(rv) = ru_var {
-                if account_region.eq_ignore_ascii_case("RU") && !is_ru_variant_text(def_text) {
-                    if let Some(base_price) = offer.price_rub {
-                        let raw_mod = rv
-                            .get("modify_value")
-                            .and_then(|v| {
-                                v.as_f64()
-                                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-                            })
-                            .unwrap_or(0.0);
-                        let sign_str = rv
-                            .get("modify")
-                            .and_then(Value::as_str)
-                            .unwrap_or("+")
-                            .trim();
-                        let mod_type = rv
-                            .get("modify_type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_uppercase();
-                        let is_neg = sign_str.starts_with('-') || raw_mod < 0.0;
-                        let abs_val = raw_mod.abs();
-                        if abs_val > 0.0 {
-                            let new_price =
-                                if mod_type.is_empty() || mod_type == "RUB" || mod_type == "RUR" {
-                                    let delta = if is_neg { -abs_val } else { abs_val };
-                                    Some(round2(base_price + delta))
-                                } else if mod_type == "%" {
-                                    let factor =
-                                        1.0 + (if is_neg { -abs_val } else { abs_val }) / 100.0;
-                                    Some(round2(base_price * factor))
-                                } else {
-                                    None
-                                };
-                            if let Some(np) = new_price.filter(|&p| p > 0.0) {
-                                offer.price_rub = Some(np);
-                                offer.native_price = Some(np);
-                                let sgn = if is_neg { "-" } else { "+" };
-                                let unit = if mod_type == "%" { "%" } else { " ₽" };
-                                notes.push(format!("Цена скорректирована под вариант РФ ({sgn}{abs_val:.0}{unit})."));
-                            }
+        let has_ru = ru_var.is_some();
+        any_ru_opt |= has_ru;
+        if let Some(rv) = ru_var {
+            if account_region.eq_ignore_ascii_case("RU") && !is_ru_variant_text(def_text) {
+                if let Some(base_price) = offer.price_rub {
+                    let raw_mod = rv
+                        .get("modify_value")
+                        .and_then(|v| {
+                            v.as_f64()
+                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                        })
+                        .unwrap_or(0.0);
+                    let sign_str = rv
+                        .get("modify")
+                        .and_then(Value::as_str)
+                        .unwrap_or("+")
+                        .trim();
+                    let mod_type = rv
+                        .get("modify_type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_ascii_uppercase();
+                    let is_neg = sign_str.starts_with('-') || raw_mod < 0.0;
+                    let abs_val = raw_mod.abs();
+                    if abs_val > 0.0 {
+                        let new_price =
+                            if mod_type.is_empty() || mod_type == "RUB" || mod_type == "RUR" {
+                                let delta = if is_neg { -abs_val } else { abs_val };
+                                Some(round2(base_price + delta))
+                            } else if mod_type == "%" {
+                                let factor =
+                                    1.0 + (if is_neg { -abs_val } else { abs_val }) / 100.0;
+                                Some(round2(base_price * factor))
+                            } else {
+                                None
+                            };
+                        if let Some(np) = new_price.filter(|&p| p > 0.0) {
+                            offer.price_rub = Some(np);
+                            offer.native_price = Some(np);
+                            let sgn = if is_neg { "-" } else { "+" };
+                            let unit = if mod_type == "%" { "%" } else { " ₽" };
+                            notes.push(format!(
+                                "Цена скорректирована под вариант РФ ({sgn}{abs_val:.0}{unit})."
+                            ));
                         }
                     }
                 }
-                notes.push(format!(
-                    "Варианты региона: {}.",
-                    var_texts
-                        .iter()
-                        .take(6)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
-            } else if !var_texts.is_empty() {
-                notes.push(format!(
-                    "Варианты региона (без РФ): {}.",
-                    var_texts
-                        .iter()
-                        .take(6)
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ));
             }
+            notes.push(format!(
+                "Варианты региона: {}.",
+                var_texts
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        } else if !var_texts.is_empty() {
+            notes.push(format!(
+                "Варианты региона (без РФ): {}.",
+                var_texts
+                    .iter()
+                    .take(6)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
+    }
+    if seen_region_opt {
+        offer
+            .raw_meta
+            .insert("digiseller_has_ru_option".into(), Value::Bool(any_ru_opt));
     }
     if !notes.is_empty() {
         let joined = format!("{} {}", notes.join(" "), offer.description);

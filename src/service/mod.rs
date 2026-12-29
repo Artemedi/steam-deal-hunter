@@ -254,7 +254,7 @@ impl DealHunterService {
                 self.history
                     .fetch_historical_low(
                         aid,
-                        &prep.active_account.region,
+                        prep.acc_cc,
                         acc_steam_row,
                         &self.fx,
                         &prep.rates,
@@ -344,7 +344,7 @@ impl DealHunterService {
         for p in &preps {
             let svc = self.clone();
             let aid = p.steam_app_id;
-            let region = p.active_account.region.clone();
+            let region = p.acc_cc.to_string();
             let acc_row = p
                 .steam_regional
                 .iter()
@@ -608,13 +608,15 @@ impl DealHunterService {
         let mut prefiltered_count = 0usize;
         let mut llm_candidates = Vec::new();
         let match_query_for = |title: &str| -> &str {
+            let tc = crate::matchers::normalize::core_title(title);
+            let script_src = if tc.is_empty() { title } else { tc.as_str() };
             if let Some(ref en) = english_title {
-                if is_pure_latin(title) {
+                if is_pure_latin(script_src) {
                     return en.as_str();
                 }
             }
             if let Some(ref ru) = russian_title {
-                if is_pure_cyrillic(title) {
+                if is_pure_cyrillic(script_src) {
                     return ru.as_str();
                 }
             }
@@ -777,7 +779,13 @@ impl DealHunterService {
                             };
                         } else if vc.is_valid_steam_game
                             && english_title.as_deref().is_some_and(|en| {
-                                is_pure_latin(&o.title)
+                                let tc = crate::matchers::normalize::core_title(&o.title);
+                                let s = if tc.is_empty() {
+                                    o.title.as_str()
+                                } else {
+                                    tc.as_str()
+                                };
+                                is_pure_latin(s)
                                     && !evaluate_offer_deterministic(en, o, Some(is_dlc_query))
                                         .is_valid_steam_game
                             })
@@ -793,10 +801,15 @@ impl DealHunterService {
                                 reason: "guard:mismatch_english_steam_title".into(),
                                 matched_accounts: Vec::new(),
                             };
-                        } else if vc.is_valid_steam_game
-                            && steam_has_no_cyrillic_title
-                            && is_pure_cyrillic(&o.title)
-                        {
+                        } else if vc.is_valid_steam_game && steam_has_no_cyrillic_title && {
+                            let tc = crate::matchers::normalize::core_title(&o.title);
+                            let s = if tc.is_empty() {
+                                o.title.as_str()
+                            } else {
+                                tc.as_str()
+                            };
+                            is_pure_cyrillic(s)
+                        } {
                             vc = OfferVerdict {
                                 offer_id: o.offer_id.clone(),
                                 is_valid_steam_game: false,
@@ -810,7 +823,13 @@ impl DealHunterService {
                             };
                         } else if vc.is_valid_steam_game
                             && russian_title.as_deref().is_some_and(|ru| {
-                                is_pure_cyrillic(&o.title)
+                                let tc = crate::matchers::normalize::core_title(&o.title);
+                                let s = if tc.is_empty() {
+                                    o.title.as_str()
+                                } else {
+                                    tc.as_str()
+                                };
+                                is_pure_cyrillic(s)
                                     && !evaluate_offer_deterministic(ru, o, Some(is_dlc_query))
                                         .is_valid_steam_game
                             })
@@ -972,7 +991,28 @@ impl DealHunterService {
                         vc
                     } else {
                         partial_fallback_count += 1;
-                        evaluate_offer_deterministic(&query, o, Some(is_dlc_query))
+                        let tc = crate::matchers::normalize::core_title(&o.title);
+                        let script_src = if tc.is_empty() {
+                            o.title.as_str()
+                        } else {
+                            tc.as_str()
+                        };
+                        let mq = if let Some(ref en) = english_title {
+                            if is_pure_latin(script_src) {
+                                en.as_str()
+                            } else {
+                                query.as_str()
+                            }
+                        } else if let Some(ref ru) = russian_title {
+                            if is_pure_cyrillic(script_src) {
+                                ru.as_str()
+                            } else {
+                                query.as_str()
+                            }
+                        } else {
+                            query.as_str()
+                        };
+                        evaluate_offer_deterministic(mq, o, Some(is_dlc_query))
                     };
                     verdict_map.insert(o.offer_id.clone(), v);
                 }
@@ -1014,9 +1054,30 @@ impl DealHunterService {
                 );
                 effective_matcher = format!("{effective_matcher}->deterministic_fallback");
                 for o in &llm_candidates {
+                    let tc = crate::matchers::normalize::core_title(&o.title);
+                    let script_src = if tc.is_empty() {
+                        o.title.as_str()
+                    } else {
+                        tc.as_str()
+                    };
+                    let mq = if let Some(ref en) = english_title {
+                        if is_pure_latin(script_src) {
+                            en.as_str()
+                        } else {
+                            query.as_str()
+                        }
+                    } else if let Some(ref ru) = russian_title {
+                        if is_pure_cyrillic(script_src) {
+                            ru.as_str()
+                        } else {
+                            query.as_str()
+                        }
+                    } else {
+                        query.as_str()
+                    };
                     verdict_map.insert(
                         o.offer_id.clone(),
-                        evaluate_offer_deterministic(&query, o, Some(is_dlc_query)),
+                        evaluate_offer_deterministic(mq, o, Some(is_dlc_query)),
                     );
                 }
             }
@@ -1376,6 +1437,9 @@ impl DealHunterService {
 
         let delta_pct = raw_settings.edition_delta_pct;
         let recommended_edition = best_exp.as_ref().and_then(|be| {
+            if be.price_anomaly {
+                return None;
+            }
             let ep = be.offer.price_rub?;
             match best_std.as_ref().and_then(|bs| bs.offer.price_rub) {
                 None => Some(be.clone()),
@@ -1386,16 +1450,34 @@ impl DealHunterService {
 
         let best_other = other_region_offers
             .iter()
-            .find(|e| e.offer.price_rub.is_some())
+            .find(|e| {
+                !e.price_anomaly
+                    && e.offer.price_rub.is_some()
+                    && (is_dlc_query || e.verdict.edition_tier != "dlc")
+            })
+            .or_else(|| {
+                other_region_offers
+                    .iter()
+                    .find(|e| !e.price_anomaly && e.offer.price_rub.is_some())
+            })
+            .or_else(|| {
+                other_region_offers
+                    .iter()
+                    .find(|e| e.offer.price_rub.is_some())
+            })
             .cloned();
         let best_acc_any = [best_std.as_ref(), best_exp.as_ref()]
             .into_iter()
             .flatten()
+            .filter(|x| !x.price_anomaly)
             .filter_map(|x| x.offer.price_rub)
             .fold(None::<f64>, |acc, p| Some(acc.map_or(p, |c| c.min(p))));
         let (other_savings_rub, other_savings_pct) = match (
             best_acc_any,
-            best_other.as_ref().and_then(|e| e.offer.price_rub),
+            best_other
+                .as_ref()
+                .filter(|e| !e.price_anomaly && (is_dlc_query || e.verdict.edition_tier != "dlc"))
+                .and_then(|e| e.offer.price_rub),
         ) {
             (Some(ap), Some(op)) if ap - op > 1.0 && ap > 0.0 => {
                 (Some(round1(ap - op)), Some(round1((ap - op) / ap * 100.0)))

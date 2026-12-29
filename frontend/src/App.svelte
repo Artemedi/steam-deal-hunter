@@ -553,6 +553,8 @@
     }
   }
 
+  let steamClientSeq = 0;
+
   async function updateExtensionIntegration(payload, okMsg) {
     extBusy = true;
     try {
@@ -561,8 +563,10 @@
         body: payload,
       });
       showToast(okMsg);
+      return true;
     } catch (err) {
       showToast(err.message, 'err');
+      return false;
     } finally {
       extBusy = false;
     }
@@ -580,11 +584,16 @@
   }
 
   async function loadSteamClientSettings() {
+    const seq = ++steamClientSeq;
     try {
       const res = await api('/api/settings/steam-client');
+      if (seq !== steamClientSeq) return;
       if (res && typeof res === 'object') {
+        const prevPort = steamClient?.cdp_port;
         steamClient = res;
-        steamPortDraft = res.cdp_port || 28765;
+        if (prevPort !== res.cdp_port || !steamPortDraft) {
+          steamPortDraft = res.cdp_port || 28765;
+        }
       }
     } catch {
       // Ignore if running on older backend
@@ -592,25 +601,28 @@
   }
 
   async function updateSteamClientIntegration(payload, okMsg) {
+    const seq = ++steamClientSeq;
     steamBusy = true;
     try {
       const res = await api('/api/settings/steam-client', {
         method: 'POST',
         body: payload,
       });
-      if (res && typeof res === 'object') {
+      if (seq === steamClientSeq && res && typeof res === 'object') {
         steamClient = res;
         steamPortDraft = res.cdp_port || 28765;
       }
       if (okMsg) showToast(okMsg);
+      return true;
     } catch (err) {
       showToast(err.message, 'err');
+      return false;
     } finally {
       steamBusy = false;
     }
   }
 
-  async function toggleSteamClientMaster(nextEnabled) {
+  async function toggleSteamClientMaster(nextEnabled, checkboxEl = null) {
     const needSetup =
       nextEnabled &&
       steamClient.cef_flag?.steam_detected &&
@@ -619,7 +631,11 @@
     const payload = needSetup
       ? { enabled: true, configure_cef_flag: true }
       : { enabled: nextEnabled };
-    await updateSteamClientIntegration(payload, null);
+    const ok = await updateSteamClientIntegration(payload, null);
+    if (!ok) {
+      if (checkboxEl) checkboxEl.checked = Boolean(steamClient.enabled);
+      return;
+    }
     if (!nextEnabled) {
       showToast('Интеграция с клиентом Steam выключена');
     } else if (steamClient.runtime?.cdp_reachable) {
@@ -778,16 +794,34 @@
     if (!r) return null;
     const acc = item?.account_id ? accounts.find((a) => a.id === item.account_id) : activeAccount;
     const accReg = (acc?.region || 'RU').toUpperCase();
-    if (accReg === 'GLOBAL' || r === 'GLOBAL') return true;
+    if (accReg === 'GLOBAL' || r === 'GLOBAL' || r === accReg) return true;
+    if (
+      r === 'OTHER' &&
+      ['EU', 'US', 'AR', 'CH'].includes(accReg) &&
+      String(item?.last_best_store || '').toLowerCase().includes('steam')
+    ) {
+      return true;
+    }
     const map = {
       RU: ['RU_CIS', 'RU_ONLY', 'GLOBAL'],
       KZ: ['RU_CIS', 'CIS_NO_RU', 'KZ_ONLY', 'GLOBAL'],
       UA: ['RU_CIS', 'CIS_NO_RU', 'UA_ONLY', 'GLOBAL'],
       CIS: ['RU_CIS', 'CIS_NO_RU', 'KZ_ONLY', 'GLOBAL'],
       TR: ['TR_ONLY', 'GLOBAL'],
+      EU: ['EU', 'GLOBAL'],
+      US: ['US', 'GLOBAL'],
+      AR: ['AR', 'GLOBAL'],
+      CH: ['CH', 'GLOBAL'],
       UNKNOWN: ['GLOBAL'],
     };
     return (map[accReg] || ['GLOBAL']).includes(r);
+  }
+
+  function wishlistPriceColor(item) {
+    if (!item?._sav) return 'color: var(--fg)';
+    if (item._sav.diffRub < -1) return 'color: var(--ok)';
+    if (item._sav.diffRub > 1) return 'color: var(--rose)';
+    return 'color: var(--accent-text)';
   }
 
   function deriveNameFromSteamUrl(url, region) {
@@ -954,6 +988,8 @@
     return Date.now() - ts < WISHLIST_FRESH_MS;
   }
 
+  let wlBatchUsesLlm = $state(false);
+
   async function runBatchWishlistCheck(fastDeterministic = false, force = false) {
     const allVisible = [...filteredWishlist];
     if (!allVisible.length || wlBatchRunning) return;
@@ -979,6 +1015,7 @@
     let nextIdx = 0;
 
     const useLlmBatch = !fastDeterministic && mode !== 'deterministic';
+    wlBatchUsesLlm = useLlmBatch;
 
     async function runMultiGameBatch() {
       const BATCH_SIZE = 4;
@@ -986,14 +1023,16 @@
         if (wlStopRequested || ctrl.signal.aborted) break;
         const slice = targets
           .slice(i, i + BATCH_SIZE)
-          .filter((it) => wishlist.some((w) => w.id === it.id));
+          .filter((it) => wishlist.some((w) => w.id === it.id) && !checkingWlIds.includes(it.id));
         if (slice.length === 0) continue;
+        const sliceIds = slice.map((it) => it.id);
+        checkingWlIds = [...checkingWlIds, ...sliceIds];
         try {
           const resp = await api('/api/wishlist/check-batch', {
             method: 'POST',
             signal: ctrl.signal,
             body: {
-              item_ids: slice.map((it) => it.id),
+              item_ids: sliceIds,
               matcher_mode: mode,
             },
           });
@@ -1021,6 +1060,8 @@
           if (ctrl.signal.aborted || wlStopRequested) break;
           wlBatchDone += slice.length;
           failedCount += slice.length;
+        } finally {
+          checkingWlIds = checkingWlIds.filter((id) => !sliceIds.includes(id));
         }
       }
     }
@@ -1031,7 +1072,7 @@
         const idx = nextIdx++;
         if (idx >= targets.length) break;
         const item = targets[idx];
-        if (!wishlist.some((w) => w.id === item.id)) {
+        if (!wishlist.some((w) => w.id === item.id) || checkingWlIds.includes(item.id)) {
           wlBatchTotal = Math.max(wlBatchDone, wlBatchTotal - 1);
           continue;
         }
@@ -1204,7 +1245,7 @@
   }
 
   // ---------- Store Actions ----------
-  async function toggleStoreEnabled(st) {
+  async function toggleStoreEnabled(st, checkboxEl = null) {
     try {
       const updated = await api(`/api/stores/${encodeURIComponent(st.id)}`, {
         method: 'PUT',
@@ -1212,6 +1253,7 @@
       });
       stores = stores.map((s) => (s.id === st.id ? updated : s));
     } catch (err) {
+      if (checkboxEl) checkboxEl.checked = Boolean(st.enabled);
       showToast(err.message, 'err');
     }
   }
@@ -2333,7 +2375,7 @@
             </button>
             {#if wlBatchRunning}
               <span class="font-mono text-xs px-2.5 py-1.5 rounded-lg" style="background: var(--surface-2); color: var(--accent-text)">
-                Проверка: {wlBatchDone} / {wlBatchTotal}{#if (settings.wishlist_concurrency ?? 1) > 1} · ×{settings.wishlist_concurrency}{/if}
+                Проверка: {wlBatchDone} / {wlBatchTotal}{#if !wlBatchUsesLlm && (settings.wishlist_concurrency ?? 1) > 1} · ×{settings.wishlist_concurrency}{/if}
               </span>
               <button type="button" class="ed-btn ed-btn-rose text-xs" onclick={stopBatchWishlistCheck}>
                 ■ Остановить
@@ -2342,7 +2384,7 @@
               <button
                 type="button"
                 class="ed-btn text-xs"
-                disabled={!filteredWishlist.length}
+                disabled={!filteredWishlist.length || checkingWlIds.length > 0}
                 onclick={() => runBatchWishlistCheck(true, false)}
               >
                 ⚡ Быстро (без LLM)
@@ -2350,7 +2392,7 @@
               <button
                 type="button"
                 class="ed-btn ed-btn-primary text-xs"
-                disabled={!filteredWishlist.length}
+                disabled={!filteredWishlist.length || checkingWlIds.length > 0}
                 onclick={() => runBatchWishlistCheck(false, false)}
                 title="Проверяет игры, которые не обновлялись более 6 часов"
               >
@@ -2359,7 +2401,7 @@
               <button
                 type="button"
                 class="ed-btn text-xs"
-                disabled={!filteredWishlist.length}
+                disabled={!filteredWishlist.length || checkingWlIds.length > 0}
                 onclick={() => runBatchWishlistCheck(false, true)}
                 title="Принудительно перепроверить весь список заново, игнорируя 6-часовой кэш"
               >
@@ -2581,7 +2623,7 @@
                           {#if item.last_best_price_rub != null}
                             <div
                               class="text-[13px] font-extrabold leading-tight"
-                              style={item._sav && item._sav.diffRub > 1 ? 'color: var(--rose)' : 'color: var(--ok)'}
+                              style={wishlistPriceColor(item)}
                             >
                               {fmtMoney(item.last_best_price_rub)}
                             </div>
@@ -3058,7 +3100,7 @@
                       <input
                         type="checkbox"
                         checked={st.enabled}
-                        onchange={() => toggleStoreEnabled(st)}
+                        onchange={(e) => toggleStoreEnabled(st, e.currentTarget)}
                       />
                       <span class="ed-slider"></span>
                     </label>
@@ -3446,13 +3488,17 @@
                     type="checkbox"
                     checked={extSettings.enabled}
                     disabled={extBusy}
-                    onchange={(e) =>
-                      updateExtensionIntegration(
-                        { enabled: e.currentTarget.checked },
-                        e.currentTarget.checked
+                    onchange={async (e) => {
+                      const el = e.currentTarget;
+                      const next = el.checked;
+                      const ok = await updateExtensionIntegration(
+                        { enabled: next },
+                        next
                           ? 'Интеграция с расширением включена'
                           : 'Интеграция с расширением выключена'
-                      )}
+                      );
+                      if (!ok) el.checked = Boolean(extSettings.enabled);
+                    }}
                   />
                   <span class="ed-slider"></span>
                 </span>
@@ -3515,7 +3561,7 @@
                     type="checkbox"
                     checked={steamClient.enabled}
                     disabled={steamBusy}
-                    onchange={(e) => toggleSteamClientMaster(e.currentTarget.checked)}
+                    onchange={(e) => toggleSteamClientMaster(e.currentTarget.checked, e.currentTarget)}
                   />
                   <span class="ed-slider"></span>
                 </span>
@@ -3631,13 +3677,17 @@
                   type="checkbox"
                   checked={steamClient.auto_search_fast}
                   disabled={steamBusy}
-                  onchange={(e) =>
-                    updateSteamClientIntegration(
-                      { auto_search_fast: e.currentTarget.checked },
-                      e.currentTarget.checked
+                  onchange={async (e) => {
+                    const el = e.currentTarget;
+                    const next = el.checked;
+                    const ok = await updateSteamClientIntegration(
+                      { auto_search_fast: next },
+                      next
                         ? 'Автопоиск в клиенте Steam включён'
                         : 'Автопоиск в клиенте Steam выключен'
-                    )}
+                    );
+                    if (!ok) el.checked = Boolean(steamClient.auto_search_fast);
+                  }}
                 />
                 <span>Автоматически запускать быстрый поиск (без ИИ), если игры ещё нет в кэше</span>
               </label>

@@ -33,17 +33,36 @@ const AUTO_CARD_SELECTORS: &[&str] = &[
 fn price_text_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(
-            r"(?i)\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|₸|₴|₺|\$|€|USD|EUR|KZT|UAH|RUB|£|GBP|zł|PLN|CHF)",
-        )
+        Regex::new(concat!(
+            r"(?i)(?:\d[\d\s.,]{0,12}\s*(?:₽|руб\.?|р\.(?:$|[^\p{L}\p{N}_])|₸|тг\.?|тенге|₴|грн\.?|₺|\$|€|USD|EUR|KZT|UAH|RUB|BYN|£|GBP|zł|PLN|CHF)",
+            r"|(?:[$€£]|(?:US|CA|AU|R|HK|NT|ARS)\$|CHF)\s*\d[\d\s.,]{0,12})"
+        ))
         .unwrap()
     })
 }
 
+fn encode_path_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
 fn format_url(template: &str, query: &str) -> String {
     let clean_q = canonicalize_search_query(query);
-    if template.contains("{query}") {
-        let enc: String = url::form_urlencoded::byte_serialize(clean_q.as_bytes()).collect();
+    if let Some(pos) = template.find("{query}") {
+        let in_query_string = template[..pos].contains('?');
+        let enc = if in_query_string {
+            url::form_urlencoded::byte_serialize(clean_q.as_bytes()).collect::<String>()
+        } else {
+            encode_path_query(&clean_q)
+        };
         template.replace("{query}", &enc)
     } else {
         template.to_string()
@@ -470,6 +489,7 @@ pub fn parse_custom_json(
         } else {
             None
         };
+        let mut fallback_is_rub = false;
         if raw_price.is_none() {
             for pk in [
                 "price_rur",
@@ -480,20 +500,30 @@ pub fn parse_custom_json(
             ] {
                 if item.get(pk).is_some_and(|v| !v.is_null()) {
                     raw_price = item.get(pk);
+                    fallback_is_rub = matches!(pk, "price_rur" | "price_rub");
                     break;
                 }
             }
         }
+        let fallback_curr = if fallback_is_rub {
+            "RUB"
+        } else {
+            store.default_currency.as_str()
+        };
         let (native_price, native_curr) = match raw_price {
-            Some(Value::String(s)) => parse_price_and_currency(s, &store.default_currency),
+            Some(Value::String(s)) => parse_price_and_currency(s, fallback_curr),
             Some(Value::Number(n)) => (
                 n.as_f64().filter(|&v| v > 0.0),
-                item.get("currency")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&store.default_currency)
-                    .to_ascii_uppercase(),
+                if fallback_is_rub {
+                    "RUB".to_string()
+                } else {
+                    item.get("currency")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&store.default_currency)
+                        .to_ascii_uppercase()
+                },
             ),
-            _ => (None, store.default_currency.to_ascii_uppercase()),
+            _ => (None, fallback_curr.to_ascii_uppercase()),
         };
         let price_rub = fx.to_rub(native_price, Some(&native_curr), Some(rates));
 

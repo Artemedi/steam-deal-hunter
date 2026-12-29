@@ -188,17 +188,21 @@ pub fn validate_url_syntax_and_literal_ip(
             "Авторизационные данные (user:pass@) в URL площадки запрещены.".to_string(),
         ));
     }
-    let host_raw = parsed
-        .host_str()
-        .unwrap_or("")
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let orig_host = parsed.host_str().unwrap_or("").trim();
+    let has_trailing_dot = orig_host.ends_with('.');
+    let host_raw = orig_host.trim_end_matches('.').to_ascii_lowercase();
     if host_raw.is_empty() {
         return Err(UnsafeStoreUrlError(
             "В URL отсутствует имя хоста.".to_string(),
         ));
     }
+    let mut normalized_url = parsed;
+    if has_trailing_dot {
+        normalized_url.set_host(Some(&host_raw)).map_err(|_| {
+            UnsafeStoreUrlError("Некорректное имя хоста в URL площадки.".to_string())
+        })?;
+    }
+    let clean_raw = normalized_url.to_string();
     let unbracketed = host_raw
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
@@ -225,15 +229,20 @@ pub fn validate_url_syntax_and_literal_ip(
             "Доступ к локальному хосту '{unbracketed}' запрещён."
         )));
     }
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+    let port =
+        normalized_url
+            .port_or_known_default()
+            .unwrap_or(if normalized_url.scheme() == "https" {
+                443
+            } else {
+                80
+            });
 
     if let Ok(ip) = unbracketed.parse::<IpAddr>() {
         check_ip_public(ip, false)?;
-        return Ok((raw.to_string(), None, port));
+        return Ok((clean_raw, None, port));
     }
-    Ok((raw.to_string(), Some(unbracketed.to_string()), port))
+    Ok((clean_raw, Some(unbracketed.to_string()), port))
 }
 
 /// Synchronously validate URL syntax and literal IP (no DNS resolution).
@@ -280,19 +289,19 @@ pub async fn async_validate_public_http_url(
 }
 
 /// Build a reusable reqwest client without automatic redirect following.
-pub fn build_no_redirect_client(timeout: Duration) -> reqwest::Client {
+pub fn build_no_redirect_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(timeout)
         .redirect(Policy::none())
         .user_agent(DEFAULT_USER_AGENT)
         .build()
-        .unwrap_or_default()
+        .map_err(|e| format!("HTTP client build error: {e}"))
 }
 
 fn build_pinned_no_redirect_client(
     timeout: Duration,
     pinned: Option<(&str, &[std::net::SocketAddr])>,
-) -> reqwest::Client {
+) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(Policy::none())
@@ -300,7 +309,9 @@ fn build_pinned_no_redirect_client(
     if let Some((host, addrs)) = pinned {
         builder = builder.resolve_to_addrs(host, addrs);
     }
-    builder.build().unwrap_or_default()
+    builder
+        .build()
+        .map_err(|e| format!("HTTP pinned client build error: {e}"))
 }
 
 /// Fetch a public HTTP(S) URL with per-hop SSRF validation, DNS pinning, and bounded body size.
@@ -317,7 +328,7 @@ pub async fn safe_fetch_url(
         let client = build_pinned_no_redirect_client(
             timeout,
             pinned.as_ref().map(|(h, a)| (h.as_str(), a.as_slice())),
-        );
+        )?;
         let mut req = client
             .get(&cur_url)
             .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7");
@@ -389,17 +400,15 @@ pub struct SecurityConfig {
 impl SecurityConfig {
     /// Build a trusted host set pre-populated with loopback names plus `extra`.
     pub fn new(extra: impl IntoIterator<Item = String>) -> Self {
-        let mut set: HashSet<String> = [
-            "127.0.0.1",
-            "localhost",
-            "::1",
-            "[::1]",
-            "test",
-            "testserver",
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect();
+        let mut set: HashSet<String> = ["127.0.0.1", "localhost", "::1", "[::1]"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        #[cfg(test)]
+        {
+            set.insert("test".to_string());
+            set.insert("testserver".to_string());
+        }
         for h in extra {
             let clean = h.trim().to_ascii_lowercase();
             if !clean.is_empty() {
